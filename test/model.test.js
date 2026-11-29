@@ -73,6 +73,10 @@ function edgeTo(snapshot, key, kind) {
   return snapshot.edges.find((e) => e.to === key && (!kind || e.kind === kind));
 }
 
+const ALPHA_PROJ = { id: 'projalpha1', name: 'alpha', folders: [{ path: '/home/ada/code/alpha', label: null }], repos: [] };
+const BETA_PROJ = { id: 'projbeta01', name: 'beta', folders: [{ path: '/home/ada/code/beta', label: null }], repos: [] };
+const GAMMA_PROJ = { id: 'projgamma1', name: 'gamma', folders: [{ path: '/home/ada/code/gamma', label: null }], repos: [] };
+
 // A typical cast: a Claude lead with a helper, a nested helper and a Codex planner with a child.
 function cast() {
   return {
@@ -189,7 +193,7 @@ test('modelTier matches whole words from the tier lists', () => {
 });
 
 test('the tree runs from the person through projects to sessions and sub-agents', () => {
-  const s = snap({ ...cast() });
+  const s = snap({ ...cast(), settings: { projectList: [ALPHA_PROJ, BETA_PROJ] } });
   assert.deepEqual(s.nodes.map((n) => n.key), [
     'you',
     'project:alpha',
@@ -216,7 +220,7 @@ test('the tree runs from the person through projects to sessions and sub-agents'
 });
 
 test('edges join every node to its parent', () => {
-  const s = snap({ ...cast() });
+  const s = snap({ ...cast(), settings: { projectList: [ALPHA_PROJ, BETA_PROJ] } });
   assert.equal(s.edges.length, s.nodes.length - 1);
   assert.equal(edgeTo(s, 'project:alpha').kind, 'contains');
   assert.equal(edgeTo(s, LEAD).kind, 'contains');
@@ -230,25 +234,38 @@ test('edges join every node to its parent', () => {
 
 test('a sub-agent whose parent is not listed hangs under its project', () => {
   const { claude } = cast();
-  const s = snap({ claude: claude.filter((x) => x.key !== LEAD) });
+  const s = snap({ claude: claude.filter((x) => x.key !== LEAD), settings: { projectList: [ALPHA_PROJ] } });
   assert.equal(node(s, HELPER).parent, 'project:alpha');
   assert.equal(edgeTo(s, HELPER).kind, 'contains');
   assert.equal(node(s, NESTED).parent, HELPER);
 });
 
-test('a sub-agent with no folder uses its parent project', () => {
-  const s = snap({
+test('a sub-agent with no folder tracks its parent project label and inherits placement when parent is visible', () => {
+  const hiddenParent = snap({
     claude: [
       session(LEAD, { cwd: '/home/ada/code/gamma', archived: true }),
       session(HELPER, { parentKey: LEAD, kind: 'agent', cwd: null }),
     ],
+    settings: { projectList: [GAMMA_PROJ] },
   });
-  assert.equal(node(s, HELPER).parent, 'project:gamma');
-  assert.equal(node(s, HELPER).project, 'gamma');
+  assert.equal(node(hiddenParent, HELPER).parent, 'you');
+  assert.equal(node(hiddenParent, HELPER).project, 'gamma');
+
+  const liveParent = snap({
+    claude: [
+      session(LEAD, { cwd: '/home/ada/code/gamma', archived: false }),
+      session(HELPER, { parentKey: LEAD, kind: 'agent', cwd: null }),
+    ],
+    settings: { projectList: [GAMMA_PROJ] },
+  });
+  assert.equal(node(liveParent, LEAD).parent, 'project:gamma');
+  assert.equal(node(liveParent, HELPER).parent, LEAD);
+  assert.deepEqual(node(liveParent, HELPER).projectIds, ['projgamma1']);
+  assert.equal(node(liveParent, HELPER).project, 'gamma');
 });
 
 test('groupBy none puts sessions straight under the person', () => {
-  const s = snap({ ...cast(), settings: { groupBy: 'none' } });
+  const s = snap({ ...cast(), settings: { groupBy: 'none', projectList: [ALPHA_PROJ, BETA_PROJ] } });
   assert.equal(s.nodes.filter((n) => n.kind === 'project').length, 0);
   assert.equal(node(s, LEAD).parent, 'you');
   assert.equal(node(s, OTHER).parent, 'you');
@@ -291,6 +308,7 @@ test('settings rename projects and people', () => {
     ...cast(),
     settings: {
       displayName: 'Ada',
+      projectList: [ALPHA_PROJ, BETA_PROJ],
       projects: { alpha: { label: 'Alpha app' } },
       people: { [LEAD]: { label: 'Main lead' } },
     },
@@ -314,7 +332,7 @@ test('ranks follow the plain theme', () => {
   const s = snap({
     ...cast(),
     codex: [...cast().codex, session(REVIEWER, { parentKey: PLANNER, kind: 'reviewer', model: 'codex-auto-review' })],
-    settings: { showReviewers: true, people: { [PLANNER]: { role: 'superintendent' }, [OTHER]: { role: 'coordinator' } } },
+    settings: { showReviewers: true, projectList: [ALPHA_PROJ, BETA_PROJ], people: { [PLANNER]: { role: 'superintendent' }, [OTHER]: { role: 'coordinator' } } },
   });
   assert.equal(node(s, 'you').rank, null);
   assert.equal(node(s, 'project:alpha').rank, null);
@@ -364,7 +382,7 @@ test('ranks follow the company theme', () => {
 });
 
 test('nodes carry tier, model label and session fields', () => {
-  const s = snap({ ...cast() });
+  const s = snap({ ...cast(), settings: { projectList: [ALPHA_PROJ, BETA_PROJ] } });
   const lead = node(s, LEAD);
   assert.equal(lead.tier, 'senior');
   assert.equal(lead.modelLabel, 'Opus 5.5');
@@ -582,7 +600,7 @@ test('a loop of parent links with hand-offs still finishes', () => {
     ],
   });
   assert.equal(s.events.length, 2);
-  assert.equal(s.nodes.length, 4);
+  assert.equal(s.nodes.length, 3);
 });
 
 test('hand-offs to an unknown codex agent path keep the known side', () => {
@@ -636,6 +654,7 @@ test('a loop of parent links does not lose sessions', () => {
       session(OTHER, { parentKey: LEAD, kind: 'agent' }),
       session(HELPER, { parentKey: LEAD, kind: 'agent' }),
     ],
+    settings: { projectList: [ALPHA_PROJ] },
   });
   assert.equal(s.nodes.length, 5);
   assert.equal(node(s, LEAD).parent, 'project:alpha');
@@ -1452,7 +1471,7 @@ test('every node has projectIds, and the other tiles have none', () => {
   const s = snap({ settings: { projectList: [APP] }, ...cast() });
   for (const n of s.nodes) assert.ok(Array.isArray(n.projectIds), n.key);
   assert.deepEqual(node(s, 'you').projectIds, []);
-  assert.deepEqual(node(s, 'project:alpha').projectIds, []);
+  assert.deepEqual(node(s, 'project:App').projectIds, []);
 });
 
 test('the snapshot lists the projects without their folders', () => {
@@ -1594,7 +1613,7 @@ test('AI tool tiles: each tool that is on and found has a tile under you, with i
 });
 
 test('AI tool tiles are off unless the person turns them on', () => {
-  const s = snap(cast());
+  const s = snap({ ...cast(), settings: { projectList: [ALPHA_PROJ, BETA_PROJ] } });
   assert.equal(s.toolTiles, false);
   assert.equal(s.nodes.some((n) => n.kind === 'tool'), false);
   assert.equal(node(s, LEAD).parent, 'project:alpha');
@@ -1620,4 +1639,69 @@ test('AI tool tiles: a tool that is off has no tile, unless something on the map
   const s = toolSnap({ claude: null, codex: cast().codex, mailbox: box, settings: { sources: { mailbox: { enabled: true } } } });
   assert.equal(node(s, 'mailbox:T-1/W1').parent, 'tool:claude');
   assert.equal(node(s, 'tool:claude').subtitle, '1 session');
+});
+
+test('strict Pleni projects: unconfigured folders hang directly under you with no auto project tiles', () => {
+  const s = buildSnapshot({
+    now: NOW,
+    settings: cleanSettings({}),
+    claude: { ok: true, error: null, root: '/home/ada/.claude', sessions: [session(LEAD, { cwd: '/home/ada/code/alpha' }), session(OTHER, { cwd: '/home/ada/code/beta' })] },
+    codex: { ok: true, error: null, root: '/home/ada/.codex', sessions: [session(PLANNER, { cwd: '/home/ada/code/gamma' })] },
+  });
+  assert.equal(s.nodes.some((n) => n.kind === 'project'), false);
+  assert.equal(node(s, LEAD).parent, 'you');
+  assert.equal(node(s, OTHER).parent, 'you');
+  assert.equal(node(s, PLANNER).parent, 'you');
+});
+
+test('strict Pleni projects: configured projectList creates tiles under you even with zero sessions', () => {
+  const emptyProj = { id: 'projempty1', name: 'Empty App', folders: [{ path: '/home/ada/code/empty', label: null }], repos: [] };
+  const s = snap({
+    settings: { projectList: [APP, emptyProj] },
+    claude: [
+      session(LEAD, { cwd: '/home/ada/code/app/web' }),
+      session(OTHER, { cwd: '/home/ada/code/unlisted' }),
+    ],
+  });
+  assert.equal(node(s, 'project:App').parent, 'you');
+  assert.equal(node(s, 'project:App').subtitle, '1 session');
+  assert.equal(node(s, LEAD).parent, 'project:App');
+  assert.equal(node(s, 'project:Empty App').parent, 'you');
+  assert.equal(node(s, 'project:Empty App').subtitle, 'No sessions now');
+  assert.equal(node(s, OTHER).parent, 'you');
+  assert.equal(node(s, 'project:unlisted'), undefined);
+});
+
+test('manual placement moves any session under a configured project tile or back under you', () => {
+  const s = snap({
+    settings: {
+      projectList: [APP, BETA_PROJ],
+      people: {
+        [OTHER]: { reportsTo: 'project:App' },
+        [LEAD]: { reportsTo: 'you' },
+        [PLANNER]: { reportsTo: 'project:missing' },
+      },
+    },
+    claude: [
+      session(LEAD, { cwd: '/home/ada/code/app/web' }),
+      session(OTHER, { cwd: '/home/ada/elsewhere' }),
+    ],
+    codex: [
+      session(PLANNER, { cwd: '/home/ada/elsewhere' }),
+    ],
+  });
+  assert.equal(node(s, OTHER).parent, 'project:App');
+  assert.equal(node(s, OTHER).placement, 'manual');
+  assert.equal(node(s, 'project:App').subtitle, '1 session');
+  assert.equal(node(s, LEAD).parent, 'you');
+  assert.equal(node(s, LEAD).placement, 'manual');
+  assert.equal(node(s, PLANNER).parent, 'you');
+  assert.equal(node(s, PLANNER).placement, 'auto');
+});
+
+test('buildSnapshot exposes mapDensity from settings', () => {
+  const def = buildSnapshot({ now: NOW, settings: cleanSettings({}) });
+  assert.equal(def.mapDensity, 'detailed');
+  const compact = buildSnapshot({ now: NOW, settings: cleanSettings({ mapDensity: 'compact' }) });
+  assert.equal(compact.mapDensity, 'compact');
 });

@@ -142,8 +142,14 @@ test('the snapshot carries a weak ETag of its JSON without the time', () => {
   assert.equal(snap.etag, `W/"${crypto.createHash('sha1').update(untimed).digest('hex')}"`);
   assert.equal(snap.json, json);
   assert.equal(json.includes('etag'), false);
-  assert.deepEqual(Object.keys(snap), ['version', 'now', 'demo', 'sources', 'nodes', 'edges', 'events', 'counts', 'attention', 'asks', 'tasks', 'hiddenSessions', 'projects', 'actions', 'toolTiles']);
+  assert.deepEqual(
+    Object.keys(snap).sort(),
+    ['version', 'now', 'demo', 'sources', 'nodes', 'edges', 'events', 'counts', 'attention', 'asks', 'tasks', 'hiddenSessions', 'projects', 'actions', 'toolTiles', 'mapDensity'].sort(),
+  );
   assert.equal(snap.toolTiles, false);
+  assert.equal(snap.mapDensity, 'detailed');
+  assert.equal(snap.nodes.some((n) => n.kind === 'project'), false);
+  assert.equal(snap.nodes.find((n) => n.key === CLAUDE_KEY).parent, 'you');
   assert.ok(snap.nodes.some((n) => n.key === CLAUDE_KEY));
   assert.ok(snap.nodes.some((n) => n.key === CODEX_KEY));
 });
@@ -204,13 +210,29 @@ test('detail hides text when content is none and survives a throwing source', ()
 test('reload keeps the sources when only the drawing changes', () => {
   const { store, f } = makeStore();
   const before = store.snapshot();
-  store.reload(cleanSettings({ displayName: 'Ada', titles: 'company', people: { [CLAUDE_KEY]: { label: 'Main' } } }), ROOTS);
+  store.reload(cleanSettings({ displayName: 'Ada', titles: 'company', mapDensity: 'compact', people: { [CLAUDE_KEY]: { label: 'Main' } } }), ROOTS);
   assert.equal(f.made.length, 3);
   assert.equal(f.live().length, 3);
   const after = store.snapshot();
   assert.notEqual(after, before);
   assert.equal(after.nodes[0].title, 'Ada');
   assert.equal(after.nodes.find((n) => n.key === CLAUDE_KEY).title, 'Main');
+  assert.equal(after.mapDensity, 'compact');
+});
+
+test('changing mapDensity keeps existing sources and updates snapshot.mapDensity', () => {
+  const { store, f } = makeStore({ settings: { mapDensity: 'detailed' } });
+  const before = store.snapshot();
+  assert.equal(before.mapDensity, 'detailed');
+  assert.equal(f.made.length, 3);
+  store.reload(cleanSettings({ mapDensity: 'compact' }), ROOTS);
+  assert.equal(f.made.length, 3, 'mapDensity is VIEW_ONLY and keeps existing sources');
+  assert.equal(f.live().length, 3);
+  const compact = store.snapshot();
+  assert.equal(compact.mapDensity, 'compact');
+  store.reload(cleanSettings({ mapDensity: 'detailed' }), ROOTS);
+  assert.equal(f.made.length, 3);
+  assert.equal(store.snapshot().mapDensity, 'detailed');
 });
 
 test('reload makes new sources when roots or source settings change', () => {

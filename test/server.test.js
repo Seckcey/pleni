@@ -934,13 +934,18 @@ const move = (port, body, headers = {}) => request(port, {
   body: JSON.stringify(body),
 });
 
-test('placement saves who a session reports to, and null goes back to automatic', async (t) => {
-  const { port, memory, store } = await startServer(t, { store: treeStore(), settings: { people: { [SESSION_KEY]: { label: 'Builder' } } } });
-  let res = await move(port, { key: SESSION_KEY, reportsTo: 'you' });
+test('placement saves who a session reports to, including configured project tiles, and null goes back to automatic', async (t) => {
+  const store = treeStore();
+  store.current.nodes.push({ key: 'project:App', title: 'App', kind: 'project', parent: 'you' });
+  const { port, memory, store: srvStore } = await startServer(t, { store, settings: { people: { [SESSION_KEY]: { label: 'Builder' } } } });
+  let res = await move(port, { key: SESSION_KEY, reportsTo: 'project:App' });
   assert.equal(res.status, 200);
   assert.deepEqual(res.json, { ok: true });
+  assert.deepEqual(memory.state.settings.people[SESSION_KEY], { label: 'Builder', reportsTo: 'project:App' });
+  assert.equal(srvStore.reloads.length, 1);
+  res = await move(port, { key: SESSION_KEY, reportsTo: 'you' });
+  assert.equal(res.status, 200);
   assert.deepEqual(memory.state.settings.people[SESSION_KEY], { label: 'Builder', reportsTo: 'you' });
-  assert.equal(store.reloads.length, 1);
   res = await move(port, { key: AGENT_KEY, reportsTo: BOSS_KEY });
   assert.equal(res.status, 200);
   assert.equal(memory.state.settings.people[AGENT_KEY].reportsTo, BOSS_KEY);
@@ -950,14 +955,19 @@ test('placement saves who a session reports to, and null goes back to automatic'
   assert.deepEqual(memory.state.settings.people[SESSION_KEY], { label: 'Builder', reportsTo: 'you' });
 });
 
-test('placement refuses loops, unknown sessions, bad bodies and cross-site requests', async (t) => {
-  const { port, memory } = await startServer(t, { store: treeStore() });
+test('placement refuses loops, unknown sessions, unconfigured projects, moving project tiles, bad bodies and cross-site requests', async (t) => {
+  const store = treeStore();
+  store.current.nodes.push({ key: 'project:App', title: 'App', kind: 'project', parent: 'you' });
+  const { port, memory } = await startServer(t, { store });
   assert.equal((await move(port, { key: SESSION_KEY, reportsTo: AGENT_KEY })).status, 400, 'under its own helper');
   assert.equal((await move(port, { key: SESSION_KEY, reportsTo: SESSION_KEY })).status, 400, 'under itself');
   assert.equal((await move(port, { key: 'codex:0f8e2c4a-1b3d-4e5f-8a9b-00000000dead', reportsTo: 'you' })).status, 404);
   assert.equal((await move(port, { key: SESSION_KEY, reportsTo: 'codex:0f8e2c4a-1b3d-4e5f-8a9b-00000000dead' })).status, 404);
+  assert.equal((await move(port, { key: SESSION_KEY, reportsTo: 'project:alpha' })).status, 404, 'unconfigured project not on map');
   assert.equal((await move(port, { key: 'you', reportsTo: BOSS_KEY })).status, 400);
-  assert.equal((await move(port, { key: SESSION_KEY, reportsTo: 'project:alpha' })).status, 400);
+  assert.equal((await move(port, { key: 'project:alpha', reportsTo: 'you' })).status, 400, 'cannot move a project tile');
+  assert.equal((await move(port, { key: 'project:App', reportsTo: BOSS_KEY })).status, 400, 'cannot move a configured project tile');
+  assert.equal((await move(port, { key: SESSION_KEY, reportsTo: 'project:' })).status, 400);
   assert.equal((await move(port, { key: SESSION_KEY })).status, 400);
   assert.equal((await move(port, { key: SESSION_KEY, reportsTo: 'you' }, { 'x-pleni': undefined })).status, 403);
   assert.equal((await move(port, { key: SESSION_KEY, reportsTo: 'you' }, { origin: 'https://evil.example' })).status, 403);
@@ -1326,6 +1336,10 @@ function fakeGithub() {
       fake.calls.push(['merge', args]);
       return args.number === 7 ? { ok: true } : { ok: false, status: 409, error: 'Checks are still running.' };
     },
+    async repos(args = {}) {
+      fake.calls.push(['repos', args]);
+      return { error: null, repos: [{ repo: 'ada/notes', description: 'Notes app', private: false, updatedAt: 5 }] };
+    },
   };
   return fake;
 }
@@ -1472,6 +1486,103 @@ test('merge runs from localhost, Tailscale, and Wi-Fi, with both switches on, fo
   assertPlainError(res, 409);
   assert.equal(res.json.error, GITHUB_MESSAGES.demo);
   assert.equal(github.calls.length, 3, 'no merge ran for a refused request');
+});
+
+test('GET /api/github/repos lists repos when authenticated, enforces 401/403/405, and returns sample repos in demo', async (t) => {
+  const github = fakeGithub();
+  const { port } = await startServer(t, { store: githubStore(), github, settings: REMOTE });
+
+  const local = await request(port, { path: '/api/github/repos' });
+  assert.equal(local.status, 200, local.text);
+  assert.equal(local.json.error, null);
+  assert.deepEqual(local.json.repos.map((r) => r.repo), ['ada/notes']);
+  assert.deepEqual(github.calls[0], ['repos', { fresh: false }]);
+
+  assert.equal((await request(port, { path: '/api/github/repos?fresh=1' })).status, 200);
+  assert.deepEqual(github.calls[1], ['repos', { fresh: true }]);
+
+  assert.equal((await request(port, { path: '/api/github/repos', headers: FROM_LAPTOP })).status, 200);
+  assertPlainError(await request(port, { path: '/api/github/repos', headers: { cookie: undefined } }), 401);
+  assertPlainError(await request(port, { path: '/api/github/repos', headers: { host: 'attacker.example.com' } }), 403);
+  assertPlainError(await request(port, { method: 'POST', path: '/api/github/repos' }), 405);
+
+  const wf = await wifiPhone(t, { store: githubStore(), github });
+  assert.equal((await request(wf.wifi, { path: '/api/github/repos', headers: wf.phone })).status, 200);
+
+  const demo = await startServer(t, { store: githubStore(true), github });
+  const demoRes = await request(demo.port, { path: '/api/github/repos' });
+  assert.equal(demoRes.status, 200, demoRes.text);
+  assert.equal(demoRes.json.error, null);
+  assert.ok(Array.isArray(demoRes.json.repos) && demoRes.json.repos.length >= 2);
+  assert.ok(demoRes.json.repos.some((r) => r.repo === '8west/billing-api'));
+  assert.ok(demoRes.json.repos.some((r) => r.repo === '8west/web-app'));
+});
+
+test('integration checks for GET /api/folders, GET /api/tasks, and POST /api/tasks/*', async (t) => {
+  const dir = tempDir(t, 'pleni-int-');
+  const mailboxRoot = path.join(dir, 'mailbox');
+  const repoDir = path.join(dir, 'projects', 'app');
+  fs.mkdirSync(path.join(mailboxRoot, 'tasks'), { recursive: true });
+  fs.writeFileSync(path.join(mailboxRoot, 'CODEX-QUEUE.md'), '# Queue\n');
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  const full = cleanSettings({
+    ...TAILSCALE,
+    sources: {
+      claude: { enabled: false },
+      claudeDesktop: { enabled: false },
+      codex: { enabled: false },
+      grok: { enabled: false },
+      antigravity: { enabled: false },
+      mailbox: { enabled: true, root: mailboxRoot },
+    },
+  });
+  const memory = memorySettings(full);
+  memory.state.roots.mailbox = mailboxRoot;
+  let clock = Date.UTC(2026, 10, 29, 12, 0, 0);
+  const store = createStore({ settings: full, roots: memory.state.roots, now: () => clock });
+  t.after(() => store.close());
+
+  const { port } = await startServer(t, { store, memory });
+
+  const foldersRes = await request(port, { path: `/api/folders?path=${encodeURIComponent(path.join(dir, 'projects'))}` });
+  assert.equal(foldersRes.status, 200, foldersRes.text);
+  assert.ok(foldersRes.json.entries.some((f) => f.name === 'app'));
+
+  const created = await pageReq(port, '/api/dispatch', {
+    tool: 'claude',
+    title: 'Server integration task',
+    instructions: 'Check folders and task routes.',
+    repoFolder: repoDir,
+  });
+  assert.equal(created.status, 200, created.text);
+  const taskId = created.json.id;
+
+  const listed = await request(port, { path: `/api/tasks?id=${encodeURIComponent(taskId)}` });
+  assert.equal(listed.status, 200, listed.text);
+  const found = listed.json.task;
+  assert.ok(found);
+  assert.equal(found.id, taskId);
+  assert.equal(found.repoFolder, repoDir);
+
+  assert.equal((await pageReq(port, '/api/tasks/update', {
+    id: taskId,
+    tool: 'codex',
+    title: 'Updated integration task',
+    instructions: 'Updated via server.',
+    priority: '1',
+    repoFolder: repoDir,
+  })).status, 200);
+  assert.equal((await pageReq(port, '/api/tasks/state', { id: taskId, state: 'DONE' })).status, 200);
+
+  clock += 11_000;
+  const afterSnap = await request(port, { path: '/api/snapshot' });
+  assert.equal(afterSnap.status, 200);
+  assert.ok(afterSnap.json.tasks.some((task) => task.id === taskId && task.title === 'Updated integration task' && task.state === 'DONE'));
+
+  assert.equal((await pageReq(port, '/api/tasks/delete', { id: taskId })).status, 200);
+  const afterDel = await request(port, { path: `/api/tasks?id=${encodeURIComponent(taskId)}` });
+  assert.equal(afterDel.status, 404);
 });
 
 // ---- version ----
@@ -2744,6 +2855,9 @@ test('all mutating endpoints reject missing/invalid/removed auth (401) and spoof
     ['/api/github/merge', { repo: 'ada/notes', number: 7, head: HEAD }],
     ['/api/models', { tag: 'x', sergeant: { model: 'gpt-6-astra' } }],
     ['/api/dispatch', { tool: 'claude', title: 'Test task', instructions: 'Run checks.' }],
+    ['/api/tasks/update', { id: 'T-20261129-01-test', tool: 'claude', title: 'Test task', instructions: 'Run checks.' }],
+    ['/api/tasks/state', { id: 'T-20261129-01-test', state: 'DONE' }],
+    ['/api/tasks/delete', { id: 'T-20261129-01-test' }],
     ['/api/relay', { orchestrator: { plannerModel: 'gpt-6.1-astra', plannerEffort: 'high' } }],
     ['/api/devices', { remove: 'all' }],
     ['/api/password', { unlock: true }],

@@ -28,6 +28,8 @@ const UUID = '0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
 test('defaults are complete and frozen', () => {
   assert.equal(DEFAULTS.version, 1);
   assert.equal(DEFAULTS.port, 8790);
+  assert.equal(DEFAULTS.groupBy, 'project');
+  assert.equal(DEFAULTS.mapDensity, 'detailed');
   assert.ok(Object.isFrozen(DEFAULTS));
   assert.ok(Object.isFrozen(DEFAULTS.sources.mailbox));
   assert.ok(Object.isFrozen(DEFAULTS.modelTiers.senior));
@@ -71,6 +73,7 @@ test('cleanSettings keeps good values', () => {
     titles: 'military',
     content: 'none',
     groupBy: 'none',
+    mapDensity: 'compact',
     toolTiles: true,
     window: { activeMinutes: 15, recentHours: 48, staleMinutes: 60 },
     showReviewers: true,
@@ -293,6 +296,7 @@ test('cleanSettings replaces wrong types with defaults', () => {
     titles: 'royal',
     content: 5,
     groupBy: ['project'],
+    mapDensity: ['compact'],
     toolTiles: 'yes',
     window: 'soon',
     showReviewers: 'yes',
@@ -563,18 +567,32 @@ test('node keys include the relay and mailbox worker runs, and people keep a val
   for (const key of ['relay', 'mailbox:T-20261013-02-business/W1', 'mailbox:T-1/W12']) assert.equal(isNodeKey(key), true, key);
   for (const key of ['relay2', 'mailbox:T-1', 'mailbox:T-1/X1', 'mailbox:/W1', 'mailbox:T 1/W1']) assert.equal(isNodeKey(key), false, key);
   const k = `claude:${UUID}`;
+  const badProject = `codex:${UUID}/a2`;
   const people = cleanSettings({ people: {
     [k]: { reportsTo: 'relay' },
     relay: { reportsTo: `codex:${UUID}`, label: 'Pleni relay' },
     'mailbox:T-1/W1': { reportsTo: 'you' },
     [`codex:${UUID}`]: { reportsTo: `codex:${UUID}` },
     [`codex:${UUID}/a1`]: { reportsTo: 'project:alpha' },
+    [badProject]: { reportsTo: 'project:' },
   } }).people;
   assert.deepEqual(people[k], { reportsTo: 'relay' });
   assert.deepEqual(people.relay, { label: 'Pleni relay', reportsTo: `codex:${UUID}` });
   assert.deepEqual(people['mailbox:T-1/W1'], { reportsTo: 'you' });
   assert.equal(people[`codex:${UUID}`], undefined, 'not itself');
-  assert.equal(people[`codex:${UUID}/a1`], undefined, 'not a project');
+  assert.deepEqual(people[`codex:${UUID}/a1`], { reportsTo: 'project:alpha' });
+  assert.equal(people[badProject], undefined, 'invalid project key dropped');
+});
+
+test('mapDensity defaults to detailed and accepts only detailed or compact', () => {
+  assert.equal(DEFAULTS.mapDensity, 'detailed');
+  assert.equal(cleanSettings({}).mapDensity, 'detailed');
+  for (const value of ['detailed', 'compact']) {
+    assert.equal(cleanSettings({ mapDensity: value }).mapDensity, value);
+  }
+  for (const bad of ['COMPACT', 'tiny', '', null, 42, {}, []]) {
+    assert.equal(cleanSettings({ mapDensity: bad }).mapDensity, 'detailed', String(bad));
+  }
 });
 
 test('Grok and Antigravity CLI have their own folders, environment variables and node keys', () => {

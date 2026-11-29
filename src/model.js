@@ -108,6 +108,7 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
     },
     // Whether the Map's AI tools button is pressed: each AI tool has a tile, with its sessions under it.
     toolTiles: s.toolTiles,
+    mapDensity: s.mapDensity,
   };
 }
 
@@ -515,6 +516,16 @@ function buildTree(all, ctx) {
   const memo = new Map();
   const nodes = new Map();
   const homes = new Map();
+  const projectsById = new Map(settings.projectList.map((p) => [p.id, p]));
+  if (settings.groupBy === 'project' && !settings.toolTiles) {
+    for (const p of settings.projectList) {
+      if (entry(settings.projects, p.name)?.hidden === true) continue;
+      const key = projectKey(p.name);
+      if (nodes.has(key)) continue;
+      nodes.set(key, projectNode(key, entry(settings.projects, p.name)?.label || p.name, p.name));
+      homes.set(key, 'you');
+    }
+  }
   const keep = quietBosses(all, ctx);
   for (const session of [...all.values()].sort(byKey)) {
     if (!isListed(session, ctx) && !keep.has(session.key)) continue;
@@ -523,10 +534,10 @@ function buildTree(all, ctx) {
     if (project?.hidden === true) continue;
     const node = sessionNode(session, name, ctx);
     nodes.set(session.key, node);
-    homes.set(session.key, homeOf(session, name, settings, node.projectIds, ctx.linkedTiles));
+    homes.set(session.key, homeOf(session, name, settings, node.projectIds, ctx.linkedTiles, projectsById));
   }
-  // Each project mailbox of an HQ has a tile, whatever groupBy says, and each mailbox with relay
-  // files has a relay tile: HQ's (or a lone mailbox's) is 'relay', a project's 'relay:<box>'.
+  // Each linked project mailbox of an HQ has a tile, whatever groupBy says, and each mailbox with
+  // relay files has a relay tile: HQ's (or a lone mailbox's) is 'relay', a project's 'relay:<box>'.
   for (const box of ctx.boxes) {
     if (box.tile && !nodes.has(box.tile)) {
       nodes.set(box.tile, projectNode(box.tile, entry(settings.projects, box.tileName)?.label || box.tileName, box.tileName));
@@ -551,12 +562,7 @@ function buildTree(all, ctx) {
   nodes.set('you', personNode(settings.displayName, settings.titles));
   if (settings.toolTiles) addToolTiles(nodes, parentOf, ctx.tools);
   for (const [key, parent] of parentOf) {
-    if (parent.startsWith('project:') && !nodes.has(parent)) {
-      const name = parent.slice('project:'.length);
-      nodes.set(parent, projectNode(parent, entry(settings.projects, name)?.label || name, name));
-      parentOf.set(parent, 'you');
-    }
-    nodes.get(key).parent = parentOf.get(key);
+    nodes.get(key).parent = parent;
   }
 
   const order = treeOrder(nodes, parentOf);
@@ -564,15 +570,19 @@ function buildTree(all, ctx) {
   return { nodes, parentOf, order };
 }
 
-// Where a session hangs when nothing else places it: its AI tool's tile, its project's tile, or you.
-// A session in a Projects page project that a project mailbox of an HQ is linked to (`linked`: the
-// project's id -> that mailbox's tile) hangs under that tile, so it holds the project's other
-// sessions too.
-function homeOf(session, project, settings, ids = [], linked = null) {
+// Where a session hangs when nothing else places it: its AI tool's tile, a configured project's
+// tile, or you.
+function homeOf(session, project, settings, ids = [], linked = null, projectsById = null) {
   if (settings.toolTiles && TOOLS.includes(session.platform)) return toolKey(session.platform);
-  if (settings.groupBy !== 'project') return 'you';
-  const tile = linked ? ids.map((id) => linked.get(id)).find(Boolean) : null;
-  return tile || projectKey(project);
+  if (settings.groupBy === 'project' && ids.length > 0 && projectsById) {
+    for (const id of ids) {
+      const p = projectsById.get(id);
+      if (p && entry(settings.projects, p.name)?.hidden !== true) {
+        return linked?.get(id) ?? projectKey(p.name);
+      }
+    }
+  }
+  return 'you';
 }
 
 // A tile under you for each available AI tool, and for any other tool a session hangs under.
@@ -604,6 +614,7 @@ function findSession(ref, nodes, self = null) {
   if (typeof ref !== 'string' || !ref) return null;
   if (ref === 'you') return 'you';
   if (nodes.has(ref)) return ref === self ? null : ref;
+  if (ref.startsWith('project:')) return null;
   const needle = ref.toLowerCase();
   const whole = bareName(needle);
   let best = null;
@@ -632,13 +643,14 @@ function bareName(text) {
 function boxKeys(boxes, nodes) {
   const sessions = new Map([...nodes].filter(([, node]) => KINDS.includes(node.kind)));
   const named = (box) => (typeof box.state.relay?.coordinatorKey === 'string' ? box.state.relay.coordinatorKey : null);
-  const theirs = new Set(boxes.filter((box) => box.tile).map(named).filter(Boolean));
+  const isProjectBox = (box) => Boolean(box.prefix);
+  const theirs = new Set(boxes.filter(isProjectBox).map(named).filter(Boolean));
   const free = theirs.size ? new Map([...sessions].filter(([key]) => !theirs.has(key))) : sessions;
   const taken = new Set();
   let planner = null;
   for (const box of boxes) {
     let coordinator = null;
-    if (!box.tile) {
+    if (!isProjectBox(box)) {
       const found = findSession(named(box), free);
       coordinator = found === 'you' ? null : found;
       // The planner is never the coordinator itself, even when one name contains the other.
@@ -661,13 +673,17 @@ function applyPlacement(nodes, parentOf, homes, boxes, settings) {
     let boss = null;
     let placement = 'auto';
     const chosen = tile ? null : entry(settings.people, key)?.reportsTo;
-    if (chosen) {
+    if (chosen === 'you') {
+      boss = 'you';
+      placement = 'manual';
+    } else if (chosen) {
       boss = findSession(chosen, nodes, key);
+      if (boss && !nodes.has(boss)) boss = null;
       if (boss) placement = 'manual';
     }
     if (!boss) boss = mailboxBoss(key, nodes, boxes);
-    if (boss === 'you') parentOf.set(key, homes.get(key));
-    else if (boss) parentOf.set(key, boss);
+    if (boss === 'you') parentOf.set(key, 'you');
+    else if (boss && nodes.has(boss)) parentOf.set(key, boss);
     if (!tile) node.placement = placement;
   }
   throughRelay(nodes, parentOf, homes, boxes);
@@ -872,18 +888,28 @@ function mailboxBoxes(mailbox, settings) {
     const name = text(project.name, MAX_BOX_NAME) || project.id;
     const state = isObject(project.mailbox) ? project.mailbox : { ok: false, error: 'Pleni could not read this mailbox just now.', tasks: [], events: [], notes: [], relay: null };
     const tile = boxTile(project.id, name, settings.projectList);
-    boxes.push({ id: project.id, name, state, relayKey: `${RELAY}:${project.id}`, prefix: `${project.id}:`, tile: projectKey(tile.name), tileName: tile.name, linked: tile.linked, plannerKey: null });
+    boxes.push({
+      id: project.id,
+      name,
+      state,
+      relayKey: `${RELAY}:${project.id}`,
+      prefix: `${project.id}:`,
+      tile: tile ? projectKey(tile.name) : null,
+      tileName: tile ? tile.name : null,
+      linked: tile ? tile.linked : null,
+      plannerKey: null,
+    });
   }
   return boxes;
 }
 
-// The tile a project mailbox hangs under, by its name in HQ. The first match wins: the Projects page
-// project with the same name (ignoring case), then the one whose name as a slug is the project's id,
-// else a tile of the mailbox's own name. { name, linked: that Projects page id, or null }.
+// The configured project a project mailbox hangs under, by its name in HQ. The first match wins:
+// the Projects page project with the same name (ignoring case), then the one whose name as a slug
+// is the project's id, else null (so unlinked mailboxes never invent project tiles).
 function boxTile(id, name, list) {
   const lower = name.toLowerCase();
   const found = list.find((p) => p.name.toLowerCase() === lower) ?? list.find((p) => slug(p.name) === id);
-  return found ? { name: found.name, linked: found.id } : { name, linked: null };
+  return found ? { name: found.name, linked: found.id } : null;
 }
 
 // "Field App" -> "field-app": small letters and digits, and a '-' for every other character.

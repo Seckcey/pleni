@@ -128,9 +128,9 @@ test('working sessions move while the others keep still', () => {
 
 test('the demo snapshot shows two projects, ranks and a live mailbox line', () => {
   const s = demoSnapshot(NOW, { titles: 'military', groupBy: 'project' });
-  // The orchestrator's own folder, then HQ's two project mailboxes, which hold their projects' sessions.
+  // Only Pleni's configured demo projects show as project tiles (never HQ's own folder).
   const projects = s.nodes.filter((n) => n.kind === 'project').map((n) => n.title);
-  assert.deepEqual(projects, ['hq', 'Billing service', 'Field app']);
+  assert.deepEqual(projects, ['Billing service', 'Field app']);
   for (const status of ['working', 'ready', 'idle', 'done', 'error']) assert.ok(s.counts[status] > 0, status);
   assert.equal(s.nodes.find((n) => n.key === DEMO_KEYS.planner).rank, 'Colonel');
   assert.equal(s.nodes.find((n) => n.key === DEMO_KEYS.coordinator).rank, 'Sergeant');
@@ -203,7 +203,7 @@ test('the demo is an HQ: the orchestrator above HQ\'s relay and two projects, ea
   for (const key of ['relay', 'project:Billing service', 'project:Field app']) assert.ok(kids(DEMO_KEYS.planner).includes(key), key);
   assert.equal(node('relay').title, 'HQ relay');
   for (const [tile, relay, lead] of [['project:Billing service', 'relay:billing', DEMO_KEYS.coordinator], ['project:Field app', 'relay:field-app', DEMO_KEYS.fieldCoordinator]]) {
-    assert.deepEqual(kids(tile), [relay]);
+    assert.ok(kids(tile).includes(relay), `${tile} holds ${relay}`);
     assert.deepEqual(kids(relay), [lead]);
     assert.equal(node(lead).rank, 'Coordinator');
   }

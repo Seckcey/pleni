@@ -12,7 +12,8 @@ export const DEFAULTS = deepFreeze({
   displayName: 'You',
   titles: 'plain',
   content: 'snippets',
-  groupBy: 'none',
+  groupBy: 'project',
+  mapDensity: 'detailed',
   // The Map's AI tools button: a tile for each AI tool, with its sessions under it.
   toolTiles: false,
   window: { activeMinutes: 10, recentHours: 24, staleMinutes: 30 },
@@ -53,6 +54,7 @@ export const DEFAULTS = deepFreeze({
 const TITLES = ['plain', 'military', 'company'];
 const CONTENT = ['snippets', 'none'];
 const GROUP_BY = ['project', 'none'];
+const MAP_DENSITY = ['detailed', 'compact'];
 const ROLES = ['superintendent', 'coordinator', 'lead', 'worker', 'hidden'];
 const MERGE_METHODS = ['squash', 'merge', 'rebase'];
 const SEND_MODES = ['read', 'edit'];
@@ -158,6 +160,7 @@ export function cleanSettings(raw) {
     titles: oneOf(r.titles, TITLES, DEFAULTS.titles),
     content: oneOf(r.content, CONTENT, DEFAULTS.content),
     groupBy: oneOf(r.groupBy, GROUP_BY, DEFAULTS.groupBy),
+    mapDensity: oneOf(r.mapDensity, MAP_DENSITY, DEFAULTS.mapDensity),
     toolTiles: cleanBool(r.toolTiles, DEFAULTS.toolTiles),
     window: cleanWindow(r.window),
     showReviewers: cleanBool(r.showReviewers, DEFAULTS.showReviewers),
@@ -256,9 +259,9 @@ function cleanPeople(raw) {
     const label = cleanText(value.label, 80);
     if (label) entry.label = label;
     if (ROLES.includes(value.role)) entry.role = value.role;
-    // Who this session reports to, chosen by the person: a node key or 'you'.
+    // Who this session reports to, chosen by the person: a node key, project tile, or 'you'.
     const boss = typeof value.reportsTo === 'string' ? value.reportsTo.trim() : '';
-    if (boss && boss !== key && isNodeKey(boss) && !boss.startsWith('project:')) entry.reportsTo = boss;
+    if (boss && boss !== key && isNodeKey(boss)) entry.reportsTo = boss;
     // "Tell me if this stops working" in the tile's side panel.
     if (value.watch === true) entry.watch = true;
     // "Answer its questions in Pleni" in a Claude Code session's side panel.

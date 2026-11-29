@@ -28,7 +28,7 @@ const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity
 const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
 // Settings that only change how the snapshot is drawn. Changing them keeps the
 // sources, so they do not have to read every session file again.
-const VIEW_ONLY = new Set(['displayName', 'titles', 'groupBy', 'toolTiles', 'modelTiers', 'people', 'projects', 'remote', 'port', 'actions', 'send', 'answers', 'alerts', 'models', 'orchestrator']);
+const VIEW_ONLY = new Set(['displayName', 'titles', 'groupBy', 'mapDensity', 'toolTiles', 'modelTiers', 'people', 'projects', 'remote', 'port', 'actions', 'send', 'answers', 'alerts', 'models', 'orchestrator']);
 const DISMISSED_FILE = 'dismissed.json';
 const MAX_DISMISSED = 1000;
 

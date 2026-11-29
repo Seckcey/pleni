@@ -43,6 +43,7 @@ import { createLan, isHomeAddress } from './lan.js';
 import { SIGNIN_MESSAGES, createSignin, deviceName } from './signin.js';
 import { createUsage } from './usage.js';
 import { DISPATCH_MESSAGES, createTaskDispatcher, listMailboxes } from './dispatch.js';
+import { listFolders, pickFolderDialog } from './folders.js';
 import { FIXED_LAB_BOXES, createWorkspace } from './workspace.js';
 
 const BIND_HOST = '127.0.0.1';
@@ -106,7 +107,20 @@ const BRAND_NAME = /^[a-z0-9][a-z0-9._-]*\.(png|svg|ico|webp)$/;
 // Names such as "nul.png" or "com1.svg" are devices, not files, on Windows.
 const WINDOWS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/;
 const BRAND_TYPES = { png: 'image/png', svg: 'image/svg+xml', ico: 'image/x-icon', webp: 'image/webp' };
-const API_GET = new Set(['/api/health', '/api/snapshot', '/api/session', '/api/devices', '/api/github', '/api/models', '/api/usage', '/api/dispatch', '/api/relay']);
+const API_GET = new Set([
+  '/api/health',
+  '/api/snapshot',
+  '/api/session',
+  '/api/devices',
+  '/api/github',
+  '/api/github/repos',
+  '/api/models',
+  '/api/usage',
+  '/api/dispatch',
+  '/api/relay',
+  '/api/tasks',
+  '/api/folders',
+]);
 // Only the health check answers without signing in: it says nothing but "Pleni is running". Signing
 // in itself (POST /api/signin) is how a browser gets in.
 const OPEN_API = new Set(['/api/health']);
@@ -133,6 +147,12 @@ const MESSAGES = {
   badMove: 'Pleni could not read that move.',
   goneMove: 'That session is not on the map any more.',
   loopMove: 'A session cannot report to one of its own helpers.',
+  moveRemote: 'Sign in from this computer, Tailscale, or your Wi-Fi to move tiles.',
+  foldersRemote: 'Sign in from this computer, Tailscale, or your Wi-Fi to browse folders.',
+  foldersDemo: 'Folder browsing is off in the demo.',
+  pickLocal: 'The desktop folder window opens only on the host computer. Pick from the folder list below instead.',
+  reposRemote: 'Sign in from this computer, Tailscale, or your Wi-Fi to list GitHub repositories.',
+  taskNotFound: 'That task could not be found.',
   badDismiss: 'Pleni could not read which notice to dismiss.',
   badWatch: 'Pleni could not read that. Only a session or the relay can be watched.',
   badHide: 'Pleni could not read that. Only a Claude Code, Codex, Grok or Antigravity CLI session can be hidden.',
@@ -252,7 +272,7 @@ export function loadOrCreateKey(file, { renew = false, tries, pause } = {}) {
 // Code's hooks send; without it, no hook call is answered. `signin` keeps the password and the
 // signed-in devices (src/signin.js; in memory only when left out), and `lanAddresses` and `lanPort`
 // let tests stand in for this computer's Wi-Fi addresses and port (src/lan.js).
-export function createServer({ store, getSettings, saveSettings, publicDir = PUBLIC_DIR, version = readVersion(), build = readBuild(), key = newKey(), platform = process.platform, spawnProcess = null, github = null, modelSaver = null, sender = null, asks = null, hookSaver = null, hookKey = null, signin = null, lanAddresses = null, lanPort = null, usage = null, dispatcher = null, workspace = null, now = undefined }) {
+export function createServer({ store, getSettings, saveSettings, publicDir = PUBLIC_DIR, version = readVersion(), build = readBuild(), key = newKey(), platform = process.platform, spawnProcess = null, github = null, modelSaver = null, sender = null, asks = null, hookSaver = null, hookKey = null, signin = null, lanAddresses = null, lanPort = null, usage = null, dispatcher = null, workspace = null, folderLister = null, folderPicker = null, now = undefined }) {
   if (typeof key !== 'string' || !KEY_RE.test(key)) {
     throw new Error('The server key must be at least 16 letters, digits, "-" or "_".');
   }
@@ -274,6 +294,8 @@ export function createServer({ store, getSettings, saveSettings, publicDir = PUB
     sender: sender ?? createSender(spawnProcess ? { spawn: spawnProcess } : {}),
     dispatcher: dispatcher ?? createTaskDispatcher({ now, platform }),
     workspace: workspace ?? createWorkspace({ platform }),
+    listFolders: folderLister ?? listFolders,
+    pickFolder: folderPicker ?? pickFolderDialog,
     asks: null,
     hookSaver: hookSaver ?? createHookSaver(),
     hookKey: typeof hookKey === 'string' && hookKey ? hookKey : null,
@@ -386,7 +408,7 @@ async function handle(app, req, res) {
     if (pathname === '/api/password') return postPassword(app, req, res, host, who);
     if (pathname === '/api/lan') return postLan(app, req, res, host, who);
     if (pathname === '/api/devices') return postDevices(app, req, res, host, who);
-    if (pathname === '/api/placement') return postPlacement(app, req, res, host);
+    if (pathname === '/api/placement') return postPlacement(app, req, res, host, who);
     if (pathname === '/api/dismiss') return postDismiss(app, req, res, host);
     if (pathname === '/api/watch') return postWatch(app, req, res, host);
     if (pathname === '/api/hide') return postHide(app, req, res, host);
@@ -400,6 +422,10 @@ async function handle(app, req, res) {
     if (pathname === '/api/models') return postModels(app, req, res, host, who);
     if (pathname === '/api/dispatch') return postDispatch(app, req, res, host, who);
     if (pathname === '/api/relay') return postRelay(app, req, res, host, who);
+    if (pathname === '/api/tasks/update') return postTaskUpdate(app, req, res, host, who);
+    if (pathname === '/api/tasks/state') return postTaskState(app, req, res, host, who);
+    if (pathname === '/api/tasks/delete') return postTaskDelete(app, req, res, host, who);
+    if (pathname === '/api/folders/pick') return postPickFolder(app, req, res, host, who);
     return postSettings(app, req, res, host, who);
   }
   if (pathname.startsWith('/brand/')) return sendBrand(app, req, res, pathname.slice('/brand/'.length));
@@ -412,16 +438,19 @@ async function handle(app, req, res) {
   if (pathname === '/api/hooks') return sendHooks(app, req, res, host, who);
   if (pathname === '/api/devices') return sendDevices(app, req, res, host, who);
   if (pathname === '/api/github') return sendGithub(app, req, res, host, who, new URLSearchParams(query));
+  if (pathname === '/api/github/repos') return sendGithubRepos(app, req, res, host, who, new URLSearchParams(query));
   if (pathname === '/api/models') return sendModels(app, req, res, host, who);
   if (pathname === '/api/usage') return sendUsage(app, req, res, new URLSearchParams(query));
   if (pathname === '/api/dispatch') return sendDispatch(app, req, res, host, who);
   if (pathname === '/api/relay') return sendRelay(app, req, res, host, who);
+  if (pathname === '/api/tasks') return sendTaskDetail(app, req, res, host, who, new URLSearchParams(query));
+  if (pathname === '/api/folders') return sendFolders(app, req, res, host, who, new URLSearchParams(query));
   return sendJson(req, res, 200, await settingsPayload(app, app.readSettings()));
 }
 
 function allowedMethods(pathname) {
   if (['/api/settings', '/api/models', '/api/send', '/api/hooks', '/api/devices', '/api/dispatch', '/api/relay'].includes(pathname)) return ['GET', 'HEAD', 'POST'];
-  if (['/api/placement', '/api/dismiss', '/api/watch', '/api/hide', '/api/open', '/api/new', '/api/github/merge', '/api/answer', '/api/answering', '/api/signin', '/api/signout', '/api/password', '/api/lan', HOOK_PATH].includes(pathname)) return ['POST'];
+  if (['/api/placement', '/api/dismiss', '/api/watch', '/api/hide', '/api/open', '/api/new', '/api/github/merge', '/api/answer', '/api/answering', '/api/signin', '/api/signout', '/api/password', '/api/lan', '/api/tasks/update', '/api/tasks/state', '/api/tasks/delete', '/api/folders/pick', HOOK_PATH].includes(pathname)) return ['POST'];
   if (PAGE_FILES.has(pathname) || API_GET.has(pathname)) return READ_ONLY;
   if (/^\/brand\/[^/]+$/.test(pathname)) return READ_ONLY;
   return null;
@@ -678,20 +707,23 @@ async function postSettings(app, req, res, host, who) {
 
 // "Reports to" from the menu or a drag on the map: { key, reportsTo: node key | 'you' | null }.
 // null goes back to automatic. It is saved as the person's choice for that session (people[key]).
-async function postPlacement(app, req, res, host) {
+async function postPlacement(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.moveRemote);
   const key = typeof body.key === 'string' ? body.key : '';
   const boss = body.reportsTo === null ? null : typeof body.reportsTo === 'string' ? body.reportsTo : undefined;
-  const movable = (k) => isNodeKey(k) && k !== 'you' && !k.startsWith('project:');
-  if (!movable(key) || boss === undefined || (boss !== null && boss !== 'you' && !movable(boss))) {
+  const movable = (k) => isNodeKey(k) && k !== 'you' && !k.startsWith('project:') && !k.startsWith('tool:');
+  const canBeBoss = (k) => k === 'you' || (isNodeKey(k) && !k.startsWith('tool:'));
+  if (!movable(key) || boss === undefined || (boss !== null && !canBeBoss(boss))) {
     return sendError(req, res, 400, MESSAGES.badMove);
   }
   const nodes = new Map((app.store.snapshot()?.nodes ?? []).map((n) => [n.key, n]));
   const named = boss !== null && boss !== 'you';
   if (!nodes.has(key) || (named && !nodes.has(boss))) return sendError(req, res, 404, MESSAGES.goneMove);
   if (named && isUnder(nodes, boss, key)) return sendError(req, res, 400, MESSAGES.loopMove);
-  const next = structuredClone(app.readSettings().settings);
+  const next = structuredClone(state.settings);
   const own = { ...(next.people[key] ?? {}) };
   if (boss === null) delete own.reportsTo;
   else own.reportsTo = boss;
@@ -1175,12 +1207,165 @@ async function postDispatch(app, req, res, host, who) {
     priority: body.priority,
     title: body.title,
     instructions: body.instructions,
+    repoFolder: body.repoFolder,
   });
   if (result.ok) {
     await app.store.reload?.(state.settings, state.roots);
     return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box, boxName: result.boxName, file: result.file });
   }
   return sendError(req, res, result.status, result.error);
+}
+
+// Reads one task's details and markdown files for the task drawer.
+async function sendTaskDetail(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  const id = params.get('id') || '';
+  const box = params.get('box') || '';
+  if (app.store.demo) {
+    const tasks = app.store.snapshot()?.tasks;
+    const t = Array.isArray(tasks)
+      ? tasks.find((item) => item && item.id === id && (!box || (item.box || 'hq') === box))
+      : null;
+    if (!t) return sendError(req, res, 404, MESSAGES.taskNotFound);
+    return sendJson(req, res, 200, {
+      ok: true,
+      demo: true,
+      task: {
+        id: t.id,
+        box: t.box || 'hq',
+        boxName: t.boxName || 'HQ',
+        title: t.title,
+        state: t.state,
+        priority: '3',
+        tool: 'codex',
+        workerType: '',
+        model: '',
+        effort: '',
+        repoFolder: '',
+        instructions: 'Sample task in demo mode.',
+        assignmentRaw: `# ${t.title}\n`,
+        statusRaw: t.state ? `**Current state:** ${t.state}\n` : '',
+        questionsRaw: '',
+        handoffRaw: '',
+        workers: t.workers || [],
+      },
+    });
+  }
+  const result = await app.dispatcher.readTask({ settings: state.settings, roots: state.roots, box, id });
+  if (result.ok) return sendJson(req, res, 200, result);
+  return sendError(req, res, result.status, result.error);
+}
+
+// Updates a task's assignment details in its mailbox.
+async function postTaskUpdate(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
+  const result = await app.dispatcher.updateTask({
+    settings: state.settings,
+    roots: state.roots,
+    box: body.box,
+    id: body.id,
+    title: body.title,
+    instructions: body.instructions,
+    tool: body.tool,
+    priority: body.priority,
+    workerType: body.workerType,
+    model: body.model,
+    effort: body.effort,
+    repoFolder: body.repoFolder,
+  });
+  if (result.ok) {
+    await app.store.reload?.(state.settings, state.roots);
+    return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box, boxName: result.boxName });
+  }
+  return sendError(req, res, result.status, result.error);
+}
+
+// Changes a task's state in its mailbox.
+async function postTaskState(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
+  const result = await app.dispatcher.setTaskState({
+    settings: state.settings,
+    roots: state.roots,
+    box: body.box,
+    id: body.id,
+    state: body.state,
+  });
+  if (result.ok) {
+    await app.store.reload?.(state.settings, state.roots);
+    return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box, state: result.state });
+  }
+  return sendError(req, res, result.status, result.error);
+}
+
+// Deletes a task folder from its mailbox.
+async function postTaskDelete(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
+  const result = await app.dispatcher.deleteTask({
+    settings: state.settings,
+    roots: state.roots,
+    box: body.box,
+    id: body.id,
+  });
+  if (result.ok) {
+    await app.store.reload?.(state.settings, state.roots);
+    return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box });
+  }
+  return sendError(req, res, result.status, result.error);
+}
+
+// ---- folder and GitHub repo pickers (src/folders.js, src/github.js) ----
+
+// Lists subfolders inside a path (or drives/home when blank) for picking project or task folders.
+async function sendFolders(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.foldersRemote);
+  if (app.store.demo) return sendError(req, res, 409, MESSAGES.foldersDemo);
+  const result = await app.listFolders({ dir: params.get('path') ?? '', platform: app.platform });
+  if (result.ok) return sendJson(req, res, 200, result);
+  return sendError(req, res, result.status, result.error);
+}
+
+// Opens a desktop folder picker window on the host computer only.
+async function postPickFolder(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  if (!who || !isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.pickLocal);
+  if (app.store.demo) return sendError(req, res, 409, MESSAGES.foldersDemo);
+  const result = await app.pickFolder({ initialDir: typeof body.path === 'string' ? body.path : '', platform: app.platform });
+  if (result.ok) return sendJson(req, res, 200, result);
+  return sendError(req, res, result.status, result.error);
+}
+
+// Lists the person's GitHub repositories via gh (or sample entries in demo mode).
+async function sendGithubRepos(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.reposRemote);
+  if (app.store.demo) {
+    return sendJson(req, res, 200, {
+      ok: true,
+      demo: true,
+      at: Date.now(),
+      repos: [
+        { repo: '8west/billing-api', description: 'Billing service', private: false },
+        { repo: '8west/web-app', description: 'Customer web app', private: true },
+      ],
+      error: null,
+    });
+  }
+  return sendJson(req, res, 200, await app.github.repos({ fresh: params.get('fresh') === '1' }));
 }
 
 // ---- workspace relay control (src/workspace.js) ----

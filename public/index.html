@@ -68,6 +68,10 @@
           <button type="button" data-map-mode="working" aria-pressed="true">Working</button>
           <button type="button" data-map-mode="all" aria-pressed="false">Everyone</button>
         </div>
+        <div class="seg" role="group" aria-label="Tile size">
+          <button type="button" data-map-density="detailed" aria-pressed="true">Detailed</button>
+          <button type="button" data-map-density="compact" aria-pressed="false">Compact</button>
+        </div>
         <button type="button" class="btn btn-ic" data-tool-tiles aria-pressed="false" title="A tile for each AI tool, with its sessions under it. The relay stays on the map too."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>AI tools</button>
         <button type="button" class="btn btn-ic" data-usage title="Your token use and plan limits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 20V11M12 20V5M19 20v-6"/></svg>Usage</button>
         <button type="button" class="btn btn-ic" data-popout="map" title="Open the map in a window of its own"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>Pop out</button>
@@ -197,6 +201,32 @@
       <button type="button" class="icon-btn" data-dispatch-close aria-label="Close the dispatch task window"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="usage-body" id="dispatch-body"><p class="empty">Loading mailboxes…</p></div>
+  </div>
+</dialog>
+
+<dialog class="usage task-dialog" id="task-dialog" aria-labelledby="task-dialog-title">
+  <div class="usage-box">
+    <div class="usage-head">
+      <div>
+        <h2 id="task-dialog-title">Task</h2>
+        <p class="meta" id="task-dialog-meta"></p>
+      </div>
+      <button type="button" class="icon-btn" data-task-close aria-label="Close the task window"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="usage-body" id="task-dialog-body"><p class="empty">Loading task…</p></div>
+  </div>
+</dialog>
+
+<dialog class="usage folder-dialog" id="folder-dialog" aria-labelledby="folder-title">
+  <div class="usage-box">
+    <div class="usage-head">
+      <div>
+        <h2 id="folder-title">Choose a folder</h2>
+        <p class="meta">Pick a folder on the computer that runs Pleni</p>
+      </div>
+      <button type="button" class="icon-btn" data-folder-close aria-label="Close the folder picker"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="usage-body" id="folder-body"><p class="empty">Loading folders…</p></div>
   </div>
 </dialog>
 

@@ -9,7 +9,8 @@ const POLL_MS = 2500;
 const QUIET_MS = 10 * 60 * 1000; // a session stays on the Working map this long after it was last active
 const ANNOUNCE_MS = 15000; // screen readers hear the count summary at most this often
 const FEED_PAGE = 150;
-const FL = { W: 268, H: 128, GX: 96, GY: 22, PAD: 48 };
+const FL_DETAILED = { W: 244, H: 104, GX: 76, GY: 18, PAD: 36 };
+const FL_COMPACT = { W: 176, H: 50, GX: 42, GY: 8, PAD: 24 };
 const ZOOM_MIN = 0.3;
 const ZOOM_MAX = 1.6;
 const VIEWS = ['map', 'list', 'projects', 'activity', 'tasks', 'pulls', 'settings'];
@@ -48,6 +49,7 @@ const DEFAULTS = {
   content: 'snippets',
   groupBy: 'project',
   toolTiles: false,
+  mapDensity: 'detailed',
   window: { activeMinutes: 10, recentHours: 24, staleMinutes: 30 },
   showReviewers: false,
   modelTiers: { senior: ['opus', 'fable', 'astra'], junior: ['sonnet', 'haiku', 'sol', 'luna', 'mini'] },
@@ -99,6 +101,7 @@ const S = {
   about: null, // { version, build } of the Pleni this page came with
   aboutNow: null, // the same, from the newest answer
   mapMode: readStore('pleni.mapMode') === 'all' ? 'all' : 'working',
+  mapDensity: readStore('pleni-density') === 'compact' ? 'compact' : 'detailed',
   fv: { x: 0, y: 0, k: 1, user: false, sig: '' },
   popout: null, // { kind: 'map' | 'list' | 'session', key } when this window is a pop-out (popoutFromHash)
   layout: null,
@@ -126,6 +129,7 @@ const S = {
   // The Projects page: the open form (kept here, so a repaint never resets it), a message, and the
   // project waiting for "Delete this project?".
   proj: { form: null, msg: null, confirm: null, sig: '', v: 0, focus: '' },
+  ghRepos: { list: null, loading: false, error: '', openFor: -1, query: '' },
 };
 
 const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
@@ -232,6 +236,7 @@ function needHostPlatform() {
       if (typeof info.platform === 'string') S.hostPlatform = info.platform;
       if (info.roots) S.roots = info.roots;
       if (info.settings && info.settings.window) S.recentHours = info.settings.window.recentHours;
+      if (S.proj && S.proj.form && isWin32()) repaintProjectForm();
       if (S.drawer) renderDrawerParts();
       else render();
     })
@@ -315,7 +320,7 @@ function setText(el, text) {
 // Repaint a region only when its markup changed, so clicks and focus are not lost to a refresh.
 // If something inside had focus, the matching new element gets it back.
 const painted = new WeakMap();
-const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model'];
+const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
 let restoringFocus = false;
 function setHtml(el, html) {
   if (!el) return false;
@@ -389,7 +394,8 @@ function focusSelector(node) {
   for (const attr of FOCUS_ATTRS) {
     if (node.hasAttribute(attr)) {
       const field = node.dataset.field ? `[data-field="${CSS.escape(node.dataset.field)}"]` : '';
-      return `[${attr}="${CSS.escape(node.getAttribute(attr))}"]${field}`;
+      const box = attr === 'data-task-open' && node.hasAttribute('data-task-box') ? `[data-task-box="${CSS.escape(node.getAttribute('data-task-box') || '')}"]` : '';
+      return `[${attr}="${CSS.escape(node.getAttribute(attr))}"]${field}${box}`;
     }
   }
   return null;
@@ -661,6 +667,9 @@ async function pollOnce() {
       const body = await readJson(res);
       if (!res.ok || !body || typeof body !== 'object') throw answerError(res, body);
       S.snap = body;
+      const savedDensity = readStore('pleni-density');
+      if (savedDensity === 'compact' || savedDensity === 'detailed') S.mapDensity = savedDensity;
+      else if (body.mapDensity === 'compact' || body.mapDensity === 'detailed') S.mapDensity = body.mapDensity;
       S.index = indexSnapshot(body);
       S.etag = res.headers.get('ETag');
       // A pop-out window leaves alerts to the main window, so each alert shows once.
@@ -1467,15 +1476,27 @@ function workingSet(ix) {
   return keep;
 }
 
+function mapDensityNow() {
+  if (S.mapDensity === 'compact' || S.mapDensity === 'detailed') return S.mapDensity;
+  const saved = readStore('pleni-density');
+  if (saved === 'compact' || saved === 'detailed') return saved;
+  return S.snap && S.snap.mapDensity === 'compact' ? 'compact' : 'detailed';
+}
+
+function mapLayout() {
+  return mapDensityNow() === 'compact' ? FL_COMPACT : FL_DETAILED;
+}
+
 // A left-to-right tidy tree. Positions come from here, not from measuring the page, so lines and
 // tiles always agree. Map order is pre-order, which is also the keyboard order of the tiles.
 function layoutTree(ix, keep) {
+  const fl = mapLayout();
   const pos = new Map();
   const quiet = new Map();
   let depthMax = 0;
   const shown = (n) => !keep || keep.has(n.key);
   const place = (n, depth, y0, parent) => {
-    const x = FL.PAD + depth * (FL.W + FL.GX);
+    const x = fl.PAD + depth * (fl.W + fl.GX);
     depthMax = Math.max(depthMax, depth);
     pos.set(n.key, null);
     const all = ix.kids.get(n.key) || [];
@@ -1483,23 +1504,23 @@ function layoutTree(ix, keep) {
     if (kids.length < all.length) quiet.set(n.key, all.length - kids.length);
     if (!kids.length) {
       pos.set(n.key, { n, x, y: y0, parent, kids: 0 });
-      return y0 + FL.H;
+      return y0 + fl.H;
     }
     let y = y0;
-    for (const k of kids) y = place(k, depth + 1, y, n.key) + FL.GY;
+    for (const k of kids) y = place(k, depth + 1, y, n.key) + fl.GY;
     const first = pos.get(kids[0].key);
     const last = pos.get(kids[kids.length - 1].key);
     const top = Math.max(y0, (first.y + last.y) / 2);
     pos.set(n.key, { n, x, y: top, parent, kids: kids.length });
-    return Math.max(y - FL.GY, top + FL.H);
+    return Math.max(y - fl.GY, top + fl.H);
   };
-  let bottom = FL.PAD;
-  let y = FL.PAD;
+  let bottom = fl.PAD;
+  let y = fl.PAD;
   for (const root of ix.roots.filter(shown)) {
     bottom = place(root, 0, y, null);
-    y = bottom + FL.GY * 2;
+    y = bottom + fl.GY * 2;
   }
-  return { pos, quiet, w: FL.PAD * 2 + (depthMax + 1) * FL.W + depthMax * FL.GX, h: bottom + FL.PAD };
+  return { pos, quiet, fl, w: fl.PAD * 2 + (depthMax + 1) * fl.W + depthMax * fl.GX, h: bottom + fl.PAD };
 }
 
 // Orthogonal line with softened corners.
@@ -1524,27 +1545,29 @@ function roundPath(pts, r = 7) {
 }
 
 function stepPoints(a, b, o) {
-  const sx = a.x + FL.W;
-  const sy = a.y + FL.H / 2 + o;
+  const fl = (S.layout && S.layout.fl) || mapLayout();
+  const sx = a.x + fl.W;
+  const sy = a.y + fl.H / 2 + o;
   const tx = b.x;
-  const ty = b.y + FL.H / 2 + o;
-  const mx = sx + FL.GX / 2 + o;
+  const ty = b.y + fl.H / 2 + o;
+  const mx = sx + fl.GX / 2 + o;
   return [[sx, sy], [mx, sy], [mx, ty], [tx, ty]];
 }
 
 // A curve between two tiles that are not parent and child (for example a mailbox planner and its
 // coordinator). Tiles in the same column get an arc that bows out to the right.
 function crossPath(a, b) {
-  const ay = a.y + FL.H / 2;
-  const by = b.y + FL.H / 2;
+  const fl = (S.layout && S.layout.fl) || mapLayout();
+  const ay = a.y + fl.H / 2;
+  const by = b.y + fl.H / 2;
   if (Math.abs(a.x - b.x) < 1) {
-    const x = a.x + FL.W;
-    const bow = Math.min(FL.GX * 0.8, 36 + Math.abs(by - ay) / 6);
+    const x = a.x + fl.W;
+    const bow = Math.min(fl.GX * 0.8, 36 + Math.abs(by - ay) / 6);
     return `M${f1(x)} ${f1(ay)} C${f1(x + bow)} ${f1(ay)}, ${f1(x + bow)} ${f1(by)}, ${f1(x)} ${f1(by)}`;
   }
   const right = a.x < b.x;
-  const sx = right ? a.x + FL.W : a.x;
-  const tx = right ? b.x : b.x + FL.W;
+  const sx = right ? a.x + fl.W : a.x;
+  const tx = right ? b.x : b.x + fl.W;
   const dx = Math.max(60, Math.abs(tx - sx) / 2) * (right ? 1 : -1);
   return `M${f1(sx)} ${f1(ay)} C${f1(sx + dx)} ${f1(ay)}, ${f1(tx - dx)} ${f1(by)}, ${f1(tx)} ${f1(by)}`;
 }
@@ -1593,12 +1616,21 @@ function countsPlain(c) {
   return parts.join(', ') || (c.total ? `${plural(c.total, 'session', 'sessions')}, all quiet` : 'no sessions');
 }
 
+function compactCountsText(c) {
+  if (c.working) return `${c.working} working`;
+  if (c.needs) return needYou(c.needs);
+  if (c.error) return plural(c.error, 'error', 'errors');
+  return c.total ? plural(c.total, 'session', 'sessions') : 'No sessions';
+}
+
 // The time is left out of the tile's name and given as its description instead, so the name and
 // markup stay the same as the minutes pass and the time can be updated in place.
 function tileHtml(p, L, ix, i) {
   const n = p.n;
+  const compact = mapDensityNow() === 'compact';
   const status = statusOf(n);
   const cls = ['tile', `k-${safeClass(n.kind || 'session')}`];
+  if (compact) cls.push('compact');
   if (n.kind === 'tool') cls.push(`pf-${safeClass(n.platform)}`);
   if (status) cls.push(`st-${status}`);
   if (ix.lit.has(n.key)) cls.push('lit');
@@ -1608,6 +1640,41 @@ function tileHtml(p, L, ix, i) {
   let body;
   let label;
   let described = '';
+  if (compact) {
+    if (isSession(n)) {
+      const model = modelText(n);
+      const shortModel = n.modelLabel || prettyModel(n.model) || '';
+      const words = STATUS_WORDS[status] || 'Unknown';
+      body =
+        `<span class="tile-meta"><span class="pill">${esc(words)}</span>` +
+        (shortModel ? `<span class="tile-model" title="${esc(model)}">${esc(shortModel)}</span>` : '') +
+        '</span>';
+      label = [title, rank, words, model].filter(Boolean).join(', ');
+    } else if (isRelay(n)) {
+      const c = ix.counts.get(n.key) || { total: 0 };
+      const words = STATUS_WORDS[status] || 'Unknown';
+      body = `<span class="tile-meta"><span class="pill">${esc(words)}</span>${c.total ? `<span class="tile-model">${esc(compactCountsText(c))}</span>` : ''}</span>`;
+      label = [title, rank, words, c.total ? countsPlain(c) : ''].filter(Boolean).join(', ');
+    } else {
+      const c = ix.counts.get(n.key) || { total: 0 };
+      const unread = boxesOfTile(n).some((b) => b.error);
+      if (unread) cls.push('st-error');
+      body = `<span class="tile-meta">${unread ? `<span class="pill">${esc(BOX_UNREAD)}</span>` : ''}<span class="tile-model">${esc(compactCountsText(c))}</span></span>`;
+      label = [title, rank, unread ? BOX_UNREAD : '', countsPlain(c)].filter(Boolean).join(', ');
+    }
+    if (quiet) label += `, ${quiet} quiet not shown`;
+    return (
+      `<button type="button" class="${cls.join(' ')}" data-node="${esc(n.key)}" style="left:${f1(p.x)}px;top:${f1(p.y)}px" aria-label="${esc(label)}">` +
+      '<span class="tile-bar" aria-hidden="true"></span>' +
+      (p.parent ? '<span class="hd l" aria-hidden="true"></span>' : '') +
+      (p.kids ? '<span class="hd r" aria-hidden="true"></span>' : '') +
+      markHtml(n, 'small') +
+      `<span class="tile-title" title="${esc(title)}">${esc(title)}</span>` +
+      body +
+      (quiet ? `<span class="tile-quiet" aria-hidden="true">+${quiet} quiet</span>` : '') +
+      '</button>'
+    );
+  }
   if (isSession(n)) {
     const model = modelText(n);
     const d = doing(n);
@@ -1674,7 +1741,9 @@ function flowsHtml(ix) {
 }
 
 function renderMap() {
+  const density = mapDensityNow();
   for (const b of $$('[data-map-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mapMode === S.mapMode));
+  for (const b of $$('[data-map-density]')) b.setAttribute('aria-pressed', String(b.dataset.mapDensity === density));
   for (const b of $$('[data-tool-tiles]')) b.setAttribute('aria-pressed', String(toolTilesOn()));
   if (!S.snap) return;
   const ix = S.index;
@@ -1736,7 +1805,7 @@ function renderMap() {
   );
 
   // Refit only on first show, or when the content no longer fits and the view was not moved by hand.
-  const sig = `${L.w}x${L.h}|${[...L.pos.keys()].join(',')}`;
+  const sig = `${density}|${L.w}x${L.h}|${[...L.pos.keys()].join(',')}`;
   S.layoutSig = sig;
   const cv = $('#map-canvas');
   const v = S.fv;
@@ -1753,6 +1822,17 @@ function setMapMode(mode) {
   writeStore('pleni.mapMode', S.mapMode);
   if (!S.fv.user) S.fv.sig = '';
   renderMap();
+}
+
+function setMapDensity(density) {
+  const next = density === 'compact' ? 'compact' : 'detailed';
+  S.mapDensity = next;
+  writeStore('pleni-density', next);
+  if (!S.fv.user) S.fv.sig = '';
+  renderMap();
+  if (canControl()) {
+    changeSetting('mapDensity', () => next, (v) => (v === 'compact' ? 'compact' : 'detailed')).catch(() => {});
+  }
 }
 
 // Whether the Map's AI tools button is pressed (settings.toolTiles, from the snapshot).
@@ -1870,12 +1950,12 @@ function panBy(dx, dy) {
     const p = local({ x: cx, y: cy });
     return { x: (p.x - S.fv.x) / S.fv.k, y: (p.y - S.fv.y) / S.fv.k };
   };
-  // A tile can take the carried one when it is the person, a session or the relay, and not the
-  // carried tile itself, one of its own helpers, or the boss it has now.
+  // A tile can take the carried one when it is the person, a project, a session or the relay,
+  // and not the carried tile itself, one of its own helpers, or the boss it has now.
   const bossOk = (key) => {
     const b = S.index && S.index.byKey.get(key);
     if (!b || key === tileMove.key || key === tileMove.parent || tileMove.below.has(key)) return false;
-    return b.kind === 'person' || canMove(b);
+    return b.kind === 'person' || b.kind === 'project' || canMove(b);
   };
   const holdTile = (ev) => {
     const tile = ev.target.closest('#map-nodes .tile');
@@ -1923,7 +2003,16 @@ function panBy(dx, dy) {
     tileMove.ghost.style.left = `${f1(at.x - tileMove.gx)}px`;
     tileMove.ghost.style.top = `${f1(at.y - tileMove.gy)}px`;
     const hit = document.elementFromPoint(cx, cy);
-    const tile = hit && hit.closest('#map-nodes .tile');
+    let tile = hit && hit.closest('#map-nodes .tile');
+    if (!tile && (!hit || cv.contains(hit)) && S.layout && S.layout.pos) {
+      const fl = S.layout.fl || mapLayout();
+      for (const [k, p] of S.layout.pos) {
+        if (at.x >= p.x && at.x <= p.x + fl.W && at.y >= p.y && at.y <= p.y + fl.H) {
+          tile = $(`#map-nodes [data-node="${CSS.escape(k)}"]`);
+          break;
+        }
+      }
+    }
     const over = tile && bossOk(tile.dataset.node) ? tile : null;
     if (over === tileMove.over) return;
     if (tileMove.over) tileMove.over.classList.remove('drop-ok');
@@ -2100,10 +2189,11 @@ function panBy(dx, dy) {
     const p = tile && S.layout && S.layout.pos.get(tile.dataset.node);
     if (!p) return;
     const v = S.fv;
+    const fl = (S.layout && S.layout.fl) || mapLayout();
     const x0 = v.x + p.x * v.k;
     const y0 = v.y + p.y * v.k;
-    if (x0 >= 0 && y0 >= 0 && x0 + FL.W * v.k <= cv.clientWidth && y0 + FL.H * v.k <= cv.clientHeight) return;
-    Object.assign(v, { x: cv.clientWidth / 2 - (p.x + FL.W / 2) * v.k, y: cv.clientHeight / 2 - (p.y + FL.H / 2) * v.k, user: true });
+    if (x0 >= 0 && y0 >= 0 && x0 + fl.W * v.k <= cv.clientWidth && y0 + fl.H * v.k <= cv.clientHeight) return;
+    Object.assign(v, { x: cv.clientWidth / 2 - (p.x + fl.W / 2) * v.k, y: cv.clientHeight / 2 - (p.y + fl.H / 2) * v.k, user: true });
     applyView();
   });
   // Fit as soon as the canvas can be measured: first show, a tab coming back, a turned phone.
@@ -2505,9 +2595,24 @@ function partRowHtml(f, kind, i, total) {
   const label = folder ? `flabel-${i}` : `rlabel-${i}`;
   const name = folder ? `Folder ${n}` : `Repository ${n}`;
   const canRemove = !folder || total > 1;
+  let mainControl;
+  if (folder) {
+    const explorer = LOCAL_PAGE && isWin32()
+      ? `<button type="button" class="btn" id="pf-folder-explorer-${i}" data-pick-explorer="${i}">Explorer…</button>`
+      : '';
+    mainControl =
+      `<div class="pf-input-row">${inputHtml(f, main, `pf-${main}`, item.path, 'pf-folders-help')}` +
+      `<button type="button" class="btn" id="pf-folder-browse-${i}" data-browse-folder="${i}">Browse…</button>${explorer}</div>`;
+  } else {
+    const popOpen = S.ghRepos.openFor === i;
+    mainControl =
+      `<div class="pf-repo-box"><div class="pf-input-row">${inputHtml(f, main, `pf-${main}`, item.repo, 'pf-repos-help')}` +
+      `<button type="button" class="btn" id="pf-repo-pick-${i}" data-pick-repo="${i}" aria-expanded="${popOpen}" aria-controls="pf-repo-pop-${i}">Pick repo…</button></div>` +
+      `<div class="repo-pop" id="pf-repo-pop-${i}"${popOpen ? '' : ' hidden'}>${popOpen ? repoPopHtml(i) : ''}</div></div>`;
+  }
   return (
     `<div class="ppart" role="group" aria-label="${esc(name)}">` +
-    `<div class="prow"><label for="pf-${main}">${esc(name)}</label>${inputHtml(f, main, `pf-${main}`, folder ? item.path : item.repo, folder ? 'pf-folders-help' : 'pf-repos-help')}</div>` +
+    `<div class="prow"><label for="pf-${main}">${esc(name)}</label>${mainControl}</div>` +
     `<div class="prow"><label for="pf-${label}">Short name (optional)</label>${inputHtml(f, label, `pf-${label}`, item.label, 'pf-labels-help')}</div>` +
     (canRemove ? `<button type="button" class="btn" id="pf-${kind}-remove-${i}" data-proj="${kind}-remove" data-id="${i}">Remove<span class="sr-only"> ${esc(name.toLowerCase())}</span></button>` : '') +
     '</div>'
@@ -2552,8 +2657,40 @@ function setFormMsg(kind, text) {
 
 function closeProjectForm(focusId) {
   S.proj.form = null;
+  S.ghRepos.openFor = -1;
   S.proj.focus = focusId ? `#${focusId}` : '';
   renderProjects();
+}
+
+function clearProjectFieldError(input) {
+  const f = S.proj.form;
+  const spot = input && projectField(input.id);
+  if (!f || !spot || !f.errors[spot.key]) return;
+  delete f.errors[spot.key];
+  input.removeAttribute('aria-invalid');
+  const described = (input.getAttribute('aria-describedby') || '').split(' ').filter((x) => x && x !== `${input.id}-err`);
+  if (described.length) input.setAttribute('aria-describedby', described.join(' '));
+  else input.removeAttribute('aria-describedby');
+  const note = $(`#${input.id}-err`);
+  if (note) note.remove();
+}
+
+function setProjectInputValue(id, value) {
+  const f = S.proj.form;
+  const spot = projectField(id);
+  if (!f || !spot) return;
+  if (spot.list) {
+    const item = f[spot.list][spot.index];
+    if (item) item[spot.field] = value;
+  } else {
+    f[spot.key] = value;
+  }
+  const el = $(`#${id}`);
+  if (el) {
+    el.value = value;
+    clearProjectFieldError(el);
+  }
+  if (f.msg) setFormMsg('', '');
 }
 
 // "https://github.com/example/app" and "example/app.git" both become "example/app". Returns
@@ -2747,12 +2884,15 @@ async function editProject(id) {
   renderProjects();
   try {
     const info = await getJson('/api/settings');
+    if (info && typeof info.platform === 'string') S.hostPlatform = info.platform;
     const list = info && info.settings && Array.isArray(info.settings.projectList) ? info.settings.projectList : [];
     const entry = list.find((x) => x && x.id === id);
     if (!entry) throw new Error('This project is gone. It may have been deleted.');
     st.msg = null;
+    S.ghRepos.openFor = -1;
     st.form = newProjectForm('edit', id, projectFormEntry(entry));
     st.focus = '#pf-name';
+    loadGhRepos(true);
   } catch (err) {
     st.msg = { id, kind: 'err', text: `Could not open the project. ${plainError(err)}` };
   }
@@ -2788,8 +2928,10 @@ function projectClick(what, id) {
       return;
     }
     st.msg = null;
+    S.ghRepos.openFor = -1;
     st.form = newProjectForm('new', null, projectFormEntry(null));
     st.focus = '#pf-name';
+    loadGhRepos(true);
     renderProjects();
   } else if (what === 'edit') {
     if (st.form) return $('#pf-name') && $('#pf-name').focus();
@@ -2819,6 +2961,7 @@ function changeProjectParts(what, index) {
   const [kind, act] = what.split('-');
   const key = kind === 'folder' ? 'folders' : 'repos';
   const list = f[key];
+  S.ghRepos.openFor = -1;
   if (act === 'add') {
     if (list.length >= MAX_PROJECT_PARTS) return;
     list.push(kind === 'folder' ? blankFolder() : blankRepo());
@@ -2836,6 +2979,11 @@ function changeProjectParts(what, index) {
 
 const projectsForm = $('#projects-form');
 projectsForm.addEventListener('input', (ev) => {
+  if (ev.target.dataset && ev.target.dataset.repoSearch !== undefined) {
+    S.ghRepos.query = ev.target.value;
+    paintRepoPop(Number(ev.target.dataset.repoSearch));
+    return;
+  }
   const f = S.proj.form;
   const spot = projectField(ev.target.id);
   if (!f || !spot) return;
@@ -2847,28 +2995,383 @@ projectsForm.addEventListener('input', (ev) => {
   } else {
     f[key] = ev.target.value;
   }
-  if (f.errors[key]) {
-    // Take the error away in place, so the box the person is typing in stays as it is.
-    delete f.errors[key];
-    ev.target.removeAttribute('aria-invalid');
-    const described = (ev.target.getAttribute('aria-describedby') || '').split(' ').filter((x) => x && x !== `${ev.target.id}-err`);
-    if (described.length) ev.target.setAttribute('aria-describedby', described.join(' '));
-    else ev.target.removeAttribute('aria-describedby');
-    const note = $(`#${ev.target.id}-err`);
-    if (note) note.remove();
-  }
+  clearProjectFieldError(ev.target);
   if (f.msg) setFormMsg('', '');
+  if (spot.list === 'repos' && spot.field === 'repo' && S.ghRepos.openFor === spot.index) {
+    S.ghRepos.query = ev.target.value;
+    paintRepoPop(spot.index);
+  }
+});
+projectsForm.addEventListener('focusin', (ev) => {
+  const spot = projectField(ev.target.id);
+  if (spot && spot.list === 'repos' && spot.field === 'repo') {
+    if (S.ghRepos.openFor !== spot.index) openRepoPop(spot.index, false);
+    return;
+  }
+  if (S.ghRepos.openFor >= 0 && !ev.target.closest('.pf-repo-box')) closeRepoPop();
 });
 projectsForm.addEventListener('submit', (ev) => {
   ev.preventDefault();
   saveProject();
 });
 projectsForm.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && S.ghRepos.openFor >= 0) {
+    const idx = S.ghRepos.openFor;
+    ev.preventDefault();
+    closeRepoPop();
+    $(`#pf-repo-${idx}`)?.focus();
+    return;
+  }
   if (ev.key === 'Escape' && S.proj.form && !S.proj.form.busy) {
     ev.preventDefault();
     projectClick('cancel');
   }
 });
+
+// ---- Project folder browser & Explorer picker ----
+
+const FOLDER_PICKER = {
+  open: false,
+  busy: false,
+  run: 0,
+  opener: null,
+  leaving: false,
+  index: 0,
+  path: '',
+  parent: null,
+  home: null,
+  drives: [],
+  folders: [],
+  showingDrives: false,
+  error: '',
+  note: '',
+};
+
+function joinFolderPath(base, name) {
+  if (!base) return name;
+  const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
+  return base.endsWith('\\') || base.endsWith('/') ? `${base}${name}` : `${base}${sep}${name}`;
+}
+
+function normalizeFolderEntries(list, basePath) {
+  const out = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (typeof item === 'string' && item.trim()) {
+      const name = item.trim();
+      out.push({ name, path: basePath ? joinFolderPath(basePath, name) : name });
+    } else if (item && typeof item === 'object') {
+      const full = str(item.path).trim();
+      const name = str(item.name || item.label).trim() || full;
+      const p = full || (basePath && name ? joinFolderPath(basePath, name) : '');
+      if (p) out.push({ name: name || p, path: p });
+    }
+  }
+  return out;
+}
+
+function folderBrowserHtml() {
+  const fp = FOLDER_PICKER;
+  const toolbar =
+    '<div class="fd-tools">' +
+    `<button type="button" class="btn" data-fd-up${fp.parent === null || fp.busy ? ' disabled' : ''}>Up</button>` +
+    `<button type="button" class="btn" data-fd-home${fp.busy ? ' disabled' : ''}>Home</button>` +
+    `<button type="button" class="btn" data-fd-drives aria-pressed="${fp.showingDrives}"${fp.busy ? ' disabled' : ''}>Drives</button>` +
+    '</div>';
+  const current =
+    '<div class="fd-current"><span class="lbl">Current folder</span>' +
+    `<code class="fd-path" id="fd-path">${esc(fp.showingDrives ? 'Drives' : fp.busy ? 'Loading…' : fp.path || 'Drives')}</code></div>`;
+  const note = fp.note ? `<p class="note">${esc(fp.note)}</p>` : '';
+  const err = fp.error ? `<p class="note bad">${esc(fp.error)}</p>` : '';
+  let listHtml = '';
+  if (fp.busy) {
+    listHtml = '<p class="empty">Reading folders…</p>';
+  } else if (fp.showingDrives) {
+    listHtml = fp.drives.length
+      ? `<ul class="fd-list">${fp.drives.map((d) => `<li><button type="button" class="fd-item" data-fd-open="${esc(d.path)}">${svgIcon(ICONS.group)}<span>${esc(d.name)}</span></button></li>`).join('')}</ul>`
+      : '<p class="empty">No drives listed.</p>';
+  } else if (fp.folders.length) {
+    listHtml = `<ul class="fd-list">${fp.folders.map((d) => `<li><button type="button" class="fd-item" data-fd-open="${esc(d.path)}">${svgIcon(ICONS.group)}<span>${esc(d.name)}</span></button></li>`).join('')}</ul>`;
+  } else if (!fp.error) {
+    listHtml = '<p class="empty">No subfolders inside this folder.</p>';
+  }
+  const actions =
+    '<div class="fd-actions">' +
+    `<button type="button" class="btn primary" id="fd-use" data-fd-use${fp.busy || !fp.path ? ' disabled' : ''}>Use this folder</button>` +
+    '<button type="button" class="btn" data-folder-cancel>Cancel</button>' +
+    '</div>';
+  return toolbar + current + note + err + listHtml + actions;
+}
+
+function paintFolderBrowser() {
+  const body = $('#folder-body');
+  if (!body) return;
+  painted.delete(body);
+  setHtml(body, folderBrowserHtml());
+}
+
+async function loadFolderBrowser(targetPath, opts = {}) {
+  const run = ++FOLDER_PICKER.run;
+  FOLDER_PICKER.busy = true;
+  FOLDER_PICKER.showingDrives = false;
+  FOLDER_PICKER.error = '';
+  if (!opts.keepNote) FOLDER_PICKER.note = '';
+  paintFolderBrowser();
+  try {
+    const url = targetPath ? `/api/folders?path=${encodeURIComponent(targetPath)}` : '/api/folders';
+    const data = await getJson(url);
+    if (run !== FOLDER_PICKER.run || !FOLDER_PICKER.open) return;
+    if (data && data.error) throw new Error(data.error);
+    const current = data && typeof data.current === 'string'
+      ? data.current.trim()
+      : str(data && (data.path || data.cwd || targetPath)).trim();
+    FOLDER_PICKER.path = current;
+    FOLDER_PICKER.parent = data && typeof data.parent === 'string'
+      ? data.parent
+      : (data && typeof data.up === 'string' ? data.up : null);
+    if (data && typeof data.home === 'string' && data.home) FOLDER_PICKER.home = data.home;
+    const rawDrives = data && (data.drives || data.roots);
+    if (Array.isArray(rawDrives)) FOLDER_PICKER.drives = normalizeFolderEntries(rawDrives, '');
+    FOLDER_PICKER.folders = normalizeFolderEntries(data && (data.folders || data.dirs || data.entries || data.items), current);
+    FOLDER_PICKER.busy = false;
+    paintFolderBrowser();
+  } catch (err) {
+    if (run !== FOLDER_PICKER.run || !FOLDER_PICKER.open) return;
+    if (opts.fallbackHome && targetPath) {
+      FOLDER_PICKER.note = 'Could not open that folder; showing your home folder.';
+      return loadFolderBrowser('', { fallbackHome: false, keepNote: true });
+    }
+    FOLDER_PICKER.busy = false;
+    FOLDER_PICKER.error = plainError(err);
+    paintFolderBrowser();
+  }
+}
+
+function openFolderBrowser(index, opener) {
+  const dlg = $('#folder-dialog');
+  if (!dlg || dlg.open || !S.proj.form) return;
+  const startPath = ($(`#pf-folder-${index}`)?.value || S.proj.form.folders[index]?.path || '').trim();
+  Object.assign(FOLDER_PICKER, {
+    open: true,
+    busy: false,
+    opener: opener || null,
+    leaving: false,
+    index,
+    path: startPath,
+    parent: null,
+    home: null,
+    drives: [],
+    folders: [],
+    showingDrives: false,
+    error: '',
+    note: '',
+  });
+  paintFolderBrowser();
+  dlg.showModal();
+  loadFolderBrowser(startPath, { fallbackHome: true });
+}
+
+function closeFolderBrowser(back = true) {
+  const dlg = $('#folder-dialog');
+  if (!dlg || !dlg.open) return;
+  FOLDER_PICKER.leaving = !back;
+  dlg.close();
+}
+
+function useSelectedFolder() {
+  if (!FOLDER_PICKER.path || !S.proj.form) return;
+  const idx = FOLDER_PICKER.index;
+  const chosen = FOLDER_PICKER.path;
+  closeFolderBrowser(false);
+  setProjectInputValue(`pf-folder-${idx}`, chosen);
+  $(`#pf-folder-${idx}`)?.focus();
+}
+
+async function pickFolderExplorer(index, btn) {
+  if (!LOCAL_PAGE || !isWin32() || !S.proj.form || S.proj.form.busy) return;
+  const current = ($(`#pf-folder-${index}`)?.value || S.proj.form.folders[index]?.path || '').trim();
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+  }
+  try {
+    const res = await postJson('/api/folders/pick', { path: current });
+    if (res && typeof res.path === 'string' && res.path.trim()) {
+      setProjectInputValue(`pf-folder-${index}`, res.path.trim());
+      $(`#pf-folder-${index}`)?.focus();
+    }
+  } catch (err) {
+    setFormMsg('err', `Could not open Explorer. ${plainError(err)}`);
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+    }
+  }
+}
+
+$('#folder-dialog').addEventListener('close', () => {
+  FOLDER_PICKER.open = false;
+  FOLDER_PICKER.run++;
+  FOLDER_PICKER.busy = false;
+  const opener = FOLDER_PICKER.opener;
+  FOLDER_PICKER.opener = null;
+  if (opener && opener.isConnected && !FOLDER_PICKER.leaving) opener.focus({ preventScroll: true });
+});
+
+let folderDown = false;
+$('#folder-dialog').addEventListener('pointerdown', (ev) => {
+  folderDown = ev.target === ev.currentTarget;
+});
+$('#folder-dialog').addEventListener('click', (ev) => {
+  const dim = ev.target === ev.currentTarget && (folderDown || ev.detail === 0);
+  folderDown = false;
+  if (dim || ev.target.closest('[data-folder-close]') || ev.target.closest('[data-folder-cancel]')) return closeFolderBrowser();
+});
+$('#folder-body').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button');
+  if (!btn || btn.disabled) return;
+  if (btn.hasAttribute('data-fd-up') && FOLDER_PICKER.parent !== null) return loadFolderBrowser(FOLDER_PICKER.parent);
+  if (btn.hasAttribute('data-fd-home')) return loadFolderBrowser(FOLDER_PICKER.home || '');
+  if (btn.hasAttribute('data-fd-drives')) {
+    if (FOLDER_PICKER.drives.length) {
+      FOLDER_PICKER.showingDrives = !FOLDER_PICKER.showingDrives;
+      paintFolderBrowser();
+    } else {
+      loadFolderBrowser('');
+    }
+    return;
+  }
+  if (btn.hasAttribute('data-fd-open')) return loadFolderBrowser(btn.dataset.fdOpen);
+  if (btn.hasAttribute('data-fd-use')) return useSelectedFolder();
+});
+
+// ---- GitHub repository picker popover ----
+
+function normalizeGhRepo(r) {
+  if (typeof r === 'string') {
+    const repo = r.trim();
+    const name = repo.includes('/') ? repo.split('/').pop() : repo;
+    return repo ? { repo, name, description: '', isPrivate: false } : null;
+  }
+  if (!r || typeof r !== 'object') return null;
+  const ownerLogin = r.owner && typeof r.owner.login === 'string' ? r.owner.login : '';
+  const rawName = typeof r.name === 'string' ? r.name : '';
+  const repo = str(r.nameWithOwner || r.full_name || r.repo || (ownerLogin && rawName ? `${ownerLogin}/${rawName}` : rawName)).trim();
+  if (!repo) return null;
+  const short = str(rawName && !rawName.includes('/') ? rawName : repo.split('/').pop()).trim();
+  const isPrivate = r.isPrivate === true || r.private === true || String(r.visibility || '').toUpperCase() === 'PRIVATE';
+  return { repo, name: short, description: str(r.description).trim(), isPrivate };
+}
+
+async function loadGhRepos(force = false) {
+  const g = S.ghRepos;
+  if (g.loading || (!force && g.list !== null)) return;
+  g.loading = true;
+  g.error = '';
+  if (g.openFor >= 0) paintRepoPop(g.openFor);
+  try {
+    const data = await getJson(g.error ? '/api/github/repos?fresh=1' : '/api/github/repos');
+    if (data && data.ok === false && data.error) throw new Error(data.error);
+    const raw = Array.isArray(data) ? data : Array.isArray(data && data.repos) ? data.repos : [];
+    g.list = raw.map(normalizeGhRepo).filter(Boolean);
+    g.error = '';
+  } catch (err) {
+    g.error = plainError(err);
+    if (!g.list) g.list = [];
+  } finally {
+    g.loading = false;
+    if (g.openFor >= 0) paintRepoPop(g.openFor);
+  }
+}
+
+function repoPopHtml(index) {
+  const g = S.ghRepos;
+  const q = g.query.trim().toLowerCase();
+  const list = Array.isArray(g.list) ? g.list : [];
+  const matches = q
+    ? list.filter((r) => r.repo.toLowerCase().includes(q) || r.description.toLowerCase().includes(q))
+    : list;
+  const search =
+    `<label class="sr-only" for="pf-repo-search-${index}">Filter GitHub repositories</label>` +
+    `<input class="field" id="pf-repo-search-${index}" data-repo-search="${index}" type="search" value="${esc(g.query)}" placeholder="Search repositories…" autocomplete="off" spellcheck="false">`;
+  let body;
+  if (g.loading && !list.length) {
+    body = '<p class="repo-pop-msg">Loading your GitHub repositories…</p>';
+  } else if (g.error && !list.length) {
+    body = `<p class="repo-pop-msg bad">${esc(g.error)} You can still type owner/name directly.</p>`;
+  } else if (!matches.length) {
+    body = `<p class="repo-pop-msg">${list.length ? 'No matching repositories. You can still type owner/name directly.' : 'No repositories found. You can still type owner/name directly.'}</p>`;
+  } else {
+    body = `<ul class="repo-pop-list">${matches
+      .slice(0, 100)
+      .map(
+        (r) =>
+          `<li><button type="button" class="repo-pop-item" data-pick-repo-item="1" data-index="${index}" data-repo="${esc(r.repo)}" data-repo-name="${esc(r.name)}">` +
+          `<span class="repo-pop-head"><span class="repo-pop-name mono">${esc(r.repo)}</span>` +
+          `<span class="pill ${r.isPrivate ? 'st-needs' : 'st-working'}">${r.isPrivate ? 'Private' : 'Public'}</span></span>` +
+          (r.description ? `<span class="repo-pop-desc">${esc(r.description)}</span>` : '') +
+          '</button></li>',
+      )
+      .join('')}</ul>`;
+  }
+  return search + body;
+}
+
+function paintRepoPop(index) {
+  const pop = $(`#pf-repo-pop-${index}`);
+  const btn = $(`#pf-repo-pick-${index}`);
+  const isOpen = S.ghRepos.openFor === index;
+  if (btn) btn.setAttribute('aria-expanded', String(isOpen));
+  if (!pop) return;
+  pop.hidden = !isOpen;
+  if (!isOpen) return;
+  const focusSearch = document.activeElement && document.activeElement.id === `pf-repo-search-${index}`;
+  const sel = focusSearch ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  painted.delete(pop);
+  setHtml(pop, repoPopHtml(index));
+  if (focusSearch) {
+    const next = $(`#pf-repo-search-${index}`);
+    if (next) {
+      next.focus({ preventScroll: true });
+      if (sel && typeof next.setSelectionRange === 'number') next.setSelectionRange(sel[0], sel[1]);
+    }
+  }
+}
+
+function closeRepoPop() {
+  const prev = S.ghRepos.openFor;
+  if (prev < 0) return;
+  S.ghRepos.openFor = -1;
+  paintRepoPop(prev);
+}
+
+function openRepoPop(index, focusSearch) {
+  const prev = S.ghRepos.openFor;
+  if (prev >= 0 && prev !== index) {
+    S.ghRepos.openFor = -1;
+    paintRepoPop(prev);
+  }
+  S.ghRepos.openFor = index;
+  S.ghRepos.query = focusSearch ? '' : ($(`#pf-repo-${index}`)?.value || '');
+  paintRepoPop(index);
+  loadGhRepos(!!S.ghRepos.error);
+  if (focusSearch) $(`#pf-repo-search-${index}`)?.focus();
+}
+
+function toggleRepoPop(index) {
+  if (S.ghRepos.openFor === index) closeRepoPop();
+  else openRepoPop(index, true);
+}
+
+function selectGhRepo(index, repo, shortName) {
+  const f = S.proj.form;
+  if (!f || !f.repos[index]) return;
+  setProjectInputValue(`pf-repo-${index}`, repo);
+  if (!f.repos[index].label.trim() && shortName) setProjectInputValue(`pf-rlabel-${index}`, shortName);
+  if (!f.name.trim() && shortName) setProjectInputValue('pf-name', shortName);
+  closeRepoPop();
+  $(`#pf-repo-${index}`)?.focus();
+}
 
 // ---------------------------------------------------------------------------------------------
 // activity
@@ -2995,11 +3498,18 @@ function taskHtml(t) {
   const workers = (Array.isArray(t.workers) ? t.workers : []).filter((w) => w && typeof w === 'object').map(
     (w) => `<span class="wtag">${esc([w.id, w.state ? String(w.state).toLowerCase() : '', prettyModel(w.model)].filter(Boolean).join(' · '))}</span>`,
   );
-  return (
-    `<li class="task${attention.length && !st.closed ? ' needs' : ''}"><div class="task-head">` +
-    `<span class="task-title">${esc(t.title || t.id)}</span><span class="task-state ${st.cls}">${esc(st.label)}</span>${st.closed ? '' : badges}</div>` +
-    `<div class="task-sub"><span class="mono">${esc(t.id)}</span>${isTime(t.updatedAt) ? `<span>updated ${agoHtml(t.updatedAt)}</span>` : ''}${workers.join('')}</div></li>`
-  );
+  const inner =
+    `<span class="task-head">` +
+    `<span class="task-title">${esc(t.title || t.id)}</span><span class="task-state ${st.cls}">${esc(st.label)}</span>${st.closed ? '' : badges}</span>` +
+    `<span class="task-sub"><span class="mono">${esc(t.id)}</span>${isTime(t.updatedAt) ? `<span>updated ${agoHtml(t.updatedAt)}</span>` : ''}${workers.join('')}</span>`;
+  if (canControl()) {
+    return (
+      `<li class="task${attention.length && !st.closed ? ' needs' : ''}">` +
+      `<button type="button" class="task-open" data-task-open="${esc(t.id)}" data-task-box="${esc(t.box || '')}">${inner}</button>` +
+      '</li>'
+    );
+  }
+  return `<li class="task${attention.length && !st.closed ? ' needs' : ''}">${inner}</li>`;
 }
 
 function canDispatchTask() {
@@ -3110,6 +3620,7 @@ const DISPATCH = {
   boxes: [],
   hq: false,
   modelsData: null,
+  projectList: null,
   loadError: '',
   error: '',
   draft: null,
@@ -3148,6 +3659,56 @@ function dispatchModelsListHtml(tool) {
     .join('');
 }
 
+function projectFolderEntries() {
+  const list =
+    (S.set && S.set.info && S.set.info.settings && Array.isArray(S.set.info.settings.projectList) && S.set.info.settings.projectList) ||
+    (Array.isArray(DISPATCH.projectList) && DISPATCH.projectList) ||
+    (S.snap && Array.isArray(S.snap.projects) && S.snap.projects) ||
+    [];
+  const out = [];
+  const seen = new Set();
+  for (const p of list) {
+    if (!p || typeof p !== 'object') continue;
+    const name = str(p.name).trim() || 'Project';
+    const folders = Array.isArray(p.folders) ? p.folders : [];
+    for (const f of folders) {
+      const folderPath = str(f && (f.path || f.folder)).trim();
+      if (!folderPath || seen.has(folderPath)) continue;
+      seen.add(folderPath);
+      out.push({ path: folderPath, name, label: str(f && f.label).trim() });
+    }
+    if (typeof p.folder === 'string' && p.folder.trim() && !seen.has(p.folder.trim())) {
+      seen.add(p.folder.trim());
+      out.push({ path: p.folder.trim(), name, label: '' });
+    }
+  }
+  return out;
+}
+
+function repoFolderOptionsHtml(selected, customMode) {
+  const entries = projectFolderEntries();
+  const opts = [`<option value=""${!customMode && !selected ? ' selected' : ''}>(None)</option>`];
+  for (const e of entries) {
+    const prefix = e.label ? `${e.name} (${e.label})` : e.name;
+    opts.push(`<option value="${esc(e.path)}"${!customMode && selected === e.path ? ' selected' : ''}>${esc(`${prefix} — ${e.path}`)}</option>`);
+  }
+  opts.push(`<option value="${DISPATCH_WORKER_OTHER}"${customMode ? ' selected' : ''}>Custom folder path…</option>`);
+  return opts.join('');
+}
+
+function syncRepoSelect(draft, value, customWrap, customEl) {
+  if (value === DISPATCH_WORKER_OTHER) {
+    draft.repoMode = 'other';
+    draft.repoFolder = customEl ? customEl.value.trim() : '';
+    if (customWrap) customWrap.hidden = false;
+    if (customEl) customEl.focus();
+    return;
+  }
+  draft.repoMode = value ? 'pick' : '';
+  draft.repoFolder = value;
+  if (customWrap) customWrap.hidden = true;
+}
+
 function dispatchFormHtml() {
   if (DISPATCH.busy) return '<p class="empty">Loading mailboxes…</p>';
   if (DISPATCH.loadError) {
@@ -3167,6 +3728,7 @@ function dispatchFormHtml() {
   const effortOpts = DISPATCH_EFFORTS.map(([id, label]) => `<option value="${id}"${d.effort === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
   const priorityOpts = DISPATCH_PRIORITIES.map(([id, label]) => `<option value="${id}"${d.priority === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
   const customMode = d.workerMode === 'other';
+  const customRepo = d.repoMode === 'other';
   return (
     '<form class="dp-form" id="dp-form" novalidate>' +
     boxRow +
@@ -3181,7 +3743,12 @@ function dispatchFormHtml() {
     `<div class="dp-row"><label for="dp-model">Model</label><input class="field" id="dp-model" type="text" list="dp-models" maxlength="80" placeholder="Default" autocomplete="off" spellcheck="false" value="${esc(d.model)}">` +
     `<datalist id="dp-models">${dispatchModelsListHtml(d.tool)}</datalist></div>` +
     '</div>' +
+    '<div class="dp-grid">' +
     `<div class="dp-row"><label for="dp-effort">Effort</label><select class="field" id="dp-effort">${effortOpts}</select></div>` +
+    `<div class="dp-row"><label for="dp-repo-folder">Project / Repo folder</label><select class="field" id="dp-repo-folder">${repoFolderOptionsHtml(d.repoFolder, customRepo)}</select>` +
+    `<div id="dp-repo-custom-wrap"${customRepo ? '' : ' hidden'}><label class="sr-only" for="dp-repo-custom">Custom folder path</label>` +
+    `<input class="field dp-worker-other" id="dp-repo-custom" type="text" maxlength="500" placeholder="/home/ada/project or C:\\Users\\ada\\project" autocomplete="off" spellcheck="false" value="${esc(customRepo ? d.repoFolder : '')}"></div></div>` +
+    '</div>' +
     `<div class="dp-row"><label for="dp-title">Task title</label><input class="field" id="dp-title" type="text" maxlength="120" required autocomplete="off" placeholder="Short summary of the task" value="${esc(d.title)}"></div>` +
     `<div class="dp-row"><label for="dp-instructions">Task instructions &amp; acceptance criteria</label><textarea class="field" id="dp-instructions" rows="6" maxlength="32768" required placeholder="Describe what the worker should do and how to check it.">${esc(d.instructions)}</textarea></div>` +
     '<div class="dp-actions">' +
@@ -3224,16 +3791,25 @@ async function openDispatch(opener, presetBox = '') {
   DISPATCH.modelsData = null;
   DISPATCH.loadError = '';
   DISPATCH.error = '';
-  DISPATCH.draft = { box: presetBox || '', tool: 'codex', workerMode: '', workerType: '', model: '', effort: '', priority: '3', title: '', instructions: '' };
+  DISPATCH.draft = { box: presetBox || '', tool: 'codex', workerMode: '', workerType: '', model: '', effort: '', priority: '3', repoMode: '', repoFolder: '', title: '', instructions: '' };
   paintDispatch();
   $('#dispatch-body').scrollTop = 0;
   dlg.showModal();
 
-  const [dispRes, modelsRes] = await Promise.allSettled([getJson('/api/dispatch'), getJson('/api/models')]);
+  const needSettings = !(S.set && S.set.info && S.set.info.settings && Array.isArray(S.set.info.settings.projectList));
+  const [dispRes, modelsRes, settingsRes] = await Promise.allSettled([
+    getJson('/api/dispatch'),
+    getJson('/api/models'),
+    needSettings ? getJson('/api/settings') : Promise.resolve(null),
+  ]);
   if (run !== DISPATCH.run || !DISPATCH.open) return;
   DISPATCH.busy = false;
   if (modelsRes.status === 'fulfilled' && modelsRes.value && typeof modelsRes.value === 'object') {
     DISPATCH.modelsData = modelsRes.value;
+  }
+  if (settingsRes.status === 'fulfilled' && settingsRes.value && settingsRes.value.settings) {
+    DISPATCH.projectList = Array.isArray(settingsRes.value.settings.projectList) ? settingsRes.value.settings.projectList : [];
+    if (typeof settingsRes.value.platform === 'string') S.hostPlatform = settingsRes.value.platform;
   }
   if (dispRes.status === 'rejected') {
     DISPATCH.loadError = plainError(dispRes.reason);
@@ -3332,6 +3908,8 @@ async function submitDispatch() {
   const model = ($('#dp-model') ? $('#dp-model').value : d.model).trim();
   const effort = ($('#dp-effort') ? $('#dp-effort').value : d.effort) || '';
   const priority = ($('#dp-priority') ? $('#dp-priority').value : d.priority) || '3';
+  const repoPick = $('#dp-repo-folder') ? $('#dp-repo-folder').value : '';
+  const repoFolder = (repoPick === DISPATCH_WORKER_OTHER ? ($('#dp-repo-custom')?.value || '') : repoPick).trim();
   const title = ($('#dp-title') ? $('#dp-title').value : d.title).trim();
   const instructions = ($('#dp-instructions') ? $('#dp-instructions').value : d.instructions).trim();
 
@@ -3357,7 +3935,7 @@ async function submitDispatch() {
     btn.textContent = 'Dispatching…';
   }
   try {
-    const res = await postJson('/api/dispatch', { box, tool, workerType, model, effort, priority, title, instructions });
+    const res = await postJson('/api/dispatch', { box, tool, workerType, model, effort, priority, repoFolder, title, instructions });
     DISPATCH.sending = false;
     closeDispatch(true);
     const done = res && res.id
@@ -3412,6 +3990,7 @@ dispatchBody.addEventListener('change', (ev) => {
   else if (t.id === 'dp-worker') syncDispatchWorker(t.value);
   else if (t.id === 'dp-effort') d.effort = t.value;
   else if (t.id === 'dp-priority') d.priority = t.value;
+  else if (t.id === 'dp-repo-folder') syncRepoSelect(d, t.value, $('#dp-repo-custom-wrap'), $('#dp-repo-custom'));
   setDispatchError('');
 });
 
@@ -3420,7 +3999,10 @@ dispatchBody.addEventListener('input', (ev) => {
   if (!d) return;
   const t = ev.target;
   if (t.id === 'dp-worker-other') d.workerType = t.value;
-  else if (t.id === 'dp-model') d.model = t.value;
+  else if (t.id === 'dp-repo-custom') {
+    d.repoMode = 'other';
+    d.repoFolder = t.value;
+  } else if (t.id === 'dp-model') d.model = t.value;
   else if (t.id === 'dp-title') d.title = t.value;
   else if (t.id === 'dp-instructions') d.instructions = t.value;
   if (DISPATCH.error) setDispatchError('');
@@ -3429,6 +4011,609 @@ dispatchBody.addEventListener('input', (ev) => {
 dispatchBody.addEventListener('submit', (ev) => {
   ev.preventDefault();
   submitDispatch();
+});
+
+// ---------- Task Inspector modal ----------
+
+const TASK_DOC_TABS = [
+  ['status.md', 'status.md'],
+  ['questions.md', 'questions.md'],
+  ['handoff.md', 'handoff.md'],
+  ['assignment.md', 'assignment.md'],
+];
+
+const TASK_MODAL = {
+  open: false,
+  run: 0,
+  busy: false,
+  acting: false,
+  deleting: false,
+  confirmDelete: false,
+  editing: false,
+  saving: false,
+  demo: false,
+  tab: 'status.md',
+  id: '',
+  box: '',
+  boxName: '',
+  task: null,
+  docs: {},
+  loadError: '',
+  error: '',
+  opener: null,
+  leaving: false,
+  draft: null,
+};
+
+function docTextOf(v) {
+  if (typeof v === 'string') return v;
+  if (v && typeof v === 'object') {
+    return str(v.text ?? v.raw ?? v.content ?? v.markdown);
+  }
+  return '';
+}
+
+function parseAssignmentFallback(md) {
+  const out = {};
+  if (!md) return out;
+  const line = (label) => {
+    const m = new RegExp(`^\\s*-\\s*\\*\\*${label}:\\*\\*\\s*(.+)$`, 'im').exec(md);
+    return m ? m[1].trim() : '';
+  };
+  const h = /^#\s+(.+)$/m.exec(md);
+  if (h) out.title = h[1].trim();
+  const prio = line('Priority');
+  const pm = /^([1-5])\b/.exec(prio);
+  if (pm) out.priority = pm[1];
+  const tool = line('AI Tool(?:\\s*\\/\\s*Lab)?').toLowerCase();
+  if (DISPATCH_TOOLS.some(([id]) => id === tool)) out.tool = tool;
+  const wt = line('Worker type');
+  if (wt && wt.toLowerCase() !== 'default') out.workerType = wt;
+  const me = line('Model & effort');
+  if (me && me.toLowerCase() !== 'default') {
+    const parts = me.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts[0] && !DISPATCH_EFFORT_SET.has(parts[0].toLowerCase())) {
+      out.model = parts[0];
+      if (parts[1] && DISPATCH_EFFORT_SET.has(parts[1].toLowerCase())) out.effort = parts[1].toLowerCase();
+    } else if (parts[0] && DISPATCH_EFFORT_SET.has(parts[0].toLowerCase())) {
+      out.effort = parts[0].toLowerCase();
+    }
+  }
+  const repo = line('Repo(?:sitory)? folder') || line('Project folder');
+  if (repo && repo.toLowerCase() !== 'none') out.repoFolder = repo;
+  const inst = /(?:^|\n)##\s+Instructions(?:\s*&\s*acceptance criteria)?\s*\n+([\s\S]*)$/i.exec(md);
+  if (inst) out.instructions = inst[1].trim();
+  return out;
+}
+
+function normalizeTaskResponse(data, reqId, reqBox) {
+  const raw = data && data.task && typeof data.task === 'object' ? data.task : data || {};
+  const snapTask = ((S.snap && Array.isArray(S.snap.tasks)) ? S.snap.tasks : []).find(
+    (x) => x && x.id === reqId && ((x.box || '') === (reqBox || '') || !reqBox),
+  );
+  const srcDocs = (raw.docs && typeof raw.docs === 'object' && raw.docs) ||
+    (raw.files && typeof raw.files === 'object' && raw.files) ||
+    (raw.markdown && typeof raw.markdown === 'object' && raw.markdown) ||
+    {};
+  const statusDoc = srcDocs['status.md'] ?? raw.statusRaw ?? raw.statusMd ?? raw.statusText ??
+    (typeof raw.status === 'object' ? raw.status : raw.state !== undefined && typeof raw.status === 'string' ? raw.status : '');
+  const docs = {
+    'status.md': docTextOf(statusDoc),
+    'questions.md': docTextOf(srcDocs['questions.md'] ?? raw.questionsRaw ?? raw.questionsMd ?? raw.questions),
+    'handoff.md': docTextOf(srcDocs['handoff.md'] ?? raw.handoffRaw ?? raw.handoffMd ?? raw.handoff),
+    'assignment.md': docTextOf(srcDocs['assignment.md'] ?? raw.assignmentRaw ?? raw.assignmentMd ?? raw.assignment),
+  };
+  const parsed = parseAssignmentFallback(docs['assignment.md']);
+  const box = str(raw.box ?? data?.box ?? snapTask?.box ?? reqBox);
+  const boxObj = box ? hqBoxes().find((b) => b.id === box) : null;
+  const boxName = str(raw.boxName || data?.boxName || snapTask?.boxName || (boxObj ? boxObj.name : '') || (box || 'Mailbox'));
+  const toolRaw = str(raw.tool || raw.aiTool || parsed.tool || 'codex').trim().toLowerCase();
+  const tool = DISPATCH_TOOLS.some(([id]) => id === toolRaw) ? toolRaw : 'codex';
+  const prioRaw = String(raw.priority ?? parsed.priority ?? '3').trim();
+  const prioMatch = /^([1-5])\b/.exec(prioRaw);
+  const effortRaw = str(raw.effort || parsed.effort).trim().toLowerCase();
+  const task = {
+    id: str(raw.id || reqId),
+    box,
+    boxName,
+    title: str(raw.title || parsed.title || snapTask?.title || reqId),
+    state: raw.state ?? (typeof raw.status === 'string' ? raw.status : null) ?? snapTask?.state ?? '',
+    updatedAt: raw.updatedAt ?? snapTask?.updatedAt ?? null,
+    workers: Array.isArray(raw.workers) ? raw.workers : Array.isArray(snapTask?.workers) ? snapTask.workers : [],
+    tool,
+    priority: prioMatch ? prioMatch[1] : '3',
+    workerType: str(raw.workerType ?? raw.worker ?? parsed.workerType).trim(),
+    model: str(raw.model ?? parsed.model).trim(),
+    effort: DISPATCH_EFFORT_SET.has(effortRaw) ? effortRaw : '',
+    repoFolder: str(raw.repoFolder ?? raw.repo ?? raw.folder ?? parsed.repoFolder).trim(),
+    instructions: str(raw.instructions ?? parsed.instructions).trim() || docs['assignment.md'].trim(),
+  };
+  return { task, docs };
+}
+
+function buildTaskEditDraft(task) {
+  const wt = task.workerType || '';
+  const { types } = dispatchToolInfo(task.tool);
+  const knownWorker = wt && types.some((t) => dispatchWorkerName(t) === wt);
+  const rf = task.repoFolder || '';
+  const knownRepo = rf && projectFolderEntries().some((e) => e.path === rf);
+  return {
+    title: task.title || '',
+    tool: task.tool || 'codex',
+    priority: task.priority || '3',
+    workerMode: !wt ? '' : knownWorker ? 'pick' : 'other',
+    workerType: wt,
+    model: task.model || '',
+    effort: task.effort || '',
+    repoMode: !rf ? '' : knownRepo ? 'pick' : 'other',
+    repoFolder: rf,
+    instructions: task.instructions || '',
+  };
+}
+
+function taskEditFormHtml() {
+  const d = TASK_MODAL.draft;
+  if (!d) return '';
+  const toolOpts = DISPATCH_TOOLS.map(([id, label]) => `<option value="${id}"${d.tool === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  const effortOpts = DISPATCH_EFFORTS.map(([id, label]) => `<option value="${id}"${d.effort === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  const priorityOpts = DISPATCH_PRIORITIES.map(([id, label]) => `<option value="${id}"${d.priority === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  const customWorker = d.workerMode === 'other';
+  const customRepo = d.repoMode === 'other';
+  return (
+    '<form class="dp-form" id="ti-edit-form" novalidate>' +
+    `<div class="dp-row"><label for="ti-title">Title</label><input class="field" id="ti-title" type="text" maxlength="120" required autocomplete="off" value="${esc(d.title)}"></div>` +
+    '<div class="dp-grid">' +
+    `<div class="dp-row"><label for="ti-tool">AI Tool</label><select class="field" id="ti-tool">${toolOpts}</select></div>` +
+    `<div class="dp-row"><label for="ti-priority">Priority</label><select class="field" id="ti-priority">${priorityOpts}</select></div>` +
+    '</div>' +
+    '<div class="dp-grid">' +
+    `<div class="dp-row"><label for="ti-worker">Worker type</label><select class="field" id="ti-worker">${dispatchWorkerOptionsHtml(d.tool, d.workerType, customWorker)}</select>` +
+    `<div id="ti-worker-other-wrap"${customWorker ? '' : ' hidden'}><label class="sr-only" for="ti-worker-other">Custom worker type</label>` +
+    `<input class="field dp-worker-other" id="ti-worker-other" type="text" maxlength="80" placeholder="Worker type name" autocomplete="off" spellcheck="false" value="${esc(customWorker ? d.workerType : '')}"></div></div>` +
+    `<div class="dp-row"><label for="ti-model">Model</label><input class="field" id="ti-model" type="text" list="ti-models" maxlength="80" placeholder="Default" autocomplete="off" spellcheck="false" value="${esc(d.model)}">` +
+    `<datalist id="ti-models">${dispatchModelsListHtml(d.tool)}</datalist></div>` +
+    '</div>' +
+    '<div class="dp-grid">' +
+    `<div class="dp-row"><label for="ti-effort">Effort</label><select class="field" id="ti-effort">${effortOpts}</select></div>` +
+    `<div class="dp-row"><label for="ti-repo-folder">Repo folder</label><select class="field" id="ti-repo-folder">${repoFolderOptionsHtml(d.repoFolder, customRepo)}</select>` +
+    `<div id="ti-repo-custom-wrap"${customRepo ? '' : ' hidden'}><label class="sr-only" for="ti-repo-custom">Custom folder path</label>` +
+    `<input class="field dp-worker-other" id="ti-repo-custom" type="text" maxlength="500" placeholder="/home/ada/project or C:\\Users\\ada\\project" autocomplete="off" spellcheck="false" value="${esc(customRepo ? d.repoFolder : '')}"></div></div>` +
+    '</div>' +
+    `<div class="dp-row"><label for="ti-instructions">Instructions</label><textarea class="field" id="ti-instructions" rows="6" maxlength="32768" required>${esc(d.instructions)}</textarea></div>` +
+    '<div class="dp-actions">' +
+    `<button type="submit" class="btn primary" id="ti-save"${TASK_MODAL.saving ? ' disabled aria-busy="true"' : ''}>${TASK_MODAL.saving ? 'Saving…' : 'Save changes'}</button>` +
+    `<button type="button" class="btn" data-task-edit-cancel${TASK_MODAL.saving ? ' disabled' : ''}>Cancel</button>` +
+    '</div></form>'
+  );
+}
+
+function taskModalHtml() {
+  const m = TASK_MODAL;
+  if (m.busy) return '<p class="empty">Loading task…</p>';
+  if (m.loadError) return `<p class="note bad">${esc(m.loadError)}</p>`;
+  const t = m.task;
+  if (!t) return '<p class="empty">Task not found.</p>';
+  const st = taskState(t.state);
+  const rawState = String(t.state || '').trim().split(/[\s.(]/)[0].toUpperCase();
+  const busyAll = m.acting || m.deleting || m.saving;
+  const workers = (Array.isArray(t.workers) ? t.workers : []).filter((w) => w && typeof w === 'object').map(
+    (w) => `<span class="wtag">${esc([w.id, w.state ? String(w.state).toLowerCase() : '', prettyModel(w.model)].filter(Boolean).join(' · '))}</span>`,
+  );
+  const top =
+    '<div class="ti-top">' +
+    `<span class="mono">${esc(t.id)}</span>` +
+    `<span class="ti-box-badge">${esc(t.boxName || 'Mailbox')}</span>` +
+    `<span class="ti-state-pill ${st.cls}">${esc(st.label)}</span>` +
+    '</div>' +
+    (workers.length ? `<div class="ti-workers">${workers.join('')}</div>` : '') +
+    (t.repoFolder ? `<p class="ti-meta-repo">Folder: <code>${esc(t.repoFolder)}</code></p>` : '');
+  const stateBar = m.demo
+    ? '<p class="note">Tasks cannot be changed in the demo.</p>'
+    : '<div class="ti-bar">' +
+      `<button type="button" class="btn" data-task-state="DONE"${busyAll || rawState === 'DONE' ? ' disabled' : ''}>Mark Done</button>` +
+      `<button type="button" class="btn" data-task-state="CANCELLED"${busyAll || rawState === 'CANCELLED' || rawState === 'CANCELED' ? ' disabled' : ''}>Cancel task</button>` +
+      `<button type="button" class="btn" data-task-state="NEW"${busyAll || rawState === 'NEW' ? ' disabled' : ''}>Reopen</button>` +
+      `<button type="button" class="btn ti-bar-spacer" data-task-edit aria-expanded="${m.editing}"${busyAll ? ' disabled' : ''}>${m.editing ? 'Close edit' : 'Edit task'}</button>` +
+      `<button type="button" class="btn danger-btn" id="ti-delete" data-task-delete="ask"${m.confirmDelete || busyAll ? ' hidden' : ''}>Delete task</button>` +
+      '</div>';
+  const confirm = m.confirmDelete
+    ? '<div class="ti-confirm" role="group" aria-labelledby="ti-del-ask">' +
+      '<p id="ti-del-ask">Delete this task? Its folder and files in the mailbox will be removed.</p>' +
+      '<div class="ti-confirm-btns">' +
+      `<button type="button" class="btn danger" id="ti-delete-yes" data-task-delete="yes"${m.deleting ? ' disabled aria-busy="true"' : ''}>${m.deleting ? 'Deleting…' : 'Confirm delete'}</button>` +
+      `<button type="button" class="btn" id="ti-delete-no" data-task-delete="no"${m.deleting ? ' disabled' : ''}>Keep task</button>` +
+      '</div></div>'
+    : '';
+  const msg = `<p class="roll-msg${m.error ? ' bad' : ''}" id="ti-msg" role="status">${m.error ? esc(m.error) : ''}</p>`;
+  if (m.editing) return top + stateBar + confirm + msg + taskEditFormHtml();
+  const docTabs = TASK_DOC_TABS.filter(([file]) => file !== 'assignment.md' || m.docs['assignment.md']);
+  if (!docTabs.some(([file]) => file === m.tab)) m.tab = 'status.md';
+  const tabBar =
+    '<div class="tabs ti-tabs" role="tablist" aria-label="Task files">' +
+    docTabs
+      .map(
+        ([file, label]) =>
+          `<button type="button" role="tab" id="ti-tab-${safeClass(file)}" data-task-doc="${esc(file)}" aria-controls="ti-panel-${safeClass(file)}" aria-selected="${file === m.tab}" tabindex="${file === m.tab ? 0 : -1}">${esc(label)}</button>`,
+      )
+      .join('') +
+    '</div>';
+  const panels = docTabs
+    .map(([file]) => {
+      const text = str(m.docs[file]).trim();
+      const body = text ? `<pre class="ti-doc">${esc(text)}</pre>` : `<p class="empty">No ${esc(file)} yet.</p>`;
+      return `<div role="tabpanel" id="ti-panel-${safeClass(file)}" aria-labelledby="ti-tab-${safeClass(file)}" tabindex="0"${file === m.tab ? '' : ' hidden'}>${body}</div>`;
+    })
+    .join('');
+  return top + stateBar + confirm + msg + tabBar + panels;
+}
+
+function paintTaskModal() {
+  const titleEl = $('#task-dialog-title');
+  const metaEl = $('#task-dialog-meta');
+  const body = $('#task-dialog-body');
+  if (titleEl) setText(titleEl, TASK_MODAL.task ? TASK_MODAL.task.title : TASK_MODAL.id || 'Task');
+  if (metaEl) {
+    const bits = [];
+    if (TASK_MODAL.task && TASK_MODAL.task.boxName) bits.push(TASK_MODAL.task.boxName);
+    if (TASK_MODAL.task && isTime(TASK_MODAL.task.updatedAt)) bits.push(`Updated ${stamp(TASK_MODAL.task.updatedAt)}`);
+    setText(metaEl, bits.join(' · '));
+  }
+  if (!body) return;
+  const top = body.scrollTop;
+  painted.delete(body);
+  setHtml(body, taskModalHtml());
+  body.scrollTop = top;
+}
+
+async function fetchTaskModalData() {
+  const m = TASK_MODAL;
+  const run = m.run;
+  const needSettings = !(S.set && S.set.info && S.set.info.settings && Array.isArray(S.set.info.settings.projectList));
+  const query = new URLSearchParams({ box: m.box || '', id: m.id }).toString();
+  const [taskRes, modelsRes, settingsRes] = await Promise.allSettled([
+    getJson(`/api/tasks?${query}`),
+    DISPATCH.modelsData ? Promise.resolve(DISPATCH.modelsData) : getJson('/api/models'),
+    needSettings ? getJson('/api/settings') : Promise.resolve(null),
+  ]);
+  if (run !== m.run || !m.open) return;
+  if (modelsRes.status === 'fulfilled' && modelsRes.value && typeof modelsRes.value === 'object') {
+    DISPATCH.modelsData = modelsRes.value;
+  }
+  if (settingsRes.status === 'fulfilled' && settingsRes.value && settingsRes.value.settings) {
+    DISPATCH.projectList = Array.isArray(settingsRes.value.settings.projectList) ? settingsRes.value.settings.projectList : [];
+    if (typeof settingsRes.value.platform === 'string') S.hostPlatform = settingsRes.value.platform;
+  }
+  m.busy = false;
+  if (taskRes.status === 'rejected') {
+    m.loadError = plainError(taskRes.reason);
+  } else {
+    const data = taskRes.value;
+    if (data && data.ok === false && data.error) {
+      m.loadError = data.error;
+    } else {
+      m.demo = !!(data && data.demo);
+      const norm = normalizeTaskResponse(data, m.id, m.box);
+      m.task = norm.task;
+      m.docs = norm.docs;
+      m.box = norm.task.box;
+      m.boxName = norm.task.boxName;
+    }
+  }
+  paintTaskModal();
+}
+
+function openTaskModal(id, box = '', opener = null) {
+  const dlg = $('#task-dialog');
+  if (!dlg || !id || !canControl()) return;
+  if (dlg.open) dlg.close();
+  Object.assign(TASK_MODAL, {
+    open: true,
+    run: TASK_MODAL.run + 1,
+    busy: true,
+    acting: false,
+    deleting: false,
+    confirmDelete: false,
+    editing: false,
+    saving: false,
+    demo: false,
+    tab: 'status.md',
+    id,
+    box: box || '',
+    boxName: '',
+    task: null,
+    docs: {},
+    loadError: '',
+    error: '',
+    opener: opener || null,
+    leaving: false,
+    draft: null,
+  });
+  paintTaskModal();
+  $('#task-dialog-body').scrollTop = 0;
+  dlg.showModal();
+  fetchTaskModalData();
+}
+
+function closeTaskModal(back = true) {
+  const dlg = $('#task-dialog');
+  if (!dlg || !dlg.open) return;
+  TASK_MODAL.leaving = !back;
+  dlg.close();
+}
+
+async function setTaskState(state) {
+  const m = TASK_MODAL;
+  if (!m.task || m.acting || m.deleting || m.saving) return;
+  m.acting = true;
+  m.error = '';
+  paintTaskModal();
+  try {
+    await postJson('/api/tasks/state', { box: m.task.box, id: m.task.id, state });
+    m.acting = false;
+    const words = state === 'DONE' ? 'marked Done' : state === 'CANCELLED' ? 'cancelled' : 'reopened';
+    const noticeText = `Task ${m.task.id} ${words}.`;
+    toast(noticeText);
+    say(noticeText);
+    S.etag = null;
+    pollNow();
+    m.run++;
+    await fetchTaskModalData();
+  } catch (err) {
+    m.acting = false;
+    m.error = plainError(err);
+    paintTaskModal();
+    say(m.error);
+  }
+}
+
+async function saveTaskEdit() {
+  const m = TASK_MODAL;
+  const d = m.draft;
+  if (!m.task || !d || m.saving || m.acting || m.deleting) return;
+  const title = ($('#ti-title') ? $('#ti-title').value : d.title).trim();
+  const tool = ($('#ti-tool') ? $('#ti-tool').value : d.tool) || 'codex';
+  const priority = ($('#ti-priority') ? $('#ti-priority').value : d.priority) || '3';
+  const workerPick = $('#ti-worker') ? $('#ti-worker').value : '';
+  const workerType = (workerPick === DISPATCH_WORKER_OTHER ? ($('#ti-worker-other')?.value || '') : workerPick).trim();
+  const model = ($('#ti-model') ? $('#ti-model').value : d.model).trim();
+  const effort = ($('#ti-effort') ? $('#ti-effort').value : d.effort) || '';
+  const repoPick = $('#ti-repo-folder') ? $('#ti-repo-folder').value : '';
+  const repoFolder = (repoPick === DISPATCH_WORKER_OTHER ? ($('#ti-repo-custom')?.value || '') : repoPick).trim();
+  const instructions = ($('#ti-instructions') ? $('#ti-instructions').value : d.instructions).trim();
+  if (!title) {
+    m.error = 'Give the task a short title.';
+    paintTaskModal();
+    $('#ti-title')?.focus();
+    return;
+  }
+  if (!instructions) {
+    m.error = 'Add task instructions before saving.';
+    paintTaskModal();
+    $('#ti-instructions')?.focus();
+    return;
+  }
+  m.saving = true;
+  m.error = '';
+  paintTaskModal();
+  try {
+    await postJson('/api/tasks/update', {
+      box: m.task.box,
+      id: m.task.id,
+      title,
+      tool,
+      priority,
+      workerType,
+      model,
+      effort,
+      repoFolder,
+      instructions,
+    });
+    m.saving = false;
+    m.editing = false;
+    m.draft = null;
+    toast(`Updated ${m.task.id}.`);
+    say(`Updated ${m.task.id}.`);
+    S.etag = null;
+    pollNow();
+    m.run++;
+    await fetchTaskModalData();
+  } catch (err) {
+    m.saving = false;
+    m.error = plainError(err);
+    paintTaskModal();
+    say(m.error);
+  }
+}
+
+async function deleteCurrentTask() {
+  const m = TASK_MODAL;
+  if (!m.task || m.deleting || m.acting || m.saving) return;
+  const { id, box } = m.task;
+  m.deleting = true;
+  m.error = '';
+  paintTaskModal();
+  try {
+    await postJson('/api/tasks/delete', { box, id });
+    m.deleting = false;
+    m.confirmDelete = false;
+    closeTaskModal(true);
+    const done = `Deleted task ${id}.`;
+    toast(done);
+    say(done);
+    S.etag = null;
+    pollNow();
+  } catch (err) {
+    m.deleting = false;
+    m.error = plainError(err);
+    paintTaskModal();
+    say(m.error);
+  }
+}
+
+function selectTaskDocTab(file, focus = false) {
+  TASK_MODAL.tab = file;
+  for (const t of $$('#task-dialog-body [data-task-doc]')) {
+    const on = t.dataset.taskDoc === file;
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+    if (on && focus) t.focus();
+  }
+  for (const p of $$('#task-dialog-body [role="tabpanel"]')) p.hidden = p.id !== `ti-panel-${safeClass(file)}`;
+}
+
+function syncTaskEditTool(tool) {
+  const d = TASK_MODAL.draft;
+  if (!d) return;
+  d.tool = tool;
+  d.workerMode = '';
+  d.workerType = '';
+  d.model = '';
+  d.effort = '';
+  const workerEl = $('#ti-worker');
+  if (workerEl) workerEl.innerHTML = dispatchWorkerOptionsHtml(tool, '', false);
+  const otherWrap = $('#ti-worker-other-wrap');
+  if (otherWrap) otherWrap.hidden = true;
+  const otherEl = $('#ti-worker-other');
+  if (otherEl) otherEl.value = '';
+  const listEl = $('#ti-models');
+  if (listEl) listEl.innerHTML = dispatchModelsListHtml(tool);
+  const modelEl = $('#ti-model');
+  if (modelEl) modelEl.value = '';
+  const effortEl = $('#ti-effort');
+  if (effortEl) effortEl.value = '';
+}
+
+function syncTaskEditWorker(value) {
+  const d = TASK_MODAL.draft;
+  if (!d) return;
+  const otherWrap = $('#ti-worker-other-wrap');
+  const otherEl = $('#ti-worker-other');
+  if (value === DISPATCH_WORKER_OTHER) {
+    d.workerMode = 'other';
+    d.workerType = otherEl ? otherEl.value.trim() : '';
+    if (otherWrap) otherWrap.hidden = false;
+    if (otherEl) otherEl.focus();
+    return;
+  }
+  d.workerMode = value ? 'pick' : '';
+  d.workerType = value;
+  if (otherWrap) otherWrap.hidden = true;
+}
+
+$('#task-dialog').addEventListener('close', () => {
+  TASK_MODAL.open = false;
+  TASK_MODAL.run++;
+  TASK_MODAL.busy = false;
+  TASK_MODAL.acting = false;
+  TASK_MODAL.deleting = false;
+  TASK_MODAL.saving = false;
+  const opener = TASK_MODAL.opener;
+  TASK_MODAL.opener = null;
+  if (!TASK_MODAL.leaving) {
+    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    else ($('#tasks-dispatch-btn') || $('#tasks-title'))?.focus({ preventScroll: true });
+  }
+});
+
+let taskDown = false;
+$('#task-dialog').addEventListener('pointerdown', (ev) => {
+  taskDown = ev.target === ev.currentTarget;
+});
+
+$('#task-dialog').addEventListener('click', (ev) => {
+  const dim = ev.target === ev.currentTarget && (taskDown || ev.detail === 0);
+  taskDown = false;
+  if (dim || ev.target.closest('[data-task-close]')) return closeTaskModal();
+});
+
+const taskBody = $('#task-dialog-body');
+taskBody.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button');
+  if (!btn || btn.disabled) return;
+  if (btn.dataset.taskState) return void setTaskState(btn.dataset.taskState);
+  if (btn.hasAttribute('data-task-edit')) {
+    TASK_MODAL.editing = !TASK_MODAL.editing;
+    TASK_MODAL.confirmDelete = false;
+    TASK_MODAL.error = '';
+    if (TASK_MODAL.editing && TASK_MODAL.task) TASK_MODAL.draft = buildTaskEditDraft(TASK_MODAL.task);
+    paintTaskModal();
+    if (TASK_MODAL.editing) $('#ti-title')?.focus();
+    return;
+  }
+  if (btn.hasAttribute('data-task-edit-cancel')) {
+    TASK_MODAL.editing = false;
+    TASK_MODAL.draft = null;
+    TASK_MODAL.error = '';
+    paintTaskModal();
+    return;
+  }
+  if (btn.dataset.taskDelete === 'ask') {
+    TASK_MODAL.confirmDelete = true;
+    TASK_MODAL.error = '';
+    paintTaskModal();
+    $('#ti-delete-no')?.focus();
+    return;
+  }
+  if (btn.dataset.taskDelete === 'no') {
+    TASK_MODAL.confirmDelete = false;
+    paintTaskModal();
+    $('#ti-delete')?.focus();
+    return;
+  }
+  if (btn.dataset.taskDelete === 'yes') return void deleteCurrentTask();
+  if (btn.dataset.taskDoc) return void selectTaskDocTab(btn.dataset.taskDoc, false);
+});
+
+taskBody.addEventListener('keydown', (ev) => {
+  const tab = ev.target.closest('[data-task-doc]');
+  if (!tab || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(ev.key)) return;
+  const tabs = $$('[data-task-doc]', tab.parentElement);
+  let i = tabs.indexOf(tab);
+  if (ev.key === 'ArrowRight') i = (i + 1) % tabs.length;
+  else if (ev.key === 'ArrowLeft') i = (i - 1 + tabs.length) % tabs.length;
+  else if (ev.key === 'Home') i = 0;
+  else i = tabs.length - 1;
+  ev.preventDefault();
+  selectTaskDocTab(tabs[i].dataset.taskDoc, true);
+});
+
+taskBody.addEventListener('change', (ev) => {
+  const d = TASK_MODAL.draft;
+  if (!d) return;
+  const t = ev.target;
+  if (t.id === 'ti-tool') syncTaskEditTool(t.value);
+  else if (t.id === 'ti-priority') d.priority = t.value;
+  else if (t.id === 'ti-worker') syncTaskEditWorker(t.value);
+  else if (t.id === 'ti-effort') d.effort = t.value;
+  else if (t.id === 'ti-repo-folder') syncRepoSelect(d, t.value, $('#ti-repo-custom-wrap'), $('#ti-repo-custom'));
+  TASK_MODAL.error = '';
+});
+
+taskBody.addEventListener('input', (ev) => {
+  const d = TASK_MODAL.draft;
+  if (!d) return;
+  const t = ev.target;
+  if (t.id === 'ti-worker-other') d.workerType = t.value;
+  else if (t.id === 'ti-repo-custom') {
+    d.repoMode = 'other';
+    d.repoFolder = t.value;
+  } else if (t.id === 'ti-model') d.model = t.value;
+  else if (t.id === 'ti-title') d.title = t.value;
+  else if (t.id === 'ti-instructions') d.instructions = t.value;
+  if (TASK_MODAL.error) {
+    TASK_MODAL.error = '';
+    const msg = $('#ti-msg');
+    if (msg) {
+      msg.textContent = '';
+      msg.classList.remove('bad');
+    }
+  }
+});
+
+taskBody.addEventListener('submit', (ev) => {
+  if (ev.target.id !== 'ti-edit-form') return;
+  ev.preventDefault();
+  saveTaskEdit();
 });
 
 dispatchBody.addEventListener('keydown', (ev) => {
@@ -3922,12 +5107,12 @@ function paintPlace(n, d) {
   setText($('#d-boss-how'), PLACEMENT_WORDS[n.placement] || PLACEMENT_WORDS.auto);
 }
 
-// Automatic, Me, then every session and the relay that this tile could report to: not the tile
-// itself and nothing below it. Sessions without a real name come last, in a group of their own.
+// Automatic, You / General, then every project tile, session and relay that this tile could report to.
 function bossOptionsHtml(n) {
   const ix = S.index;
   const below = belowKeys(ix, n.key);
   const choice = currentChoice(n);
+  const projects = ix.nodes.filter((b) => b.kind === 'project' && b.key !== n.key && !below.has(b.key)).sort(byTitle);
   const bosses = ix.nodes.filter((b) => canMove(b) && b.key !== n.key && !below.has(b.key));
   const count = new Map();
   for (const b of bosses) count.set(titleOf(b), (count.get(titleOf(b)) || 0) + 1);
@@ -3940,12 +5125,14 @@ function bossOptionsHtml(n) {
   };
   const opt = (value, text) => `<option value="${esc(value)}"${value === choice ? ' selected' : ''}>${esc(text)}</option>`;
   const list = (items) => items.sort(byTitle).map((b) => opt(b.key, label(b))).join('');
+  const named = bosses.filter((b) => b.named !== false);
   const unnamed = bosses.filter((b) => b.named === false);
+  const sessionOpts = list(named) + list(unnamed);
   return (
     opt('', 'Automatic') +
-    opt('you', 'Me') +
-    list(bosses.filter((b) => b.named !== false)) +
-    (unnamed.length ? `<optgroup label="Sessions without a name">${list(unnamed)}</optgroup>` : '')
+    opt('you', 'You / General') +
+    (projects.length ? `<optgroup label="Projects">${projects.map((b) => opt(b.key, titleOf(b))).join('')}</optgroup>` : '') +
+    (sessionOpts ? `<optgroup label="Sessions">${sessionOpts}</optgroup>` : '')
   );
 }
 
@@ -3953,7 +5140,8 @@ function bossOptionsHtml(n) {
 function currentChoice(n) {
   if (!n || n.placement !== 'manual') return '';
   const boss = S.index && S.index.byKey.get(n.parent);
-  return canMove(boss) ? boss.key : 'you';
+  if (boss && (boss.kind === 'project' || canMove(boss))) return boss.key;
+  return 'you';
 }
 
 // Every key below a tile: its helpers, their helpers, and so on.
@@ -7211,6 +8399,7 @@ $('#signin').addEventListener('submit', (ev) => {
 // ---------------------------------------------------------------------------------------------
 
 document.addEventListener('click', (ev) => {
+  if (S.ghRepos.openFor >= 0 && !ev.target.closest('.pf-repo-box')) closeRepoPop();
   if (S.popout && ev.button === 0 && !(ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey)) {
     const link = ev.target.closest('a[href^="#/"]');
     if (link) {
@@ -7227,6 +8416,10 @@ document.addEventListener('click', (ev) => {
     return;
   }
   if (el.dataset.proj) return projectClick(el.dataset.proj, el.dataset.id);
+  if (el.hasAttribute('data-browse-folder')) return openFolderBrowser(Number(el.dataset.browseFolder), el);
+  if (el.hasAttribute('data-pick-explorer')) return pickFolderExplorer(Number(el.dataset.pickExplorer), el);
+  if (el.hasAttribute('data-pick-repo')) return toggleRepoPop(Number(el.dataset.pickRepo));
+  if (el.hasAttribute('data-pick-repo-item')) return selectGhRepo(Number(el.dataset.index), el.dataset.repo, el.dataset.repoName);
   if (el.hasAttribute('data-undo')) return undoMove();
   // A drag across the map must not also open the tile it ended on.
   if (el.closest('#map-canvas') && S.dragUntil > Date.now()) return;
@@ -7234,9 +8427,11 @@ document.addEventListener('click', (ev) => {
   if (el.dataset.popout) return popOut(el.dataset.popout);
   if (el.hasAttribute('data-usage')) return openUsage(el);
   if (el.hasAttribute('data-dispatch-open')) return canDispatchTask() ? openDispatch(el, el.dataset.dispatchOpen || '') : undefined;
+  if (el.hasAttribute('data-task-open')) return canControl() ? openTaskModal(el.dataset.taskOpen, el.dataset.taskBox || '', el) : undefined;
   if (el.id === 'theme-toggle') return toggleTheme();
   if (el.dataset.zoom) return zoomButton(el.dataset.zoom);
   if (el.dataset.mapMode) return setMapMode(el.dataset.mapMode);
+  if (el.dataset.mapDensity) return setMapDensity(el.dataset.mapDensity);
   if (el.hasAttribute('data-tool-tiles')) return toggleToolTiles(el);
   if (el.dataset.tab) return selectTab(el.dataset.tab, false);
   if (el.dataset.dismiss) return dismissNotice(el);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
-import { GITHUB_MESSAGES, MAX_REPOS, createGithub, findGh, ghOutcome, isRepoPath, listArgs, mergeArgs, parsePulls } from '../src/github.js';
+import { GITHUB_MESSAGES, MAX_REPOS, createGithub, findGh, ghOutcome, isRepoPath, listArgs, mergeArgs, parsePulls, parseRepoList, repoListArgs } from '../src/github.js';
 
 const HEAD = 'a'.repeat(40);
 const OTHER_HEAD = 'b'.repeat(40);
@@ -325,4 +325,111 @@ test('merge says when gh is missing', async () => {
   const g = github(fakeGh(), { t: 1000 }, { isFile: () => false });
   assert.deepEqual(await g.merge({ repo: 'ada/notes', number: 7, head: HEAD, method: 'squash', known: new Set(['ada/notes']) }),
     { ok: false, status: 409, error: GITHUB_MESSAGES.noGh });
+});
+
+test('repoListArgs builds fixed gh repo list arguments', () => {
+  const args = repoListArgs();
+  assert.ok(Array.isArray(args));
+  assert.equal(args[0], 'repo');
+  assert.equal(args[1], 'list');
+  const jsonIndex = args.indexOf('--json');
+  assert.ok(jsonIndex !== -1);
+  assert.ok(args[jsonIndex + 1].includes('nameWithOwner'));
+});
+
+test('parseRepoList filters invalid repos and strips hidden marks', () => {
+  const rawList = [
+    {
+      nameWithOwner: 'ada/notes',
+      description: 'Notes\u202e txt.exe\u0007  app\u2066\n',
+      updatedAt: '2026-10-18T08:00:00Z',
+      isPrivate: false,
+    },
+    {
+      nameWithOwner: 'ada/billing',
+      description: 'Billing API',
+      updatedAt: '2026-10-19T10:00:00Z',
+      isPrivate: true,
+    },
+    null,
+    'not-an-object',
+    { nameWithOwner: '../escape', description: 'Bad' },
+    { nameWithOwner: 'noslash', description: 'Bad' },
+    { nameWithOwner: 'ada/bad repo', description: 'Bad' },
+    { nameWithOwner: 'ada/evil\u202ename', description: 'Bad' },
+    { nameWithOwner: 42, description: 'Bad' },
+  ];
+  const parsed = parseRepoList(JSON.stringify(rawList));
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(parsed[0], {
+    repo: 'ada/billing',
+    description: 'Billing API',
+    private: true,
+  });
+  assert.deepEqual(parsed[1], {
+    repo: 'ada/notes',
+    description: 'Notes txt.exe app',
+    private: false,
+  });
+  assert.equal(parseRepoList('{"nameWithOwner":"ada/notes"}'), null);
+  assert.equal(parseRepoList('not json'), null);
+});
+
+test('createGithub().repos caches for 60s, honours fresh + AGAIN_MS, cleans output, and surfaces missing gh or auth errors', async () => {
+  const gh = fakeGh(() => ({
+    stdout: JSON.stringify([
+      { nameWithOwner: 'ada/notes', description: 'Notes\u202e app\u0007', updatedAt: '2026-10-18T08:00:00Z', isPrivate: false },
+      { nameWithOwner: '../bad', description: 'Ignored' },
+    ]),
+  }));
+  const clock = { t: 1000 };
+  const g = github(gh, clock);
+
+  const first = await g.repos();
+  assert.equal(first.error, null);
+  assert.equal(first.repos.length, 1);
+  assert.equal(first.repos[0].repo, 'ada/notes');
+  assert.equal(first.repos[0].description, 'Notes app');
+  assert.equal(gh.calls.length, 1);
+  assert.equal(gh.calls[0].file, '/usr/bin/gh');
+  assert.deepEqual(gh.calls[0].args, repoListArgs());
+  assert.equal(gh.calls[0].options.cwd, os.tmpdir());
+  assert.equal(gh.calls[0].options.windowsHide, true);
+  assert.equal(gh.calls[0].options.env.GH_PROMPT_DISABLED, '1');
+
+  clock.t += 50 * 1000;
+  await g.repos();
+  assert.equal(gh.calls.length, 1, 'cached for 60 seconds');
+
+  await g.repos({ fresh: true });
+  assert.equal(gh.calls.length, 2, 'fresh re-queries after AGAIN_MS (10s)');
+
+  await g.repos({ fresh: true });
+  assert.equal(gh.calls.length, 2, 'fresh within AGAIN_MS reuses cached answer');
+
+  clock.t += 61 * 1000;
+  await g.repos();
+  assert.equal(gh.calls.length, 3, 're-queries after 60s cache expires');
+
+  const concurrent = fakeGh(() => ({ stdout: JSON.stringify([{ nameWithOwner: 'ada/notes', description: '', isPrivate: false }]) }));
+  const gc = github(concurrent);
+  const [a, b] = await Promise.all([gc.repos(), gc.repos()]);
+  assert.equal(concurrent.calls.length, 1);
+  assert.deepEqual(a, b);
+
+  const noGh = github(fakeGh(), { t: 1000 }, { isFile: () => false });
+  const noGhRes = await noGh.repos();
+  assert.equal(noGhRes.ok, true);
+  assert.equal(noGhRes.error, GITHUB_MESSAGES.noGh);
+  assert.deepEqual(noGhRes.repos, []);
+
+  const notSignedIn = github(fakeGh(() => ({ err: { code: 4 }, stderr: 'please run: gh auth login' })));
+  const authErr = await notSignedIn.repos();
+  assert.equal(authErr.error, GITHUB_MESSAGES.login);
+  assert.deepEqual(authErr.repos, []);
+
+  const badJson = github(fakeGh(() => ({ stdout: '{"not":"a list"}' })));
+  const jsonErr = await badJson.repos();
+  assert.equal(jsonErr.error, GITHUB_MESSAGES.failed);
+  assert.deepEqual(jsonErr.repos, []);
 });

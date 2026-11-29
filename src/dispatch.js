@@ -1,13 +1,15 @@
-// Dispatch task: writes a new task folder and assignment.md into a relay mailbox (opt-in).
-// Zero external dependencies; uses atomic temp-file + fsync + rename inside the new task folder.
+// Dispatch task: creates, reads, edits, updates state, and deletes tasks in a relay mailbox (opt-in).
+// Zero external dependencies; uses atomic temp-file + fsync + rename inside the task folder.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readHqProjects } from './sources/mailbox.js';
+import { readJsonFile, stripBom } from './jsonl.js';
+import { parseStamp, readHqProjects } from './sources/mailbox.js';
 
 export const DISPATCH_TOOLS = Object.freeze(['codex', 'claude', 'antigravity', 'grok']);
 export const DISPATCH_PRIORITIES = Object.freeze(['1', '2', '3', '4', '5']);
 export const DISPATCH_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+export const DISPATCH_STATES = Object.freeze(['NEW', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW', 'DONE', 'CANCELLED']);
 
 export const DISPATCH_MESSAGES = Object.freeze({
   off: 'The Dispatch Task button is off in Settings.',
@@ -23,9 +25,14 @@ export const DISPATCH_MESSAGES = Object.freeze({
   badWorker: 'That worker type name is too long.',
   badModel: 'That model name is not valid.',
   badEffort: 'Pick a valid effort level.',
+  badRepo: 'That repository folder path is too long or not valid.',
+  badTaskId: 'That task id is not valid.',
+  notFound: 'That task could not be found.',
+  badState: 'Pick a valid task state.',
   rateLimit: 'Too many tasks dispatched in one minute. Wait a moment and try again.',
   tooMany: 'Too many tasks were dispatched today in this mailbox.',
   writeFailed: 'Pleni could not write the task file to the mailbox.',
+  deleteFailed: 'Pleni could not delete that task.',
 });
 
 const WINDOW_MS = 60_000;
@@ -33,7 +40,19 @@ const MAX_PER_MINUTE = 20;
 const MAX_TITLE = 120;
 const MAX_INSTRUCTIONS = 32768;
 const MAX_WORKER = 80;
+const MAX_REPO_FOLDER = 500;
+const MAX_TASK_DOC_BYTES = 512 * 1024;
+const MAX_RUN_BYTES = 64 * 1024;
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$/;
+const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
+const RUN_FILE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,120})\.run\.json$/;
+const STATE_LINE = /^\s*(?:[-*+]\s+)?\*\*Current state:?\*\*:?\s*(.*)$/is;
+const H1_LINE = /^ {0,3}#(?![#])[ \t]+(.+)$/;
+const SUBHEADING_LINE = /^ {0,3}(#{2,6})[ \t]+(.+)$/;
+const BULLET_LINE = /^\s*[-*+]\s+\*\*([^*]+?)\*\*:?\s*(.*)$/;
+const FENCE_OPEN = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const WORKER_ORDER = new Intl.Collator('en', { numeric: true });
 const PRIORITY_LABELS = Object.freeze({
   1: 'Urgent',
   2: 'High',
@@ -70,9 +89,28 @@ export function listMailboxes({ settings, roots, platform = process.platform } =
   };
 }
 
-// Creates a stateful dispatcher with a 20-dispatches-per-60s rate limit.
+// Creates a stateful dispatcher with a 20-dispatches-per-60s rate limit and task lifecycle tools.
 export function createTaskDispatcher({ now = Date.now, platform = process.platform } = {}) {
   const times = [];
+
+  function resolveTaskDir({ settings, roots, box, id } = {}) {
+    const listed = listMailboxes({ settings, roots, platform });
+    if (!listed.ok) return fail(409, listed.error);
+
+    const target = pickTargetBox(listed.boxes, box);
+    if (!target) return fail(400, DISPATCH_MESSAGES.badBox);
+
+    if (typeof id !== 'string' || !TASK_ID.test(id)) return fail(400, DISPATCH_MESSAGES.badTaskId);
+
+    const tasksDir = path.join(target.root, 'tasks');
+    const taskDir = path.join(tasksDir, id);
+    if (path.relative(tasksDir, taskDir) !== id) return fail(400, DISPATCH_MESSAGES.badTaskId);
+
+    const lstat = statRealDir(taskDir);
+    if (!lstat) return fail(404, DISPATCH_MESSAGES.notFound);
+
+    return { ok: true, target, tasksDir, taskDir };
+  }
 
   function dispatch(input = {}) {
     const clean = validateInput(input);
@@ -110,6 +148,7 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
       workerType: clean.workerType,
       model: clean.model,
       effort: clean.effort,
+      repoFolder: clean.repoFolder,
       instructions: clean.instructions,
     });
 
@@ -133,7 +172,119 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
     };
   }
 
-  return { dispatch };
+  function readTask({ settings, roots, box, id } = {}) {
+    const found = resolveTaskDir({ settings, roots, box, id });
+    if (!found.ok) return found;
+
+    const { target, taskDir } = found;
+    const assignmentRaw = readTaskText(path.join(taskDir, 'assignment.md'));
+    const statusRaw = readTaskText(path.join(taskDir, 'status.md'));
+    const questionsRaw = readTaskText(path.join(taskDir, 'questions.md'));
+    const handoffRaw = readTaskText(path.join(taskDir, 'handoff.md'));
+    const parsed = parseAssignment(assignmentRaw, id);
+    const state = parseStatusState(statusRaw);
+    const workers = readWorkers(taskDir);
+
+    return {
+      ok: true,
+      task: {
+        id,
+        box: target.id,
+        boxName: target.name,
+        title: parsed.title,
+        state,
+        priority: parsed.priority,
+        tool: parsed.tool,
+        workerType: parsed.workerType,
+        model: parsed.model,
+        effort: parsed.effort,
+        repoFolder: parsed.repoFolder,
+        instructions: parsed.instructions,
+        assignmentRaw,
+        statusRaw,
+        questionsRaw,
+        handoffRaw,
+        workers,
+      },
+    };
+  }
+
+  function updateTask(input = {}) {
+    const clean = validateInput(input);
+    if (!clean.ok) return clean;
+
+    const found = resolveTaskDir({ settings: input?.settings, roots: input?.roots, box: input?.box, id: input?.id });
+    if (!found.ok) return found;
+
+    const { target, taskDir } = found;
+    const assignmentFile = path.join(taskDir, 'assignment.md');
+    if (isUnsafeTarget(assignmentFile)) return fail(500, DISPATCH_MESSAGES.writeFailed);
+
+    const stamp = formatStamp(now());
+    const existing = readTaskText(assignmentFile);
+    const assigned = (existing ? parseAssignment(existing, input.id).assigned : '') || `${stamp} via Pleni`;
+    const markdown = buildMarkdown({
+      taskId: input.id,
+      stamp,
+      assigned,
+      updated: `${stamp} via Pleni`,
+      headingLabel: 'Updated',
+      title: clean.title,
+      priority: clean.priority,
+      tool: clean.tool,
+      workerType: clean.workerType,
+      model: clean.model,
+      effort: clean.effort,
+      repoFolder: clean.repoFolder,
+      instructions: clean.instructions,
+    });
+
+    if (!writeAtomicInTask(taskDir, '.assignment', 'assignment.md', markdown)) {
+      return fail(500, DISPATCH_MESSAGES.writeFailed);
+    }
+    return { ok: true, id: input.id, box: target.id, boxName: target.name };
+  }
+
+  function setTaskState({ settings, roots, box, id, state } = {}) {
+    const nextState = typeof state === 'string' ? state.trim().toUpperCase() : '';
+    if (!DISPATCH_STATES.includes(nextState)) return fail(400, DISPATCH_MESSAGES.badState);
+
+    const found = resolveTaskDir({ settings, roots, box, id });
+    if (!found.ok) return found;
+
+    const { target, taskDir } = found;
+    const statusFile = path.join(taskDir, 'status.md');
+    if (isUnsafeTarget(statusFile)) return fail(500, DISPATCH_MESSAGES.writeFailed);
+
+    const stamp = formatStamp(now());
+    const existing = readTaskText(statusFile);
+    const nextText = updateStatusMarkdown(existing, id, nextState, stamp);
+
+    if (!writeAtomicInTask(taskDir, '.status', 'status.md', nextText)) {
+      return fail(500, DISPATCH_MESSAGES.writeFailed);
+    }
+    return { ok: true, id, box: target.id, state: nextState };
+  }
+
+  function deleteTask({ settings, roots, box, id } = {}) {
+    const found = resolveTaskDir({ settings, roots, box, id });
+    if (!found.ok) return found;
+
+    const { target, tasksDir, taskDir } = found;
+    if (path.relative(tasksDir, taskDir) !== id || !statRealDir(taskDir)) {
+      return fail(404, DISPATCH_MESSAGES.notFound);
+    }
+
+    try {
+      fs.rmSync(taskDir, { recursive: true, force: false });
+    } catch (err) {
+      if (err?.code === 'ENOENT') return fail(404, DISPATCH_MESSAGES.notFound);
+      return fail(500, DISPATCH_MESSAGES.deleteFailed);
+    }
+    return { ok: true, id, box: target.id };
+  }
+
+  return { dispatch, readTask, updateTask, setTaskState, deleteTask };
 }
 
 function validateInput(input) {
@@ -177,7 +328,16 @@ function validateInput(input) {
     if (effort && !DISPATCH_EFFORTS.includes(effort)) return fail(400, DISPATCH_MESSAGES.badEffort);
   }
 
-  return { ok: true, title, instructions, tool, priority, workerType, model, effort };
+  let repoFolder = '';
+  if (input.repoFolder !== undefined && input.repoFolder !== null) {
+    if (typeof input.repoFolder !== 'string' || input.repoFolder.includes('\0')) {
+      return fail(400, DISPATCH_MESSAGES.badRepo);
+    }
+    repoFolder = cleanSingleLine(input.repoFolder);
+    if (Array.from(repoFolder).length > MAX_REPO_FOLDER) return fail(400, DISPATCH_MESSAGES.badRepo);
+  }
+
+  return { ok: true, title, instructions, tool, priority, workerType, model, effort, repoFolder };
 }
 
 function cleanSingleLine(value) {
@@ -204,7 +364,7 @@ function looksLikeMailbox(root) {
   return isDir(root) && (isDir(path.join(root, 'tasks')) || isFile(path.join(root, 'CODEX-QUEUE.md')));
 }
 
-function allocateTaskDir(tasksDir, title, timeMs) {
+function formatStamp(timeMs) {
   const d = new Date(timeMs);
   const pad2 = (n) => String(n).padStart(2, '0');
   const yyyy = String(d.getFullYear()).padStart(4, '0');
@@ -212,8 +372,13 @@ function allocateTaskDir(tasksDir, title, timeMs) {
   const dd = pad2(d.getDate());
   const hh = pad2(d.getHours());
   const mi = pad2(d.getMinutes());
-  const yyyymmdd = `${yyyy}${mm}${dd}`;
-  const stamp = `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+}
+
+function allocateTaskDir(tasksDir, title, timeMs) {
+  const stamp = formatStamp(timeMs);
+  const yyyymmdd = stamp.slice(0, 10).replace(/-/g, '');
+  const pad2 = (n) => String(n).padStart(2, '0');
 
   const slug = title
     .toLowerCase()
@@ -253,26 +418,362 @@ function allocateTaskDir(tasksDir, title, timeMs) {
   return fail(409, DISPATCH_MESSAGES.tooMany);
 }
 
-function buildMarkdown({ taskId, stamp, title, priority, tool, workerType, model, effort, instructions }) {
+function buildMarkdown({
+  taskId,
+  stamp,
+  assigned = `${stamp} via Pleni`,
+  updated = null,
+  headingLabel = 'Dispatched',
+  title,
+  priority,
+  tool,
+  workerType,
+  model,
+  effort,
+  repoFolder = '',
+  instructions,
+}) {
   const modelEffort = [model, effort].filter(Boolean).join(', ');
   return [
     `# ${title}`,
     '',
     `- **Task ID:** ${taskId}`,
-    `- **Assigned:** ${stamp} via Pleni`,
+    `- **Assigned:** ${assigned}`,
+    ...(updated ? [`- **Updated:** ${updated}`] : []),
     `- **Priority:** ${priority} (${PRIORITY_LABELS[priority]})`,
     `- **AI Tool / Lab:** ${tool}`,
     `- **Worker type:** ${workerType || 'Default'}`,
     `- **Model & effort:** ${modelEffort || 'Default'}`,
     `- **Goal (one line):** ${title}`,
+    ...(repoFolder ? [`- **Repo folder:** ${repoFolder}`] : []),
     '',
-    `## ${stamp} — Dispatched`,
+    `## ${stamp} — ${headingLabel}`,
     '',
     '## Instructions & acceptance criteria',
     '',
     instructions,
     '',
   ].join('\n');
+}
+
+function parseAssignment(text, id) {
+  const out = {
+    title: id,
+    assigned: '',
+    priority: '3',
+    tool: '',
+    workerType: '',
+    model: '',
+    effort: '',
+    repoFolder: '',
+    instructions: '',
+  };
+  if (!text) return out;
+
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  let fence = null;
+  let foundTitle = false;
+  let sawSubheading = false;
+  let lastHeaderLine = -1;
+  let instructionsLine = -1;
+  let fallbackInstLine = -1;
+  let acceptanceLine = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
+      continue;
+    }
+    const open = FENCE_OPEN.exec(line);
+    if (open) {
+      fence = open[1];
+      continue;
+    }
+
+    const h1 = H1_LINE.exec(line);
+    if (h1 && !foundTitle) {
+      out.title = withoutClosingHashes(h1[1]).replace(/[\s\p{Cc}]+/gu, ' ').trim() || id;
+      foundTitle = true;
+      if (!sawSubheading) lastHeaderLine = i;
+      continue;
+    }
+
+    const sub = SUBHEADING_LINE.exec(line);
+    if (sub) {
+      sawSubheading = true;
+      const heading = withoutClosingHashes(sub[2]).replace(/[\s\p{Cc}]+/gu, ' ').trim();
+      if (instructionsLine === -1 && /^instructions\s*&\s*acceptance\s+criteria$/i.test(heading)) {
+        instructionsLine = i;
+      } else if (fallbackInstLine === -1 && /^instructions$/i.test(heading)) {
+        fallbackInstLine = i;
+      } else if (acceptanceLine === -1 && /^acceptance\s+criteria$/i.test(heading)) {
+        acceptanceLine = i;
+      }
+      continue;
+    }
+
+    if (sawSubheading) continue;
+    const bullet = BULLET_LINE.exec(line);
+    if (!bullet) continue;
+    lastHeaderLine = i;
+    const key = bullet[1].replace(/:+$/, '').trim().toLowerCase();
+    const val = bullet[2].trim();
+    if (key === 'assigned') {
+      out.assigned = val;
+    } else if (key === 'priority') {
+      out.priority = /^([1-5])\b/.exec(val)?.[1] ?? '3';
+    } else if (key === 'ai tool / lab' || key === 'ai tool' || key === 'tool') {
+      const candidate = val.toLowerCase();
+      out.tool = DISPATCH_TOOLS.includes(candidate) ? candidate : '';
+    } else if (key === 'worker type') {
+      out.workerType = /^default$/i.test(val) ? '' : cleanSingleLine(val);
+    } else if (key === 'model & effort') {
+      const parsed = parseModelEffort(val);
+      out.model = parsed.model;
+      out.effort = parsed.effort;
+    } else if (key === 'model' && !out.model) {
+      out.model = /^default$/i.test(val) ? '' : val;
+    } else if (key === 'effort' && !out.effort) {
+      const lower = val.toLowerCase();
+      out.effort = DISPATCH_EFFORTS.includes(lower) ? lower : '';
+    } else if (key === 'repo folder') {
+      out.repoFolder = cleanSingleLine(val);
+    }
+  }
+
+  const bodyStart = instructionsLine !== -1
+    ? instructionsLine + 1
+    : fallbackInstLine !== -1
+      ? fallbackInstLine + 1
+      : acceptanceLine !== -1
+        ? acceptanceLine + 1
+        : lastHeaderLine + 1;
+  out.instructions = lines.slice(bodyStart).join('\n').trim();
+  return out;
+}
+
+function parseModelEffort(val) {
+  const trimmed = val.trim();
+  if (!trimmed || /^default$/i.test(trimmed)) return { model: '', effort: '' };
+  const parts = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 1) {
+    const lower = parts[0].toLowerCase();
+    if (DISPATCH_EFFORTS.includes(lower)) return { model: '', effort: lower };
+    return { model: /^default$/i.test(parts[0]) ? '' : parts[0], effort: '' };
+  }
+  const model = /^default$/i.test(parts[0]) ? '' : parts[0];
+  const rawEffort = parts[1].toLowerCase();
+  const effort = DISPATCH_EFFORTS.includes(rawEffort) ? rawEffort : '';
+  return { model, effort };
+}
+
+function parseStatusState(text) {
+  if (!text) return null;
+  let fence = null;
+  for (const raw of text.split(/\r?\n/)) {
+    if (fence) {
+      if (closesFence(raw, fence)) fence = null;
+      continue;
+    }
+    const open = FENCE_OPEN.exec(raw);
+    if (open) {
+      fence = open[1];
+      continue;
+    }
+    const m = STATE_LINE.exec(raw);
+    if (m) return stateWord(m[1]);
+  }
+  return null;
+}
+
+// Leading run of capital words joined with '_', or the first word uppercased.
+function stateWord(value) {
+  const caps = /^[\s`*_]*([A-Z][A-Z0-9_-]*(?:[ \t]+[A-Z][A-Z0-9_-]+)*)(?![A-Za-z0-9])/.exec(value);
+  const m = caps ?? /^[\s`*_]*([A-Za-z][A-Za-z0-9_-]*)/.exec(value);
+  return m ? m[1].toUpperCase().replace(/[ \t]+|-/g, '_').slice(0, 40) : null;
+}
+
+function updateStatusMarkdown(existing, id, nextState, stamp) {
+  const entry = `\n### ${stamp} — ${nextState}\n- Updated in Pleni.\n`;
+  if (!existing.trim()) {
+    return `# Status — ${id}\n\n**Current state:** ${nextState}\n\n## Log (append at bottom)\n${entry}`;
+  }
+
+  const lines = existing.replace(/\r\n?/g, '\n').split('\n');
+  let fence = null;
+  let stateIdx = -1;
+  let h1Idx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
+      continue;
+    }
+    const open = FENCE_OPEN.exec(line);
+    if (open) {
+      fence = open[1];
+      continue;
+    }
+    if (h1Idx === -1 && H1_LINE.test(line)) h1Idx = i;
+    if (stateIdx === -1 && STATE_LINE.test(line)) {
+      stateIdx = i;
+      break;
+    }
+  }
+
+  if (stateIdx !== -1) {
+    lines[stateIdx] = `**Current state:** ${nextState}`;
+  } else if (h1Idx !== -1) {
+    const nextIsBlank = lines[h1Idx + 1] === '';
+    const insert = nextIsBlank
+      ? ['', `**Current state:** ${nextState}`]
+      : ['', `**Current state:** ${nextState}`, ''];
+    lines.splice(h1Idx + 1, 0, ...insert);
+  } else {
+    lines.unshift(`**Current state:** ${nextState}`, '');
+  }
+
+  const body = lines.join('\n');
+  return (body.endsWith('\n') ? body : `${body}\n`) + entry;
+}
+
+function closesFence(line, fence) {
+  const m = FENCE_CLOSE.exec(line);
+  return m !== null && m[1][0] === fence[0] && m[1].length >= fence.length;
+}
+
+function withoutClosingHashes(text) {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--;
+  let start = end;
+  while (start > 0 && text[start - 1] === '#') start--;
+  if (start < end && start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) end = start;
+  return text.slice(0, end);
+}
+
+function readWorkers(taskDir) {
+  const workersDir = path.join(taskDir, 'workers');
+  if (!statRealDir(workersDir)) return [];
+  let entries;
+  try {
+    entries = fs.readdirSync(workersDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const runs = [];
+  for (const entry of entries) {
+    const m = RUN_FILE.exec(entry.name);
+    if (!m || entry.isSymbolicLink() || !entry.isFile()) continue;
+    runs.push({ id: m[1], file: path.join(workersDir, entry.name) });
+  }
+  runs.sort((a, b) => WORKER_ORDER.compare(a.id, b.id));
+  return runs.map(({ id, file }) => {
+    const run = readRealJson(file) ?? {};
+    const models = Array.isArray(run.models) ? run.models.find((m) => typeof m === 'string') : run.models;
+    const rawTool = typeof run.tool === 'string' ? run.tool.trim().toLowerCase() : '';
+    const rawState = run.state ?? run.status;
+    const rawModel = run.model ?? models;
+    const rawSession = run.session_id ?? run.sessionId;
+    return {
+      id,
+      state: typeof rawState === 'string' && rawState.trim() ? rawState.trim().slice(0, 40) : null,
+      model: typeof rawModel === 'string' && rawModel.trim() ? rawModel.trim().slice(0, 80) : null,
+      startedAt: toMillis(run.startedAt ?? run.started_at ?? run.started),
+      finishedAt: toMillis(run.finishedAt ?? run.finished_at ?? run.finished ?? run.endedAt ?? run.ended_at),
+      worktree: typeof run.worktree === 'string' && run.worktree.trim() ? run.worktree.trim().slice(0, 500) : null,
+      tool: rawTool ? (/^[a-z][a-z0-9-]{0,19}$/.test(rawTool) ? rawTool : 'unknown') : null,
+      sessionId: typeof rawSession === 'string' && rawSession.trim() ? rawSession.trim().slice(0, 128) : null,
+    };
+  });
+}
+
+function readRealJson(file) {
+  try {
+    const lstat = fs.lstatSync(file);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) return null;
+    return readJsonFile(file, MAX_RUN_BYTES);
+  } catch {
+    return null;
+  }
+}
+
+function toMillis(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value < 1e11 ? Math.round(value * 1000) : Math.round(value);
+  }
+  if (typeof value !== 'string') return null;
+  const stamp = parseStamp(value);
+  if (stamp) return stamp.at;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function readTaskText(filePath) {
+  let lstat;
+  try {
+    lstat = fs.lstatSync(filePath);
+  } catch {
+    return '';
+  }
+  if (lstat.isSymbolicLink() || !lstat.isFile()) return '';
+  try {
+    if (lstat.size <= MAX_TASK_DOC_BYTES) {
+      return stripBom(fs.readFileSync(filePath, 'utf8'));
+    }
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(MAX_TASK_DOC_BYTES);
+      let got = 0;
+      while (got < MAX_TASK_DOC_BYTES) {
+        const n = fs.readSync(fd, buf, got, MAX_TASK_DOC_BYTES - got, got);
+        if (n <= 0) break;
+        got += n;
+      }
+      return stripBom(buf.subarray(0, got).toString('utf8'));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
+function statRealDir(dir) {
+  try {
+    const lstat = fs.lstatSync(dir);
+    return !lstat.isSymbolicLink() && lstat.isDirectory() ? lstat : null;
+  } catch {
+    return null;
+  }
+}
+
+function isUnsafeTarget(file) {
+  try {
+    const lstat = fs.lstatSync(file);
+    return lstat.isSymbolicLink() || !lstat.isFile();
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+}
+
+function writeAtomicInTask(taskDir, prefix, targetName, text) {
+  const targetFile = path.join(taskDir, targetName);
+  if (isUnsafeTarget(targetFile)) return false;
+  const temp = path.join(taskDir, `${prefix}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  try {
+    writeSynced(temp, text);
+    renameWithRetry(temp, targetFile);
+    return true;
+  } catch {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // Leave cleanup best-effort.
+    }
+    return false;
+  }
 }
 
 function writeSynced(file, text) {
