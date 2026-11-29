@@ -4,16 +4,17 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cleanSettings, resolveRoots } from '../src/config.js';
 import { buildSnapshot } from '../src/model.js';
 import { createStore } from '../src/store.js';
 import { GITHUB_MESSAGES } from '../src/github.js';
 import { NEW_MESSAGES } from '../src/newagent.js';
 import { OPEN_MESSAGES } from '../src/open.js';
-import { ROLL_MESSAGES } from '../src/rollover.js';
 import { SEND_MESSAGES, createSender } from '../src/send.js';
 import { browserCommand, createServer, keyFile, loadOrCreateKey, newKey, readBuild, readKeyFile } from '../src/server.js';
 import { SIGNIN_MESSAGES, createSignin } from '../src/signin.js';
+import { createWorkspace } from '../src/workspace.js';
 
 const CSP = "default-src 'none'; script-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; " +
   "img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; " +
@@ -111,6 +112,49 @@ function memorySettings(raw = {}) {
   };
 }
 
+function safeStubWorkspace() {
+  return {
+    ensure() {},
+    status(settings) {
+      return {
+        ok: true,
+        demo: false,
+        supported: true,
+        running: false,
+        halted: false,
+        orchestrator: cleanSettings(settings).orchestrator,
+        boxes: [],
+      };
+    },
+    async start(settings) {
+      return this.status(settings);
+    },
+    async stop(settings) {
+      return this.status(settings);
+    },
+    async clearHalt(_box, settings) {
+      return this.status(settings);
+    },
+    close() {},
+  };
+}
+
+function tempWorkspace(t, options = {}) {
+  const root = tempDir(t, 'pleni-server-ws-');
+  const projectsDir = path.join(root, 'projects');
+  fs.mkdirSync(projectsDir, { recursive: true });
+  const ws = createWorkspace({
+    dir: path.join(root, 'mailboxes'),
+    relaySrcDir: fileURLToPath(new URL('../relay', import.meta.url)),
+    projectsDir,
+    platform: options.platform ?? 'win32',
+    spawn: options.spawn ?? (() => ({ once() {}, unref() {}, kill() {} })),
+    execFile: options.execFile ?? ((_f, _a, _o, cb) => cb?.(null, '', '')),
+    ...(options.env ? { env: options.env } : {}),
+  });
+  return { root, projectsDir, dir: path.join(root, 'mailboxes'), ws };
+}
+
 async function startServer(t, options = {}) {
   const { publicDir } = options.publicDir ? options : makePublicDir(t);
   const store = options.store ?? fakeStore();
@@ -124,11 +168,11 @@ async function startServer(t, options = {}) {
     ...(options.platform ? { platform: options.platform } : {}),
     ...(options.spawnProcess ? { spawnProcess: options.spawnProcess } : {}),
     ...(options.github ? { github: options.github } : {}),
-    ...(options.cloud ? { cloud: options.cloud } : {}),
     ...(options.sender ? { sender: options.sender } : {}),
     ...(options.hookKey ? { hookKey: options.hookKey } : {}),
     ...(options.signin ? { signin: options.signin } : {}),
     ...(options.usage ? { usage: options.usage } : {}),
+    workspace: options.workspace ?? safeStubWorkspace(),
     // Tests never look at this computer's real network: no Wi-Fi address unless a test stands one in.
     lanAddresses: options.lanAddresses ?? (() => []),
     lanPort: 0,
@@ -824,7 +868,7 @@ test('POST /api/settings saves into PLENI_HOME and reloads the store', async (t)
 
   assert.equal(store.reloads.length, 1);
   assert.deepEqual(store.reloads[0].settings, saved);
-  assert.deepEqual(Object.keys(store.reloads[0].roots).sort(), ['antigravity', 'claude', 'claudeDesktop', 'codex', 'gemini', 'grok', 'kimi', 'mailbox']);
+  assert.deepEqual(Object.keys(store.reloads[0].roots).sort(), ['antigravity', 'claude', 'claudeDesktop', 'codex', 'grok', 'mailbox']);
 
   const again = await request(port, { path: '/api/settings' });
   assert.equal(again.json.settings.displayName, 'Ada');
@@ -1013,32 +1057,10 @@ test('dismiss passes a valid notice to the store and refuses bad ones', async (t
   assert.equal((await post({ id: 'task:T-1|review', at: 1 }, { 'x-pleni': undefined })).status, 403);
   assert.equal((await post({ id: 'task:T-1|review', at: 1 }, { cookie: undefined })).status, 401);
   assert.equal((await request(port, { path: '/api/dismiss' })).status, 405);
-  assert.equal((await post({ id: `${SESSION_KEY}|mail`, at: 7 })).status, 200, 'a "Mail for you" notice');
-  assert.equal((await post({ id: 'you|mailread', at: 8 })).status, 200, 'mail marked as read on the Mail page');
   assert.deepEqual(store.dismissed, [
     [`${SESSION_KEY}|needs`, 1234], ['task:T-1|question', null],
     ['relay|alert', 5], ['relay|paused', 5], ['relay|halted', 5], ['relay|note', 5], ['relay|stopped', 5],
-    [`${SESSION_KEY}|mail`, 7], ['you|mailread', 8],
   ]);
-});
-
-test('the Mail page reads the person\'s mail, or every message with ?all=1', async (t) => {
-  const store = fakeStore();
-  store.mailCalls = [];
-  store.mail = ({ all }) => {
-    store.mailCalls.push(all);
-    return { name: 'Ada', readAt: 50, messages: [{ id: 'ada/new/x.md', to: 'ada', from: 'sergeant-bo', fromName: 'Sergeant Bo', at: 60, unread: true, text: 'Done.', toYou: true, fromYou: false }] };
-  };
-  const { port } = await startServer(t, { store });
-  const res = await request(port, { path: '/api/mail' });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { on: true, name: 'Ada', readAt: 50, messages: [{ id: 'ada/new/x.md', to: 'ada', from: 'sergeant-bo', fromName: 'Sergeant Bo', at: 60, unread: true, text: 'Done.', toYou: true, fromYou: false }] });
-  assert.equal((await request(port, { path: '/api/mail?all=1' })).status, 200);
-  assert.deepEqual(store.mailCalls, [false, true]);
-  assert.equal((await request(port, { path: '/api/mail', headers: { cookie: undefined } })).status, 401);
-  assert.equal((await request(port, { method: 'POST', path: '/api/mail', headers: { 'content-type': 'application/json', 'x-pleni': 'settings' }, body: '{}' })).status, 405);
-  store.mail = () => null;
-  assert.deepEqual((await request(port, { path: '/api/mail' })).json, { on: false, name: null, readAt: null, messages: [] }, 'no mail folder');
 });
 
 // ---- Open in PowerShell ----
@@ -1071,7 +1093,7 @@ const openReq = (port, body, headers = {}) => request(port, {
   body: JSON.stringify(body),
 });
 
-const OPEN_ON = { actions: { openTerminal: true } };
+const OPEN_ON = {};
 
 test('open starts PowerShell for a Claude Code session on the map', async (t) => {
   const folder = tempDir(t);
@@ -1149,8 +1171,6 @@ test('open gives a Codex thread the Codex folder Pleni reads', async (t) => {
   assert.ok(spawnProcess.calls[0].args.at(-1).includes(`codex resume '${codexKey.slice('codex:'.length)}'`));
 });
 
-// ---- Roll over ----
-
 // A store whose one Claude Code session, named by the person, works in `folder`.
 function rollStore(folder) {
   const store = fakeStore();
@@ -1161,94 +1181,20 @@ function rollStore(folder) {
   return store;
 }
 
-const rollReq = (port, body, headers = {}) => request(port, {
-  method: 'POST',
-  path: '/api/rollover',
-  headers: { 'content-type': 'application/json', 'x-pleni': 'settings', ...headers },
-  body: JSON.stringify(body),
-});
-const rollInfo = (port, headers = {}) => request(port, { path: `/api/rollover?key=${encodeURIComponent(SESSION_KEY)}`, headers });
-
-const ROLL_ON = { actions: { rollover: true } };
-
-test('rollover first says what each step will send, then takes the step it is asked for', async (t) => {
-  const folder = tempDir(t);
-  const spawnProcess = recordSpawns();
-  const { port } = await startServer(t, { store: rollStore(folder), settings: ROLL_ON, platform: 'win32', spawnProcess });
-  const info = await rollInfo(port);
-  assert.equal(info.status, 200);
-  assert.equal(info.json.name, 'Sergeant Ada');
-  assert.equal(info.json.file, 'HANDOFF-sergeant-ada.md');
-  assert.equal(info.json.handoffAt, null);
-  assert.equal(spawnProcess.calls.length, 0, 'asking what a step sends starts nothing');
-  const res = await rollReq(port, { key: SESSION_KEY, step: 'start', name: 'Sergeant Ada' });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { ok: true });
-  assert.equal(spawnProcess.calls.length, 1);
-  assert.equal(spawnProcess.calls[0].options.cwd, folder);
-  assert.ok(spawnProcess.calls[0].args.at(-1).includes(`claude --name 'Sergeant Ada' '${info.json.start}'`));
-});
-
-test('rollover needs the key and the page itself, works from Tailscale and Wi-Fi, and refuses spoofed headers', async (t) => {
-  const spawnProcess = recordSpawns();
-  const settings = { ...ROLL_ON, remote: { hosts: ['box.example.ts.net'], tailscaleUsers: ['ada@example.com'] } };
-  const folder = tempDir(t);
-  const { port } = await startServer(t, { store: rollStore(folder), settings, platform: 'win32', spawnProcess });
-  const body = { key: SESSION_KEY, step: 'ask', name: 'Sergeant Ada' };
-  assertPlainError(await rollInfo(port, { cookie: undefined }), 401);
-  assertPlainError(await rollReq(port, body, { cookie: undefined }), 401);
-  assertPlainError(await rollReq(port, body, { 'x-pleni': undefined }), 403);
-  assertPlainError(await rollReq(port, body, { origin: 'https://evil.example' }), 403);
-  assertPlainError(await rollReq(port, body, { 'content-type': 'text/plain' }), 415);
-  assertPlainError(await request(port, { method: 'PUT', path: '/api/rollover' }), 405);
-  const remote = { host: 'box.example.ts.net', 'tailscale-user-login': 'ada@example.com' };
-  for (const headers of [{ 'tailscale-user-login': 'ada@example.com' }, { 'x-forwarded-for': '100.64.0.7' }]) {
-    assertPlainError(await rollInfo(port, headers), 403);
-    assertPlainError(await rollReq(port, body, headers), 403);
-  }
-  assert.equal(spawnProcess.calls.length, 0);
-
-  const tsInfo = await rollInfo(port, remote);
-  assert.equal(tsInfo.status, 200, tsInfo.text);
-  const tsPost = await rollReq(port, body, remote);
-  assert.equal(tsPost.status, 200, tsPost.text);
-
-  const wifiSpawn = recordSpawns();
-  const { wifi, phone } = await wifiPhone(t, { store: rollStore(folder), settings: ROLL_ON, platform: 'win32', spawnProcess: wifiSpawn });
-  assert.equal((await rollInfo(wifi, phone)).status, 200);
-  const wifiPost = await rollReq(wifi, body, phone);
-  assert.equal(wifiPost.status, 200, wifiPost.text);
-  assert.equal(spawnProcess.calls.length, 1);
-  assert.equal(wifiSpawn.calls.length, 1);
-});
-
-test('rollover is off until it is turned on, and says why in plain words', async (t) => {
-  const spawnProcess = recordSpawns();
-  const { port } = await startServer(t, { store: rollStore(tempDir(t)), settings: { actions: { openTerminal: true } }, platform: 'win32', spawnProcess });
-  const info = await rollInfo(port);
-  assertPlainError(info, 403);
-  assert.equal(info.json.error, ROLL_MESSAGES.off);
-  const res = await rollReq(port, { key: SESSION_KEY, step: 'ask', name: 'Sergeant Ada' });
-  assertPlainError(res, 403);
-  assert.equal(res.json.error, ROLL_MESSAGES.off);
-  assert.equal(spawnProcess.calls.length, 0);
-});
-
-test('open is off until it is turned on, and says why in plain words', async (t) => {
+test('open works with default settings on Windows, and refuses non-Windows or sub-agents in plain words', async (t) => {
   const spawnProcess = recordSpawns();
   const { port } = await startServer(t, { store: openStore(tempDir(t)), platform: 'win32', spawnProcess });
   const res = await openReq(port, { key: SESSION_KEY });
-  assertPlainError(res, 403);
-  assert.equal(res.json.error, OPEN_MESSAGES.off);
-  const linux = await startServer(t, { store: openStore(tempDir(t)), settings: OPEN_ON, platform: 'linux', spawnProcess });
+  assert.equal(res.status, 200);
+  const linux = await startServer(t, { store: openStore(tempDir(t)), platform: 'linux', spawnProcess });
   const other = await openReq(linux.port, { key: SESSION_KEY });
   assertPlainError(other, 409);
   assert.equal(other.json.error, OPEN_MESSAGES.windowsOnly);
-  const helper = await startServer(t, { store: openStore(tempDir(t)), settings: OPEN_ON, platform: 'win32', spawnProcess });
+  const helper = await startServer(t, { store: openStore(tempDir(t)), platform: 'win32', spawnProcess });
   const sub = await openReq(helper.port, { key: AGENT_KEY });
   assertPlainError(sub, 400);
   assert.equal(sub.json.error, OPEN_MESSAGES.helper);
-  assert.equal(spawnProcess.calls.length, 0);
+  assert.equal(spawnProcess.calls.length, 1);
 });
 
 // ---- other devices ----
@@ -1317,7 +1263,7 @@ const newReq = (port, body, headers = {}) => request(port, {
   body: JSON.stringify(body),
 });
 
-const NEW_ON = { actions: { newAgent: true } };
+const NEW_ON = {};
 
 test('new agent starts a named Claude Code session in the folder of the session it starts next to', async (t) => {
   const folder = tempDir(t);
@@ -1335,7 +1281,7 @@ test('new agent starts a named Claude Code session in the folder of the session 
   assert.equal(spawnProcess.calls.length, 1);
 });
 
-test('new agent needs the key, the page itself, and the switch, works from Tailscale and Wi-Fi, and refuses spoofed headers', async (t) => {
+test('new agent needs the key and the page itself, works from Tailscale and Wi-Fi, and refuses spoofed headers', async (t) => {
   const spawnProcess = recordSpawns();
   const settings = { ...NEW_ON, remote: { hosts: ['box.example.ts.net'], tailscaleUsers: ['ada@example.com'] } };
   const folder = tempDir(t);
@@ -1350,10 +1296,6 @@ test('new agent needs the key, the page itself, and the switch, works from Tails
     const res = await newReq(port, body, headers);
     assertPlainError(res, 403);
   }
-  const off = await startServer(t, { store: rollStore(tempDir(t)), settings: { actions: { openTerminal: true, rollover: true } }, platform: 'win32', spawnProcess });
-  const res = await newReq(off.port, body);
-  assertPlainError(res, 403);
-  assert.equal(res.json.error, NEW_MESSAGES.off);
   const bad = await newReq(port, { ...body, name: `Ada' ; calc ; '` });
   assertPlainError(bad, 400);
   assert.equal(bad.json.error, NEW_MESSAGES.badName);
@@ -1368,43 +1310,6 @@ test('new agent needs the key, the page itself, and the switch, works from Tails
   const onWifi = await newReq(wifi, body, phone);
   assert.equal(onWifi.status, 200, onWifi.text);
   assert.equal(wifiSpawn.calls.length, 1);
-});
-
-// ---- Bring a cloud session here ----
-
-test('teleport opens claude --teleport from localhost, Tailscale, and Wi-Fi, and refuses spoofed headers', async (t) => {
-  const folder = tempDir(t);
-  const spawnProcess = recordSpawns();
-  const settings = { actions: { teleport: true }, remote: { hosts: ['box.example.ts.net'], tailscaleUsers: ['ada@example.com'] } };
-  const { port } = await startServer(t, { store: rollStore(folder), settings, platform: 'win32', spawnProcess });
-  const send = (headers = {}, to = port) => request(to, {
-    method: 'POST',
-    path: '/api/teleport',
-    headers: { 'content-type': 'application/json', 'x-pleni': 'settings', ...headers },
-    body: JSON.stringify({ from: SESSION_KEY }),
-  });
-  assertPlainError(await send({ cookie: undefined }), 401);
-  assertPlainError(await send({ 'x-pleni': undefined }), 403);
-  assertPlainError(await send({ 'x-forwarded-for': '100.64.0.7' }), 403);
-  assertPlainError(await send({ 'tailscale-user-login': 'ada@example.com' }), 403);
-  assert.equal(spawnProcess.calls.length, 0);
-
-  const res = await send();
-  assert.equal(res.status, 200);
-  assert.equal(spawnProcess.calls.length, 1);
-  assert.equal(spawnProcess.calls[0].options.cwd, folder);
-  assert.ok(spawnProcess.calls[0].args.at(-1).includes('-Command "claude --teleport"'));
-
-  const tsServer = await startServer(t, { store: rollStore(folder), settings, platform: 'win32', spawnProcess: recordSpawns() });
-  const remote = await send({ host: 'box.example.ts.net', 'tailscale-user-login': 'ada@example.com' }, tsServer.port);
-  assert.equal(remote.status, 200, remote.text);
-
-  const wifiSpawn = recordSpawns();
-  const { wifi, phone } = await wifiPhone(t, { store: rollStore(folder), settings: { actions: { teleport: true } }, platform: 'win32', spawnProcess: wifiSpawn });
-  const onWifi = await send(phone, wifi);
-  assert.equal(onWifi.status, 200, onWifi.text);
-  assert.equal(wifiSpawn.calls.length, 1);
-  assertPlainError(await request(port, { path: '/api/teleport' }), 405);
 });
 
 // ---- live GitHub status and Merge ----
@@ -1515,112 +1420,6 @@ test('GitHub status in the demo is made up, and asks nothing', async (t) => {
   assert.deepEqual(res.json.repos.map((r) => r.repo), ['example/field-app']);
   assert.ok(res.json.repos[0].pulls.some((p) => p.number === 17 && p.canMerge === true));
   assert.equal(github.calls.length, 0);
-});
-
-// ---- Codex cloud tasks ----
-
-// A stand-in for src/cloud.js that records what the server asks for.
-function fakeCloud() {
-  const fake = {
-    calls: [],
-    async status(args) {
-      fake.calls.push(args);
-      const task = { id: 'task_x1', title: 'Fix the invoice totals', status: 'ready', updatedAt: 5, environment: 'billing-service', files: 3, added: 120, removed: 14, review: true, attempts: 2, url: 'https://chatgpt.com/codex/tasks/task_x1' };
-      return { at: 7, tasks: [task], error: null };
-    },
-  };
-  return fake;
-}
-
-test('Codex cloud tasks are off until they are turned on, and codex is never run while off', async (t) => {
-  const cloud = fakeCloud();
-  const { port } = await startServer(t, { cloud, settings: REMOTE });
-  const res = await request(port, { path: '/api/cloud' });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { on: false, demo: false, at: null, tasks: [], error: null });
-  assert.equal((await request(port, { path: '/api/cloud?fresh=1' })).json.on, false);
-  assert.equal(cloud.calls.length, 0, 'codex was not asked');
-  assertPlainError(await request(port, { path: '/api/cloud', headers: { cookie: undefined } }), 401);
-  assertPlainError(await request(port, { method: 'POST', path: '/api/cloud' }), 405);
-});
-
-test('Codex cloud tasks come from codex when turned on; Look again asks fresh; another device can read them', async (t) => {
-  const cloud = fakeCloud();
-  const { port } = await startServer(t, { cloud, settings: { ...REMOTE, codexCloud: { live: true } } });
-  const res = await request(port, { path: '/api/cloud' });
-  assert.equal(res.status, 200);
-  assert.deepEqual(Object.keys(res.json), ['on', 'demo', 'at', 'tasks', 'error']);
-  assert.equal(res.json.on, true);
-  assert.equal(res.json.demo, false);
-  assert.equal(res.json.at, 7);
-  assert.equal(res.json.error, null);
-  assert.equal(res.json.tasks[0].title, 'Fix the invoice totals');
-  assert.deepEqual(cloud.calls[0], { fresh: false });
-  await request(port, { path: '/api/cloud?fresh=1' });
-  assert.deepEqual(cloud.calls[1], { fresh: true });
-  const laptop = await request(port, { path: '/api/cloud', headers: FROM_LAPTOP });
-  assert.equal(laptop.status, 200);
-  assert.equal(laptop.json.on, true);
-  assert.equal(laptop.json.tasks.length, 1);
-  assertPlainError(await request(port, { path: '/api/cloud', headers: { ...FROM_LAPTOP, cookie: undefined } }), 401);
-});
-
-test('a plain error from codex reaches the page with no tasks', async (t) => {
-  const cloud = { async status() { return { at: 9, tasks: [], error: 'Pleni could not find Codex on this computer.' }; } };
-  const { port } = await startServer(t, { cloud, settings: { codexCloud: { live: true } } });
-  const res = await request(port, { path: '/api/cloud' });
-  assert.deepEqual(res.json, { on: true, demo: false, at: 9, tasks: [], error: 'Pleni could not find Codex on this computer.' });
-});
-
-test('Codex cloud tasks in the demo are made up, and nothing is run', async (t) => {
-  const cloud = fakeCloud();
-  const { port } = await startServer(t, { store: githubStore(true), cloud, settings: { codexCloud: { live: true } } });
-  const res = await request(port, { path: '/api/cloud' });
-  assert.equal(res.status, 200);
-  assert.equal(res.json.on, true);
-  assert.equal(res.json.demo, true);
-  assert.equal(res.json.error, null);
-  assert.deepEqual([...new Set(res.json.tasks.map((x) => x.status))].sort(), ['applied', 'error', 'pending', 'ready']);
-  assert.ok(res.json.tasks.length >= 4 && res.json.tasks.length <= 5);
-  for (const task of res.json.tasks) assert.equal(task.url, `https://chatgpt.com/codex/tasks/${task.id}`);
-  assert.equal(cloud.calls.length, 0);
-  // The demo shows them even with the switch off, and a save in the demo never changes the switch.
-  const off = await startServer(t, { store: githubStore(true), cloud, settings: {} });
-  const shown = (await request(off.port, { path: '/api/cloud' })).json;
-  assert.equal(shown.on, true);
-  assert.ok(shown.tasks.length >= 4);
-  assert.equal(cloud.calls.length, 0);
-  const saved = await postSettings(off.port, { ...off.memory.state.settings, codexCloud: { live: true } });
-  assert.equal(saved.status, 200);
-  assert.equal(off.memory.state.settings.codexCloud.live, false);
-});
-
-test('localhost, Tailscale, and Wi-Fi can turn Codex cloud tasks on or off; spoofed headers are refused', async (t) => {
-  const { port, memory } = await startServer(t, { cloud: fakeCloud(), settings: REMOTE });
-  const on = { ...memory.state.settings, codexCloud: { live: true } };
-  const off = { ...memory.state.settings, codexCloud: { live: false }, displayName: 'Laptop' };
-  for (const headers of [{ 'x-forwarded-for': '100.64.0.7' }, { 'tailscale-user-login': 'ada@example.com' }]) {
-    assert.equal((await postSettings(port, on, headers)).status, 200);
-    assert.equal(memory.state.settings.codexCloud.live, false, 'spoofed headers cannot turn Codex cloud on');
-  }
-  assertPlainError(await postSettings(port, on, { cookie: undefined }), 401);
-
-  assert.equal((await postSettings(port, on, FROM_LAPTOP)).status, 200);
-  assert.equal(memory.state.settings.codexCloud.live, true, 'verified Tailscale can turn it on');
-  assert.equal((await postSettings(port, off, FROM_LAPTOP)).status, 200);
-  assert.equal(memory.state.settings.codexCloud.live, false, 'verified Tailscale can turn it off');
-  assert.equal(memory.state.settings.displayName, 'Laptop');
-
-  assert.equal((await postSettings(port, on)).status, 200);
-  assert.equal(memory.state.settings.codexCloud.live, true, 'this computer can');
-  assert.equal((await postSettings(port, off)).status, 200);
-  assert.equal(memory.state.settings.codexCloud.live, false);
-
-  const wf = await wifiPhone(t, { cloud: fakeCloud() });
-  assert.equal((await postSettings(wf.wifi, { ...wf.memory.state.settings, codexCloud: { live: true } }, wf.phone)).status, 200);
-  assert.equal(wf.memory.state.settings.codexCloud.live, true, 'signed-in Wi-Fi can turn it on');
-  assert.equal((await postSettings(wf.wifi, { ...wf.memory.state.settings, codexCloud: { live: false } }, wf.phone)).status, 200);
-  assert.equal(wf.memory.state.settings.codexCloud.live, false, 'signed-in Wi-Fi can turn it off');
 });
 
 test('merge runs from localhost, Tailscale, and Wi-Fi, with both switches on, for repositories on the map', async (t) => {
@@ -1743,11 +1542,11 @@ test('hide saves Role "Hide it" for a session, says the role it had, and Undo pu
   // Showing a session that is not hidden changes nothing.
   assert.equal((await hide(port, { key: BOSS_KEY, hide: false, role: 'worker' })).status, 200);
   assert.equal(memory.state.settings.people[BOSS_KEY], undefined);
-  // A Gemini CLI session can be hidden too: hiding only changes Pleni's own settings.
-  const gemini = 'gemini:0f8e2c4a-1b3d-4e5f-8a9b-00000000cafe';
-  store.current = { ...store.current, nodes: [...store.current.nodes, { key: gemini, title: 'Docs pass', kind: 'session', parent: 'you' }] };
-  assert.deepEqual((await hide(port, { key: gemini, hide: true })).json, { ok: true, role: null });
-  assert.deepEqual(memory.state.settings.people[gemini], { role: 'hidden' });
+  // A Grok session can be hidden too: hiding only changes Pleni's own settings.
+  const grok = 'grok:0f8e2c4a-1b3d-4e5f-8a9b-00000000cafe';
+  store.current = { ...store.current, nodes: [...store.current.nodes, { key: grok, title: 'Docs pass', kind: 'session', parent: 'you' }] };
+  assert.deepEqual((await hide(port, { key: grok, hide: true })).json, { ok: true, role: null });
+  assert.deepEqual(memory.state.settings.people[grok], { role: 'hidden' });
   // And an Antigravity CLI helper, which is a conversation of its own.
   const antigravity = 'antigravity:0f8e2c4a-1b3d-4e5f-8a9b-00000000beef';
   store.current = { ...store.current, nodes: [...store.current.nodes, { key: antigravity, title: 'Slow query finder', kind: 'agent', parent: 'you' }] };
@@ -1815,7 +1614,7 @@ test("GET /api/models reads Codex's model lines, and says where they can be chan
   const { port } = await startServer(t, { store, memory });
   const res = await request(port, { path: '/api/models' });
   assert.equal(res.status, 200);
-  assert.deepEqual([res.json.edit, res.json.here, res.json.demo], [false, true, false]);
+  assert.deepEqual([res.json.edit, res.json.here, res.json.demo], [true, true, false]);
   assert.equal(res.json.codex.ok, true);
   assert.equal(res.json.codex.sergeant.model.value, 'gpt-6-astra');
   assert.equal(res.json.codex.sergeant.effort.value, 'max');
@@ -1857,7 +1656,7 @@ test('GET /api/usage answers the shape, from made-up files, and any signed-in de
   assert.equal(res.status, 200);
   assert.equal(res.json.demo, false);
   assert.equal(typeof res.json.at, 'number');
-  assert.deepEqual(Object.keys(res.json.tools), ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity']);
+  assert.deepEqual(Object.keys(res.json.tools), ['claude', 'codex', 'grok', 'antigravity']);
   const claude = res.json.tools.claude;
   assert.deepEqual(claude.today, { input: 11, output: 5, cacheRead: 100, cacheWrite: 4, total: 20 });
   assert.equal(claude.days.length, 7);
@@ -1876,28 +1675,6 @@ test('GET /api/usage answers the shape, from made-up files, and any signed-in de
   assertPlainError(await request(port, { method: 'PUT', path: '/api/usage' }), 405);
 });
 
-test('GET /api/usage says whether Connect for plan limits is on', async (t) => {
-  const off = await startServer(t, { memory: memorySettings(REMOTE) });
-  assert.equal((await request(off.port, { path: '/api/usage' })).json.limitsOn, false);
-  const on = await startServer(t, { memory: memorySettings({ ...REMOTE, actions: { limits: true } }) });
-  assert.equal((await request(on.port, { path: '/api/usage' })).json.limitsOn, true);
-});
-
-test('a normal settings save never turns plan limits on or off', async (t) => {
-  for (const [headers, from] of [[FROM_LAPTOP, 'a laptop'], [{}, 'this computer']]) {
-    const on = memorySettings({ ...REMOTE, actions: { limits: true } });
-    const a = await startServer(t, { memory: on });
-    for (const actions of [{}, { limits: false }, { limits: true, send: true }]) {
-      assert.equal((await postSettings(a.port, { ...REMOTE, actions }, headers)).status, 200, from);
-      assert.equal(on.state.settings.actions.limits, true, `${from} ${JSON.stringify(actions)}`);
-    }
-    const off = memorySettings(REMOTE);
-    const b = await startServer(t, { memory: off });
-    assert.equal((await postSettings(b.port, { ...REMOTE, actions: { limits: true } }, headers)).status, 200, from);
-    assert.equal(off.state.settings.actions.limits, false, from);
-  }
-});
-
 test('GET /api/usage in the demo answers made-up numbers and reads no folder', async (t) => {
   const store = fakeStore();
   store.demo = true;
@@ -1906,19 +1683,17 @@ test('GET /api/usage in the demo answers made-up numbers and reads no folder', a
   const res = await request(port, { path: '/api/usage' });
   assert.equal(res.status, 200);
   assert.equal(res.json.demo, true);
-  assert.equal(res.json.tools.claude.limits.from, 'statusLine');
+  assert.equal(res.json.tools.claude.limits, null);
   assert.equal(res.json.tools.codex.limits.from, 'files');
   assert.equal(res.json.tools.grok.limits, null);
-  assert.equal(res.json.tools.kimi.limits, null);
-  assert.equal(res.json.tools.gemini.limits, null);
   assert.equal(res.json.tools.antigravity.limits, null);
   assert.equal(res.json.tools.antigravity.counted, false);
   assert.equal(res.json.tools.antigravity.week.total, 0);
   assert.equal(res.json.tools.claude.days.length, 7);
 });
 
-test('Save to Codex works from localhost, Tailscale, and Wi-Fi, with the switch on, and keeps a copy', async (t) => {
-  const { dir, codex, memory, store } = modelsSetup(t, { models: { edit: true } });
+test('Save to Codex works from localhost, Tailscale, and Wi-Fi by default, and keeps a copy', async (t) => {
+  const { dir, codex, memory, store } = modelsSetup(t);
   const { port } = await startServer(t, { store, memory });
   const { tag } = (await request(port, { path: '/api/models' })).json.codex;
   const body = { tag, sergeant: { model: 'gpt-6.1-sol', effort: 'high' }, worker: { model: 'gpt-6-astra' } };
@@ -1946,7 +1721,7 @@ test('Save to Codex works from localhost, Tailscale, and Wi-Fi, with the switch 
   const ts = await modelsReq(port, { tag: tag2, sergeant: { model: 'gpt-6-astra', effort: 'medium' } }, FROM_LAPTOP);
   assert.equal(ts.status, 200, ts.text);
 
-  const wfSetup = modelsSetup(t, { models: { edit: true } });
+  const wfSetup = modelsSetup(t);
   const wf = await wifiPhone(t, { store: wfSetup.store, memory: wfSetup.memory });
   const wfTag = (await request(wf.wifi, { path: '/api/models', headers: wf.phone })).json.codex.tag;
   const onWifi = await request(wf.wifi, {
@@ -1958,15 +1733,15 @@ test('Save to Codex works from localhost, Tailscale, and Wi-Fi, with the switch 
   assert.equal(onWifi.status, 200, onWifi.text);
 });
 
-test('Save to Codex is refused while the switch is off, and in the demo', async (t) => {
-  const off = modelsSetup(t);
+test('Save to Codex is refused when edit is turned off, and in the demo', async (t) => {
+  const off = modelsSetup(t, { models: { edit: false } });
   const a = await startServer(t, { store: off.store, memory: off.memory });
   const { tag } = (await request(a.port, { path: '/api/models' })).json.codex;
   const refused = await modelsReq(a.port, { tag, sergeant: { model: 'gpt-6.1-sol' } });
   assertPlainError(refused, 403);
   assert.match(refused.json.error, /turned off/);
 
-  const demo = modelsSetup(t, { models: { edit: true } });
+  const demo = modelsSetup(t);
   demo.store.demo = true;
   const b = await startServer(t, { store: demo.store, memory: demo.memory });
   const shown = await request(b.port, { path: '/api/models' });
@@ -1979,7 +1754,7 @@ test('Save to Codex is refused while the switch is off, and in the demo', async 
 });
 
 test("the Models page reads and saves Claude Code's settings too", async (t) => {
-  const { dir, memory, store } = modelsSetup(t, { models: { edit: true } });
+  const { dir, memory, store } = modelsSetup(t);
   const claude = path.join(dir, 'claude');
   fs.mkdirSync(claude);
   fs.writeFileSync(path.join(claude, 'settings.json'), '{\n  "model": "opus",\n  "theme": "dark"\n}\n');
@@ -2013,7 +1788,7 @@ const sendReq = (port, body, headers = {}) => request(port, {
   body: JSON.stringify(body),
 });
 
-const SEND_ON = { actions: { send: true } };
+const SEND_ON = {};
 
 // A sender that records what the server passes on, and answers what the test says.
 function recordSender(answer = { ok: true }) {
@@ -2043,7 +1818,7 @@ test('send passes the message, the session and the record file to the sender', a
   assert.equal(call.key, SESSION_KEY);
   assert.equal(call.text, 'Run the tests.');
   assert.equal(call.id, 'page-message-000001');
-  assert.equal(call.settings.actions.send, true);
+  assert.equal(call.settings.send.mode, 'read');
   assert.equal(call.logFile, path.join(path.dirname(memory.state.file), 'sent.jsonl'));
   assert.equal(call.platform, 'win32');
   const info = await request(port, { path: `/api/send?key=${encodeURIComponent(SESSION_KEY)}` });
@@ -2093,12 +1868,11 @@ test('send answers a refusal with its status and plain words, and a repeat as do
   assert.deepEqual((await sendReq(b.port, { key: SESSION_KEY, text: 'hello', id: 'page-message-000003' })).json, { ok: true, repeat: true });
 });
 
-test('the real sender is off by default and works only on Windows', async (t) => {
-  const off = await startServer(t, { store: openStore(tempDir(t)), platform: 'win32', sender: createSender() });
-  const res = await sendReq(off.port, { key: SESSION_KEY, text: 'hello', id: 'page-message-000004' });
-  assertPlainError(res, 403);
-  assert.equal(res.json.error, SEND_MESSAGES.off);
-  const linux = await startServer(t, { store: openStore(tempDir(t)), settings: SEND_ON, platform: 'linux', sender: createSender() });
+test('the real sender is enabled on Windows by default and refuses non-Windows', async (t) => {
+  const win = await startServer(t, { store: rollStore(tempDir(t)), platform: 'win32', sender: createSender() });
+  const info = await request(win.port, { path: `/api/send?key=${encodeURIComponent(SESSION_KEY)}` });
+  assert.equal(info.status, 200);
+  const linux = await startServer(t, { store: rollStore(tempDir(t)), platform: 'linux', sender: createSender() });
   const elsewhere = await request(linux.port, { path: `/api/send?key=${encodeURIComponent(SESSION_KEY)}` });
   assertPlainError(elsewhere, 409);
   assert.equal(elsewhere.json.error, SEND_MESSAGES.windowsOnly);
@@ -2329,74 +2103,172 @@ test('Connect adds Pleni\'s hooks to Claude Code\'s settings and turns answering
   assert.equal(memory.state.settings.actions.answers, false);
 });
 
-test('Connect for plan limits adds the status line, turns limits on, and Disconnect puts the old line back', async (t) => {
-  const dir = tempDir(t);
-  const claude = path.join(dir, 'claude');
-  fs.mkdirSync(claude);
-  const mine = { type: 'command', command: '~/bin/line.sh', padding: 1 };
-  const original = JSON.stringify({ model: 'opus', statusLine: mine }, null, 2) + '\n';
-  fs.writeFileSync(path.join(claude, 'settings.json'), original);
-  const memory = memorySettings(TAILSCALE);
-  memory.state.file = path.join(dir, 'pleni', 'settings.json');
-  memory.state.roots = { ...memory.state.roots, claude };
-  const { port } = await startServer(t, { memory });
-  const before = (await request(port, { path: '/api/statusline' })).json;
-  assert.equal(before.on, false);
-  assert.equal(before.connected, false);
-  assert.equal(before.previous, true);
-  assert.equal(before.demo, false);
-  assert.equal((await request(port, { path: '/api/statusline', headers: FROM_LAPTOP })).status, 200);
-  assertPlainError(await request(port, { path: '/api/statusline', headers: { 'x-forwarded-for': '100.64.0.7' } }), 403);
-  assertPlainError(await request(port, { path: '/api/statusline', headers: { 'tailscale-user-login': 'ada@example.com' } }), 403);
-  assertPlainError(await answerReq(port, '/api/statusline', { connect: true }, { 'tailscale-user-login': 'ada@example.com' }), 403);
-  assertPlainError(await answerReq(port, '/api/statusline', { connect: true }, { 'x-forwarded-for': '100.64.0.7' }), 403);
-  assertPlainError(await answerReq(port, '/api/statusline', { connect: 'yes' }), 400);
-  assertPlainError(await request(port, { method: 'PUT', path: '/api/statusline' }), 405);
-  assert.equal(fs.readFileSync(path.join(claude, 'settings.json'), 'utf8'), original, 'the refused calls changed nothing');
-  // Limits are not read while Connect is off, even if the file is there.
-  const files = path.join(dir, 'pleni');
-  const done = await answerReq(port, '/api/statusline', { connect: true });
-  assert.equal(done.status, 200, done.text);
-  assert.match(path.basename(done.json.backup), /^claude-settings-\d{8}-\d{6}\.json$/);
-  assert.equal(memory.state.settings.actions.limits, true);
-  assert.equal(fs.existsSync(path.join(files, 'pleni-statusline.mjs')), true);
-  const saved = JSON.parse(fs.readFileSync(path.join(claude, 'settings.json'), 'utf8'));
-  assert.equal(saved.model, 'opus');
-  assert.equal(saved.statusLine.padding, 1);
-  assert.match(saved.statusLine.command, /pleni-statusline\.mjs"$/);
-  const after = (await request(port, { path: '/api/statusline' })).json;
-  assert.deepEqual([after.on, after.connected, after.stale], [true, true, false]);
-  // The Usage popup shows what the status line saved.
-  fs.writeFileSync(path.join(files, 'claude-limits.json'), JSON.stringify({ v: 1, at: Date.now(), windows: [{ name: 'five_hour', minutes: 300, usedPercent: 33, resetsAt: Date.now() + 3600000 }] }));
-  const usage = (await request(port, { path: '/api/usage?fresh=1' })).json;
-  assert.equal(usage.tools.claude.limits.from, 'statusLine');
-  assert.equal(usage.tools.claude.limits.windows[0].usedPercent, 33);
-  const off = await answerReq(port, '/api/statusline', { connect: false }, FROM_LAPTOP);
-  assert.equal(off.status, 200, off.text);
-  assert.equal(memory.state.settings.actions.limits, false);
-  assert.equal(fs.readFileSync(path.join(claude, 'settings.json'), 'utf8'), original);
-  assert.equal(fs.existsSync(path.join(files, 'claude-limits.json')), false);
-  assert.equal((await request(port, { path: '/api/usage?fresh=1' })).json.tools.claude.limits, null);
+// ---- Workspace relay (/api/relay) ----
 
-  const wf = await wifiPhone(t, { memory });
-  assert.equal((await request(wf.wifi, { path: '/api/statusline', headers: wf.phone })).status, 200);
-  assert.equal((await answerReq(wf.wifi, '/api/statusline', { connect: true }, wf.phone)).status, 200);
-  assert.equal(memory.state.settings.actions.limits, true);
-  assert.equal((await answerReq(wf.wifi, '/api/statusline', { connect: false }, wf.phone)).status, 200);
-  assert.equal(memory.state.settings.actions.limits, false);
+const relayReq = (port, body, headers = {}) => request(port, {
+  method: 'POST',
+  path: '/api/relay',
+  headers: { 'content-type': 'application/json', 'x-pleni': 'settings', ...headers },
+  body: JSON.stringify(body),
 });
 
-test('the status line is not connected in the demo, which shows a made-up state', async (t) => {
-  const store = fakeStore();
-  store.demo = true;
-  const { port, memory } = await startServer(t, { store });
-  const res = await request(port, { path: '/api/statusline' });
-  assert.equal(res.status, 200);
-  assert.equal(res.json.demo, true);
-  assert.deepEqual([res.json.on, res.json.connected, res.json.file], [false, false, null]);
-  assert.match(res.json.lines, /pleni-statusline\.mjs/);
-  assertPlainError(await answerReq(port, '/api/statusline', { connect: true }), 409);
-  assert.equal(memory.state.settings.actions.limits, false);
+test('GET /api/relay and POST /api/relay work from localhost, Tailscale, and Wi-Fi without exposing paths', async (t) => {
+  const spawnCalls = [];
+  const execCalls = [];
+  const { root, dir, projectsDir, ws } = tempWorkspace(t, {
+    platform: 'win32',
+    env: {
+      SystemRoot: 'C:\\Windows',
+      OPENAI_API_KEY: 'sk-open',
+      ANTHROPIC_API_KEY: 'sk-ant',
+      XAI_API_KEY: 'xai-1',
+      GEMINI_API_KEY: 'gem-1',
+    },
+    spawn: (file, args, options) => {
+      spawnCalls.push({ file, args, options });
+      return { once() {}, unref() {}, kill() {} };
+    },
+    execFile: (file, args, options, cb) => {
+      execCalls.push({ file, args, options });
+      cb?.(null, '', '');
+    },
+  });
+  ws.ensure();
+  fs.mkdirSync(path.join(dir, 'hq', '.relay'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'hq', '.relay', 'codex.json'),
+    JSON.stringify({ threadId: 't-plan', model: 'gpt-5.4', effort: 'high' }),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(dir, 'hq', '.relay', 'coordinator.json'),
+    JSON.stringify({ threadId: 't-coord', model: 'gpt-5.4', effort: 'high' }),
+    'utf8',
+  );
+
+  const memory = memorySettings(TAILSCALE);
+  memory.state.file = path.join(root, 'pleni', 'settings.json');
+  const { port, store } = await startServer(t, { memory, workspace: ws, platform: 'win32' });
+
+  // Localhost GET /api/relay
+  const initial = await request(port, { path: '/api/relay' });
+  assert.equal(initial.status, 200, initial.text);
+  assert.equal(initial.json.ok, true);
+  assert.equal(initial.json.demo, false);
+  assert.equal(initial.json.supported, true);
+  assert.deepEqual(initial.json.boxes.map((b) => b.id), ['hq', 'codex', 'claude', 'antigravity', 'grok']);
+  assert.deepEqual(initial.json.orchestrator, {
+    plannerModel: 'gpt-5.4',
+    plannerEffort: 'high',
+    coordinatorModel: 'gpt-5.4',
+    coordinatorEffort: 'high',
+  });
+  assert.equal(initial.text.includes(dir), false, 'never expose mailbox folder path');
+  assert.equal(initial.text.includes(projectsDir), false, 'never expose projects folder path');
+
+  // Tailscale GET /api/relay
+  const tsGet = await request(port, { path: '/api/relay', headers: FROM_LAPTOP });
+  assert.equal(tsGet.status, 200, tsGet.text);
+  assert.equal(tsGet.json.boxes.length, 5);
+
+  // Localhost POST /api/relay saves orchestrator settings and updates HQ relay model files.
+  const localSave = await relayReq(port, {
+    orchestrator: {
+      plannerModel: 'gpt-6.1-astra',
+      plannerEffort: 'xhigh',
+      coordinatorModel: 'opus',
+      coordinatorEffort: 'medium',
+    },
+  });
+  assert.equal(localSave.status, 200, localSave.text);
+  assert.deepEqual(localSave.json.orchestrator, {
+    plannerModel: 'gpt-6.1-astra',
+    plannerEffort: 'xhigh',
+    coordinatorModel: 'opus',
+    coordinatorEffort: 'medium',
+  });
+  assert.deepEqual(memory.state.settings.orchestrator, localSave.json.orchestrator);
+  assert.equal(store.reloads.length, 1);
+  assert.equal(localSave.text.includes(dir), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'hq', '.relay', 'codex.json'), 'utf8')), {
+    threadId: 't-plan',
+    model: 'gpt-6.1-astra',
+    effort: 'xhigh',
+  });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'hq', '.relay', 'coordinator.json'), 'utf8')), {
+    threadId: 't-coord',
+    model: 'opus',
+    effort: 'medium',
+  });
+
+  // Tailscale POST /api/relay saves orchestrator and triggers actions cleanly.
+  const tsSave = await relayReq(port, { orchestrator: { plannerEffort: 'low' } }, FROM_LAPTOP);
+  assert.equal(tsSave.status, 200, tsSave.text);
+  assert.equal(tsSave.json.orchestrator.plannerEffort, 'low');
+  assert.equal(tsSave.json.orchestrator.plannerModel, 'gpt-6.1-astra');
+  assert.equal((await relayReq(port, { action: 'start' }, FROM_LAPTOP)).status, 200);
+  assert.equal(spawnCalls.length, 5);
+  assert.equal('OPENAI_API_KEY' in spawnCalls[0].options.env, false);
+
+  // Password-authenticated Wi-Fi GET & POST /api/relay allowed, key-on-Wi-Fi rejected (401).
+  const wf = await wifiPhone(t, { memory, workspace: ws, platform: 'win32' });
+  const wfGet = await request(wf.wifi, { path: '/api/relay', headers: wf.phone });
+  assert.equal(wfGet.status, 200, wfGet.text);
+  const wfSave = await relayReq(wf.wifi, { orchestrator: { coordinatorEffort: 'high' } }, wf.phone);
+  assert.equal(wfSave.status, 200, wfSave.text);
+  assert.equal(wfSave.json.orchestrator.coordinatorEffort, 'high');
+  assert.equal(memory.state.settings.orchestrator.coordinatorEffort, 'high');
+  assertPlainError(await request(wf.wifi, { path: '/api/relay', headers: { host: `127.0.0.1:${wf.wifi}`, cookie: keyCookie(wf.wifi) } }), 401);
+  assertPlainError(await relayReq(wf.wifi, { orchestrator: { coordinatorEffort: 'low' } }, { host: `127.0.0.1:${wf.wifi}`, cookie: keyCookie(wf.wifi) }), 401);
+  assert.equal((await relayReq(wf.wifi, { action: 'stop' }, wf.phone)).status, 200);
+  assert.ok(execCalls.length >= 1);
+  assert.equal((await relayReq(wf.wifi, { action: 'clearHalt', box: 'hq' }, wf.phone)).status, 200);
+});
+
+test('GET /api/relay and POST /api/relay enforce auth (401), anti-spoof/origin checks (403), validation (400/405), and demo block (409)', async (t) => {
+  const { root, ws } = tempWorkspace(t);
+  const signin = await withPassword();
+  const memory = memorySettings(TAILSCALE);
+  memory.state.file = path.join(root, 'pleni', 'settings.json');
+  const { port } = await startServer(t, { memory, signin, workspace: ws, platform: 'win32' });
+  const revokedCookie = passFrom(await signInReq(port, PASSWORD, FROM_PHONE));
+  const revokedId = signin.findDevice(revokedCookie.split('=')[1]).id;
+  assert.equal((await pageReq(port, '/api/devices', { remove: revokedId })).status, 200);
+
+  // Unauthenticated / invalid / revoked -> 401
+  assertPlainError(await request(port, { path: '/api/relay', headers: { cookie: undefined } }), 401);
+  assertPlainError(await request(port, { path: '/api/relay', headers: { cookie: keyCookie(port, 'wrong-key-0123456789abcdef') } }), 401);
+  assertPlainError(await request(port, { path: '/api/relay', headers: { ...FROM_PHONE, cookie: revokedCookie } }), 401);
+  assertPlainError(await relayReq(port, { orchestrator: { plannerEffort: 'low' } }, { cookie: undefined }), 401);
+  assertPlainError(await relayReq(port, { orchestrator: { plannerEffort: 'low' } }, { ...FROM_PHONE, cookie: revokedCookie }), 401);
+
+  // Spoofed proxy headers / missing x-pleni / bad origin -> 403
+  for (const headers of [{ 'x-forwarded-for': '100.64.0.7' }, { 'tailscale-user-login': 'ada@example.com' }]) {
+    assertPlainError(await request(port, { path: '/api/relay', headers }), 403);
+    assertPlainError(await relayReq(port, { orchestrator: { plannerEffort: 'low' } }, headers), 403);
+  }
+  assertPlainError(await relayReq(port, { orchestrator: { plannerEffort: 'low' } }, { 'x-pleni': undefined }), 403);
+  assertPlainError(await relayReq(port, { orchestrator: { plannerEffort: 'low' } }, { origin: 'https://evil.example' }), 403);
+
+  // Method & body validation -> 405 / 400
+  assertPlainError(await request(port, { method: 'PUT', path: '/api/relay' }), 405);
+  assertPlainError(await relayReq(port, {}), 400);
+  assertPlainError(await relayReq(port, { action: 'restart' }), 400);
+  assertPlainError(await relayReq(port, { orchestrator: 'gpt-5.4' }), 400);
+  assertPlainError(await relayReq(port, { action: 'clearHalt', box: 'unknown-box' }), 400);
+  assert.equal(memory.state.settings.orchestrator.plannerEffort, 'high', 'refused requests changed nothing');
+
+  // Demo mode: GET returns demo status, POST mutating actions return 409.
+  const demoStore = fakeStore();
+  demoStore.demo = true;
+  const demo = await startServer(t, { store: demoStore, workspace: ws, platform: 'win32' });
+  const demoGet = await request(demo.port, { path: '/api/relay' });
+  assert.equal(demoGet.status, 200);
+  assert.equal(demoGet.json.demo, true);
+  for (const action of ['start', 'stop', 'clearHalt']) {
+    const demoPost = await relayReq(demo.port, { action });
+    assertPlainError(demoPost, 409);
+  }
 });
 
 // ---- signing in with a password, and Wi-Fi access ----
@@ -2848,7 +2720,7 @@ test('all mutating endpoints reject missing/invalid/removed auth (401) and spoof
     store: openStore(folder),
     settings: {
       ...TAILSCALE,
-      actions: { openTerminal: true, rollover: true, newAgent: true, teleport: true, send: true, answers: true, limits: true },
+      actions: { answers: true },
       github: { live: true, merge: true },
       models: { edit: true },
     },
@@ -2856,6 +2728,7 @@ test('all mutating endpoints reject missing/invalid/removed auth (401) and spoof
     spawnProcess: recordSpawns(),
     github: fakeGithub(),
     sender: recordSender(),
+    workspace: tempWorkspace(t).ws,
   });
   const pass = passFrom(await signInReq(port, PASSWORD, FROM_PHONE));
   const passId = signin.findDevice(pass.split('=')[1]).id;
@@ -2863,16 +2736,15 @@ test('all mutating endpoints reject missing/invalid/removed auth (401) and spoof
 
   const controlMutating = [
     ['/api/open', { key: SESSION_KEY }],
-    ['/api/rollover', { key: SESSION_KEY, step: 'ask', name: 'Sergeant Ada' }],
     ['/api/new', { from: SESSION_KEY, tool: 'claude', name: 'Sergeant 3' }],
-    ['/api/teleport', { from: SESSION_KEY }],
     ['/api/send', { key: SESSION_KEY, text: 'hi', id: 'page-message-000099' }],
     ['/api/answer', { id: 'f'.repeat(24), answer: { answers: ['Yes'] } }],
     ['/api/answering', { key: SESSION_KEY, on: true }],
     ['/api/hooks', { connect: false }],
-    ['/api/statusline', { connect: false }],
     ['/api/github/merge', { repo: 'ada/notes', number: 7, head: HEAD }],
     ['/api/models', { tag: 'x', sergeant: { model: 'gpt-6-astra' } }],
+    ['/api/dispatch', { tool: 'claude', title: 'Test task', instructions: 'Run checks.' }],
+    ['/api/relay', { orchestrator: { plannerModel: 'gpt-6.1-astra', plannerEffort: 'high' } }],
     ['/api/devices', { remove: 'all' }],
     ['/api/password', { unlock: true }],
     ['/api/lan', { on: false }],

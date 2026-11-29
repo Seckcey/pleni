@@ -13,7 +13,7 @@ const MAX_LOCK_BYTES = 64 * 1024;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 const SESSION_ID = /^[0-9a-f-]{8,64}$/;
 // The AI tools a relay coordinator may run in (.relay/coordinator.json "tool").
-const COORDINATOR_TOOLS = new Set(['claude', 'codex', 'gemini']);
+const COORDINATOR_TOOLS = new Set(['claude', 'codex']);
 const RUN_FILE = /^(W\d{1,6})\.run\.json$/;
 const REPORT_FILE = /^(W\d{1,6})-report\.md$/;
 // Notes for the person, kept at the mailbox root: NEEDS-<NAME>.md (NEEDS-ADA.md, NEEDS-OWNER.md).
@@ -31,26 +31,7 @@ const TASK_FILES = [
 // Finished states. A state that starts with one of them, such as DONE_PR, is finished too.
 const CLOSED = /^(DONE|CANCELL?ED|COMPLETED?|NO_CLAUDE_DISPATCH)(_|$)/;
 const ORDER = new Intl.Collator('en', { numeric: true });
-
-// Agent mail (relay/bin/agent-mail.ps1): mail/<name key>/new/ holds an agent's unread messages and
-// mail/<name key>/read/ the ones it has read. A message is one file, <UTC time>-<sender's key>-<6 hex>.md,
-// that never changes once it is there; reading it only moves it to read/ (with "-<4 hex>" added when
-// the name is taken). The sender's key is the sender's name in small letters, other marks as '-'.
-const MAIL_AGENT = /^[a-z0-9][a-z0-9-]{0,99}$/;
-const MAIL_FILE = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})-([a-z0-9-]{1,100}?)-[0-9a-f]{6}(?:-[0-9a-f]{4})?\.md$/;
-const HEAD_LINE = /^([A-Za-z][A-Za-z-]{0,30}):[ \t]*(.*)$/;
-const MAX_MAIL_AGENTS = 50;
-const MAX_MAIL_NEW = 100;      // unread messages read for each agent; all of them are counted
-const MAX_MAIL_READ = 30;      // the newest read messages kept for each agent
-const MAX_MAIL_MESSAGES = 300;
-const MAX_MAIL_BYTES = 80 * 1024; // agent-mail.ps1 sends at most 64 KB of text
-const MAX_MAIL_TEXT = 1000;    // the model makes a short snippet of it
-const MAX_BROWSE = 100;        // messages the Mail page gets at once
-const MAX_FULL_TEXT = 64 * 1024; // the Mail page shows a message whole (agent-mail.ps1 sends at most 64 KB)
-const MAX_MAIL_NAME = 80;
-const MAX_TOOL_NAME = 20; // a tool name in agents.json: the longest real one is 'antigravity'
-const MAX_NAME_BYTES = 1024;
-const MAX_WAKES = 30;          // the relay keeps its last 50 mail wakes
+const MAX_WAKES = 30;
 
 // The `s` flag lets a heading or state line hold U+2028 or U+2029 (lines are already split on \n).
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.+)$/s;
@@ -79,11 +60,10 @@ const STAMP = new RegExp(
 );
 
 // `hq` is true for an HQ (see readHqProjects): its relay also names the orchestrator it wakes
-// (relay.plannerKey, from .relay/codex.json) and lists those wakes with its mail wakes.
+// (relay.plannerKey, from .relay/codex.json) and lists those wakes.
 export function createMailboxSource({ root = null, settings = null, now = Date.now, hq = false } = {}) {
   const files = createFileCache();
   const relayFiles = createFileCache();
-  const mail = typeof root === 'string' && root ? createMailReader(root, now) : null;
   // A folder at a drive root has no base name; use the whole path then.
   const name = typeof root === 'string' && root ? path.basename(root) || root : null;
   let listing = null;
@@ -103,7 +83,7 @@ export function createMailboxSource({ root = null, settings = null, now = Date.n
   }
 
   function failure(error) {
-    return { ok: false, error, root, name, tasks: [], events: [], notes: [], relay: null, mail: null };
+    return { ok: false, error, root, name, tasks: [], events: [], notes: [], relay: null };
   }
 
   function scan() {
@@ -142,7 +122,7 @@ export function createMailboxSource({ root = null, settings = null, now = Date.n
     }
     return {
       ok: true, error: null, root, name, tasks: built.tasks, events: built.events, notes,
-      relay: readRelay(hide), mail: mail.read(hide),
+      relay: readRelay(hide),
     };
   }
 
@@ -177,21 +157,14 @@ export function createMailboxSource({ root = null, settings = null, now = Date.n
       pausedAt: statFile(path.join(dir, 'PAUSE'))?.mtimeMs ?? null,
       haltReason: hide ? null : shortText(halt, MAX_NOTE),
       alerts: alerts ? { count: alerts.count, at: alerts.at, text: hide ? null : alerts.text } : null,
-      wakes: relayWakes(state?.mail_dispatches, hq ? state?.codex_dispatches : null),
+      wakes: relayWakes(hq ? state?.codex_dispatches : null),
     };
     // HQ's orchestrator is the Codex thread its relay wakes as the planner (-EnrollCodex).
     if (hq) relay.plannerKey = plannerKeyOf(relayFiles.get(path.join(dir, 'codex.json'), readJson));
     return relay;
   }
 
-  // Every message to or from the person's mail names, newest first, with each whole text: what the
-  // Mail page shows. `all` gives every message instead. Read when the page asks, not on each poll.
-  function readMail({ keys = [], all = false } = {}) {
-    if (!mail) return null;
-    return mail.browse({ keys, all, hide: settings?.content === 'none' });
-  }
-
-  return { poll, mail: readMail };
+  return { poll };
 }
 
 // ---- HQ: one folder that lists project mailboxes ----
@@ -206,7 +179,6 @@ export function createMailboxesSource({ root = null, settings = null, now = Date
   const projects = new Map(); // project folder -> its createMailboxSource
   let main = null; // { hq, source } for the folder itself
   let listed = { sig: null, value: null };
-  let shown = []; // the projects of the newest poll
 
   // relay-settings.json is read again only when its size or times move.
   function hqList() {
@@ -228,12 +200,10 @@ export function createMailboxesSource({ root = null, settings = null, now = Date
     const state = main.source.poll();
     if (!isHq) {
       projects.clear();
-      shown = [];
       return { ...state, hq: null };
     }
     const keep = new Set(hq.projects.map((p) => p.root));
     for (const folder of projects.keys()) if (!keep.has(folder)) projects.delete(folder);
-    shown = hq.projects;
     const list = hq.projects.map((p) => {
       if (!projects.has(p.root)) projects.set(p.root, createMailboxSource({ root: p.root, settings, now }));
       return { id: p.id, name: p.name, mailbox: projects.get(p.root).poll() };
@@ -241,25 +211,7 @@ export function createMailboxesSource({ root = null, settings = null, now = Date
     return { ...state, hq: { projects: list, skipped: hq.skipped } };
   }
 
-  // The Mail page (see createMailReader's browse). In HQ it is every mailbox's mail, newest first,
-  // each message with its mailbox: `box` ('hq' or the project's id) and `boxName`.
-  function mail(options = {}) {
-    if (!main) return null;
-    const own = main.source.mail(options);
-    if (!main.hq) return own;
-    const lists = [Array.isArray(own) ? own.map((m) => ({ ...m, box: 'hq', boxName: 'HQ' })) : null];
-    for (const p of shown) {
-      const got = projects.get(p.root)?.mail(options);
-      lists.push(Array.isArray(got) ? got.map((m) => ({ ...m, id: `${p.id}:${m.id}`, box: p.id, boxName: p.name })) : null);
-    }
-    if (lists.every((list) => list === null)) return null;
-    return lists
-      .flatMap((list) => list ?? [])
-      .sort((a, b) => b.at - a.at || ORDER.compare(a.id, b.id))
-      .slice(0, MAX_BROWSE);
-  }
-
-  return { poll, mail };
+  return { poll };
 }
 
 const MAX_PROJECTS = 20;
@@ -651,7 +603,7 @@ function readRun(file, st) {
   };
 }
 
-// The AI tool a worker ran in: the relay writes the tool's name, such as claude, codex or gemini.
+// The AI tool a worker ran in: the relay writes the tool's name, such as claude or codex.
 // Older run notes name none (null). Any other value that is not a plain word is 'unknown', so the
 // map never guesses a tool for it.
 function toolOf(value) {
@@ -738,215 +690,11 @@ function shortText(value, max) {
   return clip(value, max) || null;
 }
 
-// ---- agent mail ----
-
-// Reads mail/ for the page: { owner, agents, messages }, or null when the mailbox has no mail folder.
-// A message file never changes, so each one is read once. Each agent's new/ is listed on every poll;
-// other folders when their own times move, when a message left new/, and at least every LIST_MS.
-function createMailReader(root, now) {
-  const dir = path.join(root, 'mail');
-  const settingsFiles = createFileCache();
-  const names = createFileCache();
-  const listings = new Map(); // folder -> { sig, at, entries }
-  const messages = new Map(); // file -> message
-
-  function read(hide) {
-    if (!isDir(dir)) {
-      listings.clear();
-      messages.clear();
-      return null;
-    }
-    const t = now();
-    const seenFolders = new Set();
-    const seenFiles = new Set();
-    const list = (folder, kind, force = false) => {
-      seenFolders.add(folder);
-      return listFolder(folder, kind, t, force);
-    };
-    const enrolled = enrolledAgents(
-      settingsFiles.get(path.join(root, '.relay', 'agents.json'), readJson),
-      settingsFiles.get(path.join(root, '.relay', 'codex.json'), readJson),
-    );
-    const owner = shortText(settingsFiles.get(path.join(root, 'bin', 'relay-settings.json'), readJson)?.owner_name, MAX_MAIL_NAME);
-    const keys = new Set(list(dir, 'dirs').filter((key) => MAIL_AGENT.test(key)));
-    for (const key of enrolled.keys()) keys.add(key);
-    const agents = [];
-    const unread = [];
-    const done = [];
-    for (const key of [...keys].sort(ORDER.compare).slice(0, MAX_MAIL_AGENTS)) {
-      const base = path.join(dir, key);
-      // new/ is small and is listed on every poll. A message that left it was read, so read/ is
-      // listed again too: a folder's times can stay the same for a while after a change (Windows).
-      const newDir = path.join(base, 'new');
-      const before = listings.get(newDir)?.entries ?? [];
-      const fresh = list(newDir, 'mail', true);
-      const still = new Set(fresh);
-      const old = list(path.join(base, 'read'), 'mail', before.some((file) => !still.has(file)));
-      const nameFile = path.join(base, 'name.txt');
-      seenFiles.add(nameFile);
-      const wakes = enrolled.get(key);
-      agents.push({
-        key,
-        name: names.get(nameFile, readName) ?? wakes?.name ?? null,
-        unread: fresh.length,
-        since: fresh.length ? fileTime(fresh[0]) : null,
-        wakes: Boolean(wakes),
-        threadId: wakes?.threadId ?? null,
-        tool: wakes?.tool ?? null,
-        sessionKey: wakes?.sessionKey ?? null,
-      });
-      const take = (files, folder, isNew, into) => {
-        for (const file of files) {
-          const full = path.join(base, folder, file);
-          seenFiles.add(full);
-          const msg = readMessage(full, file);
-          if (msg) into.push({ ...msg, to: key, unread: isNew, text: hide ? null : msg.text });
-        }
-      };
-      take(fresh.slice(-MAX_MAIL_NEW), 'new', true, unread);
-      take(old.slice(-MAX_MAIL_READ), 'read', false, done);
-    }
-    for (const folder of listings.keys()) if (!seenFolders.has(folder)) listings.delete(folder);
-    for (const file of messages.keys()) if (!seenFiles.has(file)) messages.delete(file);
-    names.prune(seenFiles);
-    // Unread mail comes first, so old read mail never pushes it out.
-    const newestFirst = (a, b) => b.at - a.at || ORDER.compare(a.to, b.to);
-    const kept = [...unread.sort(newestFirst), ...done.sort(newestFirst)].slice(0, MAX_MAIL_MESSAGES).sort(newestFirst);
-    return { owner, agents, messages: kept };
-  }
-
-  // The newest MAX_BROWSE messages whose sender or receiver is one of `keys` (every message with
-  // `all`), newest first: { id, to, toName, from, fromName, at, unread, text }.
-  function browse({ keys, all, hide }) {
-    if (!isDir(dir)) return null;
-    const t = now();
-    const mine = new Set(keys);
-    const picked = [];
-    for (const key of listFolder(dir, 'dirs', t, false).filter((name) => MAIL_AGENT.test(name)).slice(0, MAX_MAIL_AGENTS)) {
-      for (const [folder, unread] of [['new', true], ['read', false]]) {
-        for (const file of listFolder(path.join(dir, key, folder), 'mail', t, unread)) {
-          const from = MAIL_FILE.exec(file)[8];
-          if (all || mine.has(key) || mine.has(from)) picked.push({ key, folder, file, from, unread, at: fileTime(file) });
-        }
-      }
-    }
-    picked.sort((a, b) => b.at - a.at || ORDER.compare(a.key, b.key) || ORDER.compare(a.file, b.file));
-    const out = [];
-    for (const p of picked.slice(0, MAX_BROWSE)) {
-      const raw = readHead(path.join(dir, p.key, p.folder, p.file), MAX_MAIL_BYTES);
-      if (raw === null) continue; // read and moved just now; the next look finds it in read/
-      const msg = parseMail(raw, MAX_FULL_TEXT);
-      out.push({
-        id: `${p.key}/${p.folder}/${p.file}`,
-        to: p.key,
-        toName: names.get(path.join(dir, p.key, 'name.txt'), readName) ?? null,
-        from: p.from,
-        fromName: msg.fromName,
-        ...(msg.fromBox ? { fromBox: msg.fromBox } : {}),
-        at: p.at,
-        unread: p.unread,
-        text: hide ? null : msg.text,
-      });
-    }
-    return out;
-  }
-
-  // The names in a folder, by name (so mail is oldest first). `kind` is 'dirs' or 'mail'; `force`
-  // lists it again even when its times did not move.
-  function listFolder(folder, kind, t, force) {
-    let st;
-    try {
-      st = fs.statSync(folder, { throwIfNoEntry: false });
-    } catch {
-      st = undefined;
-    }
-    if (!st?.isDirectory()) return [];
-    const sig = `${st.mtimeMs}:${st.ctimeMs}:${st.ino}`;
-    const old = listings.get(folder);
-    if (!force && old && old.sig === sig && t - old.at < LIST_MS && t >= old.at) return old.entries;
-    const entries = kind === 'dirs' ? listDirs(folder).sort(ORDER.compare) : listMail(folder);
-    listings.set(folder, { sig, at: t, entries });
-    return entries;
-  }
-
-  // A message, read once: { from, fromName, at, text }. A file that is gone (an agent just read it)
-  // is tried again next time.
-  function readMessage(full, file) {
-    if (messages.has(full)) return messages.get(full);
-    const text = readHead(full, MAX_MAIL_BYTES);
-    if (text === null) return null;
-    const msg = { ...parseMail(text), from: MAIL_FILE.exec(file)[8], at: fileTime(file) };
-    messages.set(full, msg);
-    return msg;
-  }
-
-  return { read, browse };
-}
-
-function listMail(folder) {
-  let entries;
-  try {
-    entries = fs.readdirSync(folder, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  return entries
-    .filter((e) => e.isFile() && fileTime(e.name) !== null)
-    .map((e) => e.name)
-    .sort();
-}
-
-// The time in a message's file name (UTC), or null.
-function fileTime(file) {
-  const m = MAIL_FILE.exec(file);
-  if (!m) return null;
-  const [y, mo, d, h, mi, s, ms] = m.slice(1, 8).map(Number);
-  return toTime(y, mo, d, h, mi, s, ms, 0);
-}
-
-// "From: <name>", "To: <names>", "Sent: <time>", "Box: <the sender's mailbox>" and "Hop: <n>" lines, a blank
-// line, then the message, kept to `max` characters. fromBox is there only when the head names a box id.
-function parseMail(text, max = MAX_MAIL_TEXT) {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  let fromName = null;
-  let fromBox = null;
-  let body = 0;
-  for (let i = 0; i < lines.length && i < 20; i++) {
-    if (lines[i].trim() === '') {
-      body = i + 1;
-      break;
-    }
-    const m = HEAD_LINE.exec(lines[i]);
-    if (!m) break; // no head: it is all message
-    const field = m[1].toLowerCase();
-    if (field === 'from') fromName = shortText(m[2], MAX_MAIL_NAME);
-    else if (field === 'box' && PROJECT_ID.test(m[2].trim())) fromBox = m[2].trim();
-  }
-  const rest = lines.slice(body).join('\n').trim().replace(/(?![\n\t])\p{Cc}/gu, ' ');
-  const chars = Array.from(rest);
-  return { fromName, text: (chars.length > max ? chars.slice(0, max).join('') : rest) || null, ...(fromBox ? { fromBox } : {}) };
-}
-
-// The turns the relay started to wake an agent for its mail (state.json "mail_dispatches"), newest
-// first: { key, name, at, endAt, running, count }. Times are in milliseconds. In HQ, `planner` holds
-// the turns that woke the orchestrator for new items in HQ or a project ("codex_dispatches"):
-// { key: null, name: null, at, endAt, running, count, planner: true, threadId }. A turn that never
-// reached the thread ("failed" or "abandoned") is left out.
-function relayWakes(dispatches, planner = null) {
+// In HQ, `planner` holds the turns the relay started to wake the orchestrator for new items in HQ
+// or a project ("codex_dispatches"): { key: null, name: null, at, endAt, running, count,
+// planner: true, threadId }. A turn that never reached the thread ("failed" or "abandoned") is left out.
+function relayWakes(planner = null) {
   const out = [];
-  for (const d of objectValues(dispatches)) {
-    if (typeof d.agent !== 'string' || !MAIL_AGENT.test(d.agent)) continue;
-    const at = unixMs(d.started_utc);
-    if (at === null) continue;
-    out.push({
-      key: d.agent,
-      name: shortText(d.name, MAX_MAIL_NAME),
-      at,
-      endAt: unixMs(d.finished_utc),
-      running: d.state === 'running' || d.state === 'launching',
-      count: itemCount(d.items),
-    });
-  }
   for (const d of objectValues(planner)) {
     const at = unixMs(d.started_utc);
     if (at === null || d.state === 'failed' || d.state === 'abandoned') continue;
@@ -961,7 +709,7 @@ function relayWakes(dispatches, planner = null) {
       threadId: threadIdOf(d.thread_id),
     });
   }
-  return out.sort((a, b) => b.at - a.at || ORDER.compare(a.key ?? '', b.key ?? '')).slice(0, MAX_WAKES);
+  return out.sort((a, b) => b.at - a.at).slice(0, MAX_WAKES);
 }
 
 // The objects in a JSON map such as { M1: {...}, M2: {...} }; nothing for anything else.
@@ -977,68 +725,6 @@ function itemCount(items) {
 // The relay keeps times as whole seconds since 1970; 0 means not yet.
 function unixMs(value) {
   return Number.isSafeInteger(value) && value > 0 ? value * 1000 : null;
-}
-
-// .relay/agents.json: the agents the relay wakes for their mail, each with its AI tool and the session it wakes:
-// { name, threadId, tool, sessionKey }. An entry with no tool is a Codex agent, as before tools came. threadId stays
-// the Codex thread (thread_id); sessionKey is '<tool>:<id>' for claude, codex and gemini, and null for a tool Pleni
-// does not know. .relay/codex.json's mail_name adds the planner under its mail name (the relay wakes it for that
-// mail), unless an agent already has that key.
-function enrolledAgents(json, codex = null) {
-  const out = new Map();
-  if (json !== null && typeof json === 'object' && !Array.isArray(json)) {
-    for (const [key, agent] of Object.entries(json)) {
-      if (!MAIL_AGENT.test(key) || agent === null || typeof agent !== 'object') continue;
-      const named = typeof agent.tool === 'string' ? agent.tool.trim().toLowerCase() : '';
-      const tool = named ? named.slice(0, MAX_TOOL_NAME) : 'codex';
-      const id = tool === 'codex' ? threadIdOf(agent.thread_id) ?? threadIdOf(agent.session_id) : threadIdOf(agent.session_id);
-      out.set(key, {
-        name: shortText(agent.name, MAX_MAIL_NAME),
-        threadId: tool === 'codex' ? id : null,
-        tool,
-        sessionKey: id && COORDINATOR_TOOLS.has(tool) ? `${tool}:${id}` : null,
-      });
-    }
-  }
-  const plannerName = shortText(codex?.mail_name, MAX_MAIL_NAME);
-  const plannerKey = plannerName ? nameKey(plannerName) : '';
-  if (plannerKey && MAIL_AGENT.test(plannerKey) && !out.has(plannerKey)) {
-    const thread = threadIdOf(codex?.thread_id);
-    out.set(plannerKey, { name: plannerName, threadId: thread, tool: 'codex', sessionKey: thread ? `codex:${thread}` : null });
-  }
-  return out;
-}
-
-// The folder name agent-mail.ps1 makes from a name: small letters, each run of other marks one '-'.
-function nameKey(name) {
-  const clean = name.replace(/\s+/g, ' ').trim().replace(/^[*_`"' ]+|[*_`"' ]+$/g, '');
-  return clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-}
-
-function readName(file, st) {
-  if (st.size > MAX_NAME_BYTES) return null;
-  const text = readText(file, st.size, MAX_NAME_BYTES);
-  return text === null ? undefined : shortText(text, MAX_MAIL_NAME);
-}
-
-// The first `max` bytes of a file, or null when it cannot be read.
-function readHead(file, max) {
-  let fd;
-  try {
-    fd = fs.openSync(file, 'r');
-    const buf = Buffer.alloc(max);
-    let got = 0;
-    while (got < max) {
-      const n = fs.readSync(fd, buf, got, max - got, got);
-      if (n <= 0) break;
-      got += n;
-    }
-    return stripBom(buf.toString('utf8', 0, got));
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
 }
 
 // ---- folders and files ----

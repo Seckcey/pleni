@@ -12,35 +12,30 @@ const FEED_PAGE = 150;
 const FL = { W: 268, H: 128, GX: 96, GY: 22, PAD: 48 };
 const ZOOM_MIN = 0.3;
 const ZOOM_MAX = 1.6;
-const VIEWS = ['map', 'list', 'projects', 'activity', 'mail', 'tasks', 'pulls', 'cloud', 'settings'];
-const VIEW_NAMES = { map: 'Map', list: 'List', projects: 'Projects', activity: 'Activity', mail: 'Mail', tasks: 'Tasks', pulls: 'Pull requests', cloud: 'Cloud', settings: 'Settings' };
-// Kept with the dismissed notices: the newest mail the person marked as read (src/model.js).
-const MAIL_READ_ID = 'you|mailread';
+const VIEWS = ['map', 'list', 'projects', 'activity', 'tasks', 'pulls', 'settings'];
+const VIEW_NAMES = { map: 'Map', list: 'List', projects: 'Projects', activity: 'Activity', tasks: 'Tasks', pulls: 'Pull requests', settings: 'Settings' };
 const STATUS_WORDS = { needs: 'Needs you', working: 'Working', ready: 'Finished', idle: 'Idle', done: 'Done', error: 'Error' };
 const FILTERS = [['all', 'All'], ['needs', 'Needs you'], ['working', 'Working'], ['ready', 'Finished'], ['error', 'Error'], ['idle', 'Idle'], ['done', 'Done']];
 const FEED_FILTERS = [['all', 'Everything'], ['down', 'Work handed out'], ['up', 'Reports back'], ['error', 'Errors']];
-// Kimi Code models that can only turn thinking on or off record "on" or "off" as their effort.
 const EFFORT_WORDS = { minimal: 'minimal effort', low: 'low effort', medium: 'medium effort', high: 'high effort', xhigh: 'extra high effort', max: 'max effort', on: 'thinking on', off: 'thinking off' };
-const PLATFORM_WORDS = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', kimi: 'Kimi Code', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI', relay: 'Mailbox' };
+const PLATFORM_WORDS = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity CLI', relay: 'Mailbox' };
 // The tools whose sessions Pleni reads. Each one has a word above and a mark in ICONS.
-const TOOLS = ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity'];
+const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
 const KIND_WORDS = { person: 'Person', project: 'Project', tool: 'AI tool', session: 'Session', agent: 'Helper agent', reviewer: 'Automatic reviewer', relay: 'Relay' };
 const ENTRY_WORDS = { 'claude-desktop': 'Claude desktop app', 'claude-vscode': 'VS Code', cli: 'Terminal', 'sdk-cli': 'Agent SDK', 'relay worker': 'The mailbox relay' };
-const PLACEMENT_WORDS = { manual: 'You chose this.', rule: 'Set by a chain rule.', auto: 'Chosen automatically.' };
+const PLACEMENT_WORDS = { manual: 'You chose this.', auto: 'Chosen automatically.' };
 const MOVE_PX = 6; // how far a pressed tile must travel before it is being moved, not clicked
 const PICK_WAIT_MS = 1000; // arrow keys change the Reports to menu one step at a time
 const MOVED_MS = 8000; // how long "Moved ... under ..." stays
 const ATTN_WORDS = {
   needs: 'Needs you', error: 'Error', question: 'Question', review: 'Ready for review',
   alert: 'Relay alert', paused: 'Relay paused', halted: 'Relay halted', note: 'Note for you', stopped: 'Stopped working',
-  mail: 'Mail for you', ask: 'Waiting for you',
+  ask: 'Waiting for you',
 };
 const EVENT_KIND_WORDS = { user: 'Prompt', assistant: 'Said', thinking: 'Thinking', tool: 'Tool', result: 'Result', error: 'Error' };
 const ROLE_OPTIONS = [['', 'Automatic'], ['superintendent', 'Superintendent'], ['coordinator', 'Coordinator'], ['lead', 'Lead'], ['worker', 'Worker'], ['hidden', 'Hide it']];
-const RANK_OPTIONS = ROLE_OPTIONS.filter(([v]) => v !== 'hidden');
 const TIER_OPTIONS = [['', 'Automatic'], ['senior', 'Specialist (senior)'], ['junior', 'Private (junior)']];
-const MAX_CHAIN = 50; // chain-of-command rules the server keeps
-const MAX_NAME = 80; // longest session-name text in a rule or a mailbox field
+const MAX_NAME = 80; // longest session-name text in a new-agent or project name
 const MAX_TIER_WORD = 40; // longest model word or model name src/config.js keeps (cleanTiers)
 const DISMISSED_TEXT = 'Dismissed. It comes back if something new happens.';
 
@@ -51,7 +46,7 @@ const DEFAULTS = {
   displayName: 'You',
   titles: 'plain',
   content: 'snippets',
-  groupBy: 'none',
+  groupBy: 'project',
   toolTiles: false,
   window: { activeMinutes: 10, recentHours: 24, staleMinutes: 30 },
   showReviewers: false,
@@ -61,34 +56,27 @@ const DEFAULTS = {
     claudeDesktop: { enabled: true, root: null },
     codex: { enabled: true, root: null },
     grok: { enabled: true, root: null },
-    kimi: { enabled: true, root: null },
-    gemini: { enabled: true, root: null },
     antigravity: { enabled: true, root: null },
-    mailbox: { enabled: false, root: null, planner: null, coordinator: null },
+    mailbox: { enabled: true, root: null },
   },
   people: {},
   projects: {},
   projectList: [],
-  chain: [],
   remote: { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] },
-  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false, dispatchTask: false },
+  orchestrator: { plannerModel: 'gpt-5.4', plannerEffort: 'high', coordinatorModel: 'gpt-5.4', coordinatorEffort: 'high' },
+  actions: { answers: false },
   send: { mode: 'read' },
   answers: { waitMinutes: 10 },
   github: { live: false, merge: false, mergeMethod: 'squash' },
-  codexCloud: { live: false },
-  models: { edit: false },
+  models: { edit: true },
   alerts: { stoppedMinutes: 15 },
-  rollSoon: { memoryPercent: 70, squeezes: 2, days: 7 },
 };
 
 const ICONS = {
   claude: '<path d="M12 3.5v17M4.6 7.75l14.8 8.5M4.6 16.25l14.8-8.5"/>',
   codex: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7.5 10 3 2.5-3 2.5M13 15.5h3.5"/>',
-  // Grok, Kimi Code and Antigravity CLI get plain letters, G, K and A, and Gemini CLI a plain
-  // diamond, not their makers' logos.
+  // Grok and Antigravity CLI get plain letters, G and A, not their makers' logos.
   grok: '<path d="M17.75 7.2A7.5 7.5 0 1 0 19.5 12H13"/>',
-  kimi: '<path d="M7 4.5v15M17 4.5 7 12.5l10 7"/>',
-  gemini: '<path d="M12 3.5 20.5 12 12 20.5 3.5 12z"/>',
   antigravity: '<path d="M5 20 12 4l7 16M7.6 14h8.8"/>',
   human: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   group: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
@@ -124,15 +112,15 @@ const S = {
   roots: null,
   recentHours: null,
   rootsAsked: false,
+  hostPlatform: null,
+  platformAsked: false,
   said: '',
   saidAt: 0,
   sayTimer: 0,
   // Live GitHub status: the newest answer, when the page last asked, and the Merge steps.
   gh: { data: null, askedAt: 0, asking: false, error: '', confirm: null, merging: null, msg: null },
-  // The Cloud page: the newest answer from GET /api/cloud and when the page last asked.
-  cloud: { data: null, askedAt: 0, asking: false, error: '' },
-  // The Mail page: the newest answer, which list it holds, and a message for the person.
-  mail: { data: null, all: false, asking: false, error: '', key: '', msg: null, cmds: [] },
+  // Settings > Orchestrator: subscription relay status and orchestrator save state.
+  relay: { data: null, error: '', busy: false, at: 0, acting: '', msg: null, orchBusy: false, orchMsg: null },
   // Settings > Models: what Codex's settings say, the person's changes, and a message.
   models: { data: null, error: '', busy: false, drafts: {}, msgs: {}, addOpen: {} },
   // The Projects page: the open form (kept here, so a repaint never resets it), a message, and the
@@ -220,6 +208,38 @@ const LOCAL_PAGE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostnam
 function canControl() {
   return S.conn === 'live' || S.conn === 'ok';
 }
+
+function hostPlatform() {
+  if (S.snap && typeof S.snap.platform === 'string') return S.snap.platform;
+  if (S.set && S.set.info && typeof S.set.info.platform === 'string') return S.set.info.platform;
+  return S.hostPlatform || null;
+}
+
+function isWin32() {
+  const p = hostPlatform();
+  if (p !== null) return p === 'win32';
+  const a = S.snap && S.snap.actions;
+  return !!(a && (a.openTerminal === true || a.newAgent === true || a.send === true));
+}
+
+function needHostPlatform() {
+  if (hostPlatform() !== null || S.platformAsked || !canControl()) return;
+  S.platformAsked = true;
+  S.rootsAsked = true;
+  getJson('/api/settings')
+    .then((info) => {
+      if (!info || typeof info !== 'object') return;
+      if (typeof info.platform === 'string') S.hostPlatform = info.platform;
+      if (info.roots) S.roots = info.roots;
+      if (info.settings && info.settings.window) S.recentHours = info.settings.window.recentHours;
+      if (S.drawer) renderDrawerParts();
+      else render();
+    })
+    .catch(() => {
+      S.platformAsked = false;
+      S.rootsAsked = false;
+    });
+}
 const svgIcon = (paths) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths}</svg>`;
 
 function serverNow() {
@@ -295,7 +315,7 @@ function setText(el, text) {
 // Repaint a region only when its markup changed, so clicks and focus are not lost to a refresh.
 // If something inside had focus, the matching new element gets it back.
 const painted = new WeakMap();
-const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-teleport', 'data-dispatch-open', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-limits', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-cloud-again', 'data-roll', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model'];
+const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model'];
 let restoringFocus = false;
 function setHtml(el, html) {
   if (!el) return false;
@@ -486,7 +506,7 @@ function keyName(key) {
   if (n) return titleOf(n);
   const k = String(key || '');
   if (k === 'you') return personName();
-  const m = /^(claude|codex|grok|kimi|gemini|antigravity):([0-9a-f]{8})/i.exec(k);
+  const m = /^(claude|codex|grok|antigravity):([0-9a-f]{8})/i.exec(k);
   if (m) return `${PLATFORM_WORDS[m[1].toLowerCase()]} session ${m[2]}`;
   if (k.startsWith('path:')) return `agent ${k.slice(5).split('/').filter(Boolean).pop() || ''}`.trim();
   if (k.startsWith('project:')) return k.slice(8);
@@ -651,6 +671,7 @@ async function pollOnce() {
     S.conn = 'live';
     S.connError = '';
     S.lastOk = Date.now();
+    needHostPlatform();
     if (S.drawer) fetchDrawerEvents();
   } catch (err) {
     S.conn = err && err.status === 401 ? 'locked' : 'error';
@@ -719,8 +740,7 @@ function popUp(a) {
     note.onclick = () => {
       window.focus();
       note.close();
-      if (a.kind === 'mail') location.hash = '#/mail';
-      else if (S.index && S.index.byKey.has(a.key)) openDrawer(a.key);
+      if (S.index && S.index.byKey.has(a.key)) openDrawer(a.key);
       else if (String(a.key).startsWith('task:')) location.hash = '#/tasks';
     };
     return true;
@@ -796,8 +816,6 @@ function setView(v, focus) {
     else a.removeAttribute('aria-current');
   }
   if (v === 'map' && !S.fv.user) S.fv.sig = '';
-  // Opening the Cloud page asks again; the server still reuses an answer under a minute old.
-  if (v === 'cloud') S.cloud.askedAt = 0;
   if (v === 'settings') {
     pickSettingsGroupFromHash();
     loadSettings(false);
@@ -873,10 +891,10 @@ function popOut(kind) {
 // the words changed, and keeps the scroll place, so reading is never interrupted.
 
 const USAGE_REFRESH_MS = 60000;
-const USAGE_TOOLS = [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['kimi', 'Kimi Code'], ['gemini', 'Gemini CLI'], ['antigravity', 'Antigravity CLI']];
+const USAGE_TOOLS = [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity CLI']];
 const USAGE_LIMIT_PAGES = { claude: 'https://claude.ai/settings/usage', codex: 'https://chatgpt.com/codex/settings/usage' };
 // What to type in a tool that saves no plan limits on this computer, to see them there.
-const USAGE_COMMANDS = { grok: '/usage', kimi: '/usage', gemini: '/stats', antigravity: '/usage' };
+const USAGE_COMMANDS = { claude: '/usage', grok: '/usage', antigravity: '/usage' };
 // Tools whose files that Pleni reads hold no token counts (src/usage.js, counted: false), so their
 // Usage card has no tokens part. The page knows them before the first Usage answer comes.
 const USAGE_UNCOUNTED = new Set(['antigravity']);
@@ -930,23 +948,16 @@ function limitHtml(w, id, now) {
     `<div class="u-bar${level}" role="meter" aria-label="${esc(name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-valuetext="${pct}% used"><span style="width:${pct}%"></span></div></div>`;
 }
 
-function usageLimitsHtml(key, name, t, now, limitsOn = false) {
+function usageLimitsHtml(key, name, t, now) {
   const L = t.limits;
   const windows = L && Array.isArray(L.windows) ? L.windows.filter((w) => w && typeof w === 'object') : [];
   if (windows.length) {
-    const from = L.from === 'statusLine' ? "Claude Code's status line" : `${name}'s own files`;
+    const from = `${name}'s own files`;
     const at = isTime(L.at) ? `As of ${new Date(L.at).toDateString() === new Date(now).toDateString() ? clock(L.at) : stamp(L.at)}, from ${from}` : `From ${from}`;
     return `<div class="u-limits">${windows.map((w, i) => limitHtml(w, `usage-${key}-w${i}`, now)).join('')}<p class="u-src">${esc(at)}</p></div>`;
   }
-  if (key === 'claude' && limitsOn) {
-    return `<div class="u-limits"><p>Connected. Your limits show here after Claude Code's next reply in a trusted folder (Pro, Max and Ultra plans only).</p>` +
-      `<p><a href="${USAGE_LIMIT_PAGES.claude}" id="usage-claude-site" target="_blank" rel="noopener noreferrer">See them on claude.ai</a><span class="sr-only"> (opens in a new tab)</span></p></div>`;
-  }
   if (key === 'claude') {
-    const connect = canControl()
-      ? `Connect Claude Code to see your plan limits here. <a href="#/settings/buttons" id="usage-connect">Go to Connect in Settings</a>.`
-      : 'Sign in first to connect Claude Code and see your plan limits here.';
-    return `<div class="u-limits"><p>${connect}</p><p class="u-src">Limits show up after your next reply in Claude Code. They are there for Pro, Max and Ultra plans.</p>` +
+    return `<div class="u-limits"><p>Claude Code does not save plan limits on this computer. In Claude Code, type /usage.</p>` +
       `<p><a href="${USAGE_LIMIT_PAGES.claude}" id="usage-claude-site" target="_blank" rel="noopener noreferrer">See them on claude.ai</a><span class="sr-only"> (opens in a new tab)</span></p></div>`;
   }
   if (key === 'codex') {
@@ -979,10 +990,10 @@ function usageTokensHtml(t) {
   return `<div class="u-tokens">${part('Today', t.today)}${part('Last 7 days', t.week)}${cut}</div>`;
 }
 
-function usageCardHtml(key, name, t, now, limitsOn = false) {
+function usageCardHtml(key, name, t, now) {
   const plan = t.limits && typeof t.limits.plan === 'string' && /^[\w -]{1,24}$/.test(t.limits.plan) ? ` <span class="u-plan">${esc(cap(t.limits.plan))} plan</span>` : '';
   return `<section class="u-card" aria-labelledby="usage-h-${key}"><h3 class="u-name" id="usage-h-${key}"><span class="mark mk-${key}" aria-hidden="true">${svgIcon(ICONS[key])}</span>${esc(name)}${plan}</h3>` +
-    `${usageLimitsHtml(key, name, t, now, limitsOn)}${usageTokensHtml(t)}</section>`;
+    `${usageLimitsHtml(key, name, t, now)}${usageTokensHtml(t)}</section>`;
 }
 
 function usageHtml() {
@@ -993,7 +1004,7 @@ function usageHtml() {
   const cards = [];
   for (const [key, name] of USAGE_TOOLS) {
     const t = own(tools, key);
-    if (t && typeof t === 'object' && t.on === true) cards.push(usageCardHtml(key, name, t, now, d.limitsOn === true));
+    if (t && typeof t === 'object' && t.on === true) cards.push(usageCardHtml(key, name, t, now));
   }
   const stale = USAGE.error ? `<p class="note bad">Pleni could not refresh these numbers. ${esc(USAGE.error)} It will try again in a minute.</p>` : '';
   const none = cards.length ? '' : '<p class="empty">Every AI tool is turned off in Settings, under Sources, so there is nothing to count.</p>';
@@ -1144,31 +1155,29 @@ function render() {
   renderNotices();
   renderVersion();
   renderSignIn();
-  $('#nav-tasks').hidden = !(S.snap && Array.isArray(S.snap.tasks));
+  $('#nav-tasks').hidden = !(S.snap && (Array.isArray(S.snap.tasks) || canDispatchTask()));
   $('#nav-pulls').hidden = !repoGroups().length;
-  paintMailNav();
   const asking = (S.snap && S.snap.counts && S.snap.counts.needs) || 0;
   document.title = `${asking ? `(${asking}) ` : ''}${pageName()} · Pleni`;
   if (S.view === 'map') renderMap();
   else if (S.view === 'list') renderList();
   else if (S.view === 'projects') renderProjects();
   else if (S.view === 'activity') renderActivity();
-  else if (S.view === 'mail') renderMail();
   else if (S.view === 'tasks') renderTasks();
   else if (S.view === 'pulls') renderPulls();
-  else if (S.view === 'cloud') renderCloud();
   else if (S.view === 'settings') {
     if (S.set && S.set.info && S.set.control !== canControl()) {
       renderSettingsForm();
       loadDevices(true);
       loadHooks(true);
-      loadLimits(true);
+      loadRelay(true);
+      loadModels(false);
       for (const app of Object.keys(MODEL_APPS)) paintAppModels(app);
     } else {
       paintModels();
       loadDevices(false);
       loadHooks(false);
-      loadLimits(false);
+      loadRelay(false);
     }
   }
   if (S.drawer) renderDrawerParts();
@@ -1233,7 +1242,7 @@ function renderNotices() {
   if (newer) out.push(notice(false, 'Pleni was updated.', `It now runs version ${versionText(newer, true)}. Reload this page to use it.`));
   if (S.conn === 'error') out.push(notice(true, 'Cannot reach Pleni.', `${S.connError} The page keeps trying every few seconds.`));
   const src = (S.snap && S.snap.sources) || {};
-  for (const [name, label] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['kimi', 'Kimi Code'], ['gemini', 'Gemini CLI'], ['antigravity', 'Antigravity CLI'], ['mailbox', 'The mailbox']]) {
+  for (const [name, label] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity CLI'], ['mailbox', 'The mailbox']]) {
     const s = src[name];
     if (s && s.enabled && s.ok === false) out.push(notice(false, `${label} could not be read.`, s.error || 'Pleni will try again.'));
   }
@@ -1369,8 +1378,7 @@ function attentionHtml() {
     const text = a.text || keyName(a.key);
     const inner = `<span class="k">${esc(kind)}</span><span class="v">${esc(text)}</span>`;
     let main = `<span class="attn-go">${inner}</span>`;
-    if (a.kind === 'mail') main = `<a class="attn-go" href="#/mail">${inner}</a>`;
-    else if (S.index.byKey.has(a.key)) main = `<button type="button" class="attn-go" data-node="${esc(a.key)}">${inner}</button>`;
+    if (S.index.byKey.has(a.key)) main = `<button type="button" class="attn-go" data-node="${esc(a.key)}">${inner}</button>`;
     else if (String(a.key).startsWith('task:')) main = `<a class="attn-go" href="#/tasks">${inner}</a>`;
     return `<div class="attn k-${safeClass(a.kind)}">${main}${a.kind === 'ask' ? '' : dismissHtml(a, text)}</div>`;
   });
@@ -1392,6 +1400,7 @@ function welcomeHtml() {
       .then((info) => {
         S.roots = (info && info.roots) || {};
         S.recentHours = info && info.settings && info.settings.window ? info.settings.window.recentHours : null;
+        if (info && typeof info.platform === 'string') S.hostPlatform = info.platform;
         render();
       })
       .catch(() => {});
@@ -1407,26 +1416,22 @@ function welcomeHtml() {
     return ` <span class="src-ok">On, found ${num(info.count)}.</span>`;
   };
   const where = (path, fallback) => `<code>${esc(path || fallback)}</code>`;
-  const mailbox = src.mailbox && src.mailbox.enabled
-    ? `<li><b>Mailbox:</b> ${where(roots.mailbox, 'the folder you chose')}.${state(src.mailbox)}</li>`
-    : '<li><b>Mailbox:</b> off. If two agents hand work to each other through a folder of notes, you can add it in Settings.</li>';
+  const mailbox = `<li><b>Mailboxes:</b> ${where(roots.mailbox, './mailboxes/')}, the automatic workspace for HQ and the four subscription labs.${state(src.mailbox)}</li>`;
   return `<div class="welcome panel">
     <img src="/brand/pip-welcome.webp" alt="" width="168" height="168">
     <div>
       <h2>No sessions to show yet</h2>
-      <p>Pleni shows the Claude Code, Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI sessions on this computer that were active in the last ${esc(plural(hours, 'hour', 'hours'))}, the helpers they start, and the work they hand to each other. It only reads their files. It never changes them, and nothing leaves this computer.</p>
+      <p>Pleni shows the Claude Code, Codex, Grok and Antigravity CLI sessions on this computer that were active in the last ${esc(plural(hours, 'hour', 'hours'))}, the helpers they start, and the work they hand to each other. It only reads their files. It never changes them, and nothing leaves this computer.</p>
       <h3>Where Pleni looks</h3>
       <ul>
         <li><b>Claude Code:</b> ${where(join(roots.claude, 'projects'), '~/.claude/projects')}, or the folder in <code>CLAUDE_CONFIG_DIR</code>.${state(src.claude)}</li>
         <li><b>Claude desktop app:</b> ${where(roots.claudeDesktop, 'its own settings folder')}, for better session names.</li>
         <li><b>Codex:</b> ${where(join(roots.codex, 'sessions'), '~/.codex/sessions')}, or the folder in <code>CODEX_HOME</code>.${state(src.codex)}</li>
         <li><b>Grok:</b> ${where(join(roots.grok, 'sessions'), '~/.grok/sessions')}, or the folder in <code>GROK_HOME</code>.${state(src.grok)}</li>
-        <li><b>Kimi Code:</b> ${where(join(roots.kimi, 'sessions'), '~/.kimi-code/sessions')}, or the folder in <code>KIMI_CODE_HOME</code>.${state(src.kimi)}</li>
-        <li><b>Gemini CLI:</b> ${where(join(roots.gemini, 'tmp'), '~/.gemini/tmp')}, or the <code>.gemini</code> folder in <code>GEMINI_CLI_HOME</code>.${state(src.gemini)}</li>
         <li><b>Antigravity CLI:</b> ${where(join(roots.antigravity, 'brain'), '~/.gemini/antigravity-cli/brain')}.${state(src.antigravity)}</li>
         ${mailbox}
       </ul>
-      <p>Start a Claude Code, Codex, Grok, Kimi Code, Gemini CLI or Antigravity CLI session and it shows up here within a few seconds.</p>
+      <p>Start a Claude Code, Codex, Grok or Antigravity CLI session and it shows up here within a few seconds.</p>
       <h3>Just want to look around?</h3>
       <p>In the Pleni folder, run <code>node bin/pleni.js --demo</code> in a terminal and open the address it prints. The demo uses made-up sessions, so it needs nothing from you.</p>
       <p><a href="#/settings/sources">Change where Pleni looks</a></p>
@@ -1613,7 +1618,7 @@ function tileHtml(p, L, ix, i) {
       `<span class="tile-meta"><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span>` +
       `<span class="tile-model"${model ? ` title="${esc(model)}"` : ''}>${esc(model)}</span>${when || '<span class="tile-ago"></span>'}</span>` +
       (d ? `<span class="tile-text">${doingHtml(d)}</span>` : '');
-    label = [title, rank, STATUS_WORDS[status], model, rollSoonText(n)].filter(Boolean).join(', ');
+    label = [title, rank, STATUS_WORDS[status], model].filter(Boolean).join(', ');
   } else if (isRelay(n)) {
     const c = ix.counts.get(n.key) || { total: 0 };
     const words = STATUS_WORDS[status] || 'Unknown';
@@ -1628,8 +1633,6 @@ function tileHtml(p, L, ix, i) {
     label = [title, rank, unread ? BOX_UNREAD : '', countsPlain(c)].filter(Boolean).join(', ');
   }
   if (quiet) label += `, ${quiet} quiet not shown`;
-  const mail = mailText(n);
-  if (mail) label += `, ${mail}`;
   return (
     `<button type="button" class="${cls.join(' ')}" data-node="${esc(n.key)}" style="left:${f1(p.x)}px;top:${f1(p.y)}px" aria-label="${esc(label)}"${described}>` +
     (p.parent ? '<span class="hd l" aria-hidden="true"></span>' : '') +
@@ -1638,8 +1641,6 @@ function tileHtml(p, L, ix, i) {
     `<span class="tile-title">${esc(title)}</span><span class="tile-rank">${esc(rank)}</span>` +
     body +
     (quiet ? `<span class="tile-quiet" aria-hidden="true">+${quiet} quiet</span>` : '') +
-    (isSession(n) && n.rollSoon ? '<span class="tile-roll" aria-hidden="true">Roll over soon</span>' : '') +
-    (mail ? `<span class="tile-mail" aria-hidden="true">${esc(mail)}</span>` : '') +
     '</button>'
   );
 }
@@ -2144,8 +2145,7 @@ function rowHtml(n, depth) {
     `<td><div class="who" style="--depth:${depth}">${markHtml(n, 'small')}<span class="tx">` +
     `<button type="button" class="open" data-node="${esc(n.key)}">${esc(titleOf(n))}</button>` +
     `<span class="sub">${esc(rankLine(n))}</span></span></div></td>` +
-    `<td><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span>` +
-    `${n.rollSoon ? ` <span class="pill roll-soon" title="${esc(n.rollSoon.join(', '))}">Roll over soon<span class="sr-only">: ${esc(n.rollSoon.join(', '))}</span></span>` : ''}</td>` +
+    `<td><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span></td>` +
     `<td class="doing">${d ? `<span class="quiet">${esc(d.label)}:</span> ${doingHtml(d)}` : ''}</td>` +
     `<td class="model">${esc(modelText(n))}</td>` +
     `<td class="when">${agoHtml(n.lastAt)}</td></tr>`
@@ -2884,17 +2884,6 @@ function nameHtml(key, name = '', first = false) {
   return `<b>${esc(!key && name ? name : keyName(key))}</b>`;
 }
 
-// True when tile `upper` is above tile `lower` on the map (its boss, its boss's boss, ...).
-function isAbove(upper, lower) {
-  const byKey = S.index.byKey;
-  let n = byKey.get(lower);
-  for (let i = 0; n && n.parent && i < 64; i++) {
-    if (n.parent === upper) return true;
-    n = byKey.get(n.parent);
-  }
-  return false;
-}
-
 // Direction and wording of a feed event. A report is always told child-to-parent, whichever way
 // round the server lists the pair.
 function describeEvent(ev) {
@@ -2913,8 +2902,6 @@ function describeEvent(ev) {
       return { dir: 'up', from, to, verb: 'reported back to' };
     case 'mailbox':
       return back && !fwd ? { dir: 'up', from, to, verb: 'wrote back through the mailbox to' } : { dir: 'down', from, to, verb: 'wrote through the mailbox to' };
-    case 'mail':
-      return { dir: from && to && isAbove(to, from) ? 'up' : 'down', from, to, verb: 'sent mail to', fromName: str(ev.fromName), toName: str(ev.toName) };
     case 'wake':
       return { dir: 'down', from, to, verb: 'woke', toName: str(ev.toName) };
     case 'error':
@@ -3016,7 +3003,7 @@ function taskHtml(t) {
 }
 
 function canDispatchTask() {
-  return canControl() && !!(S.snap && S.snap.actions && S.snap.actions.dispatchTask === true) && Array.isArray(S.snap && S.snap.tasks) && !(S.snap && S.snap.demo === true);
+  return canControl() && !!S.snap && !(S.snap.demo === true);
 }
 
 function renderTasks() {
@@ -3030,7 +3017,7 @@ function renderTasks() {
     setText($('#tasks-meta'), '');
     setHtml(
       $('#tasks'),
-      '<p class="empty">Tasks come from a mailbox: a folder where one agent hands out work and another reports back. No mailbox is turned on. You can add one in <a href="#/settings/sources">Settings, under Sources</a>.</p>',
+      '<p class="empty">No tasks in the workspace mailboxes yet. Check the relay in <a href="#/settings/orchestrator">Settings, under Orchestrator</a>.</p>',
     );
     return;
   }
@@ -3089,11 +3076,10 @@ function taskListHtml(group, wasOpen) {
 // ---------- Dispatch task modal ----------
 
 const DISPATCH_TOOLS = [
+  ['codex', 'OpenAI Codex'],
   ['claude', 'Claude Code'],
-  ['codex', 'Codex'],
-  ['gemini', 'Gemini CLI'],
-  ['grok', 'Grok'],
-  ['kimi', 'Kimi Code'],
+  ['antigravity', 'Antigravity Gemini'],
+  ['grok', 'Grok Build'],
 ];
 const DISPATCH_EFFORTS = [
   ['', 'Default'],
@@ -3166,13 +3152,13 @@ function dispatchFormHtml() {
   if (DISPATCH.busy) return '<p class="empty">Loading mailboxes…</p>';
   if (DISPATCH.loadError) {
     return `<p class="note bad">${esc(DISPATCH.loadError)}</p>` +
-      '<p class="note"><a href="#/settings/sources">Go to Mailbox in Settings</a></p>';
+      '<p class="note"><a href="#/settings/orchestrator">Go to Orchestrator in Settings</a></p>';
   }
   const d = DISPATCH.draft;
   const boxes = DISPATCH.boxes;
   if (!boxes.length) {
-    return '<p class="note bad">Turn on a mailbox folder in Settings first.</p>' +
-      '<p class="note"><a href="#/settings/sources">Go to Mailbox in Settings</a></p>';
+    return '<p class="note bad">No workspace mailboxes are ready yet.</p>' +
+      '<p class="note"><a href="#/settings/orchestrator">Go to Orchestrator in Settings</a></p>';
   }
   const boxRow = boxes.length > 1
     ? `<div class="dp-row"><label for="dp-box">Target mailbox</label><select class="field" id="dp-box">${boxes.map((b) => `<option value="${esc(b.id)}"${b.id === d.box ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>`
@@ -3238,7 +3224,7 @@ async function openDispatch(opener, presetBox = '') {
   DISPATCH.modelsData = null;
   DISPATCH.loadError = '';
   DISPATCH.error = '';
-  DISPATCH.draft = { box: presetBox || '', tool: 'claude', workerMode: '', workerType: '', model: '', effort: '', priority: '3', title: '', instructions: '' };
+  DISPATCH.draft = { box: presetBox || '', tool: 'codex', workerMode: '', workerType: '', model: '', effort: '', priority: '3', title: '', instructions: '' };
   paintDispatch();
   $('#dispatch-body').scrollTop = 0;
   dlg.showModal();
@@ -3258,13 +3244,13 @@ async function openDispatch(opener, presetBox = '') {
     } else if (d && d.demo) {
       DISPATCH.loadError = 'Dispatch Task is off in the demo.';
     } else if (d && d.on === false) {
-      DISPATCH.loadError = 'The Dispatch Task button is off in Settings.';
+      DISPATCH.loadError = 'Dispatch Task is not available right now.';
     } else if (d && Array.isArray(d.boxes) && d.boxes.length && d.ok !== false) {
       DISPATCH.boxes = d.boxes.filter((b) => b && typeof b.id === 'string' && typeof b.name === 'string');
       DISPATCH.hq = !!d.hq;
     }
     if (!DISPATCH.loadError && !DISPATCH.boxes.length) {
-      DISPATCH.loadError = 'Turn on a mailbox folder in Settings first.';
+      DISPATCH.loadError = 'No workspace mailboxes are ready yet.';
     } else if (DISPATCH.boxes.length === 1) {
       DISPATCH.draft.box = DISPATCH.boxes[0].id;
     } else if (DISPATCH.boxes.length > 1 && !DISPATCH.boxes.some((b) => b.id === DISPATCH.draft.box)) {
@@ -3340,7 +3326,7 @@ async function submitDispatch() {
   const d = DISPATCH.draft;
   if (!d) return;
   const box = ($('#dp-box') ? $('#dp-box').value : d.box) || '';
-  const tool = ($('#dp-tool') ? $('#dp-tool').value : d.tool) || 'claude';
+  const tool = ($('#dp-tool') ? $('#dp-tool').value : d.tool) || 'codex';
   const workerPick = $('#dp-worker') ? $('#dp-worker').value : '';
   const workerType = (workerPick === DISPATCH_WORKER_OTHER ? ($('#dp-worker-other')?.value || '') : workerPick).trim();
   const model = ($('#dp-model') ? $('#dp-model').value : d.model).trim();
@@ -3537,7 +3523,6 @@ async function askGithub(fresh) {
     S.gh.asking = false;
     S.gh.askedAt = Date.now();
     if (S.view === 'pulls') renderPulls();
-    else if (S.view === 'cloud') renderCloud();
   }
 }
 
@@ -3721,168 +3706,6 @@ function renderPulls() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// cloud
-// ---------------------------------------------------------------------------------------------
-
-// The Codex cloud tasks of the person, listed by Codex on the computer that runs Pleni (GET
-// /api/cloud, see src/cloud.js). The link shows only while Settings, Sources has it turned on (the
-// snapshot says so). The page asks when it opens and about once a minute while it stays open, and
-// never on another page. It shows titles and status, never what was said in a task.
-const CLOUD_EVERY_MS = 60 * 1000;
-const CLOUD_URL = /^https:\/\/chatgpt\.com\/codex\/tasks\/[A-Za-z0-9_-]{1,100}$/;
-// [words, color] for the status chip of a task.
-const CLOUD_STATUS = {
-  pending: ['Working', 'gh-wait'],
-  ready: ['Ready', 'gh-ok'],
-  applied: ['Applied', 'gh-info'],
-  error: ['Error', 'gh-bad'],
-  unknown: ['Unknown', ''],
-};
-
-const cloudOn = () => !!(S.snap && S.snap.codexCloud && S.snap.codexCloud.live === true);
-
-function askCloudSoon() {
-  if (!S.cloud.asking && !document.hidden && Date.now() - S.cloud.askedAt >= CLOUD_EVERY_MS) askCloud(false);
-}
-
-async function askCloud(fresh) {
-  if (S.cloud.asking) return;
-  S.cloud.asking = true;
-  S.cloud.askedAt = Date.now();
-  try {
-    const data = await getJson(`/api/cloud${fresh ? '?fresh=1' : ''}`);
-    S.cloud.data = data && typeof data === 'object' ? data : null;
-    S.cloud.error = '';
-  } catch (err) {
-    S.cloud.error = plainError(err);
-  } finally {
-    S.cloud.asking = false;
-    S.cloud.askedAt = Date.now();
-    if (S.view === 'cloud') renderCloud();
-  }
-}
-
-// The tasks of the newest answer, checked, newest first.
-function cloudTasks() {
-  const d = S.cloud.data;
-  const list = d && d.on === true && Array.isArray(d.tasks) ? d.tasks : [];
-  const tasks = list.filter((t) => t && typeof t.id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(t.id));
-  return tasks.sort((a, b) => (isTime(b.updatedAt) ? b.updatedAt : 0) - (isTime(a.updatedAt) ? a.updatedAt : 0));
-}
-
-// "3 files · +120 −14", or '' when Codex gave no numbers.
-function cloudChanges(t) {
-  const count = (n) => Number.isSafeInteger(n) && n >= 0;
-  const parts = [];
-  if (count(t.files)) parts.push(plural(t.files, 'file', 'files'));
-  if (count(t.added) && count(t.removed)) parts.push(`+${t.added} −${t.removed}`);
-  return parts.join(' · ');
-}
-
-function cloudTaskHtml(t) {
-  const title = typeof t.title === 'string' && t.title ? t.title : 'Untitled task';
-  const facts = [];
-  if (typeof t.environment === 'string' && t.environment) facts.push(`<span>${esc(t.environment)}</span>`);
-  if (isTime(t.updatedAt)) facts.push(`<span>Updated ${agoHtml(t.updatedAt)}</span>`);
-  const changes = cloudChanges(t);
-  if (changes) facts.push(`<span>${esc(changes)}</span>`);
-  if (t.review === true) facts.push('<span>Has a pull request</span>');
-  if (Number.isSafeInteger(t.attempts) && t.attempts > 1) facts.push(`<span>${t.attempts} tries</span>`);
-  if (typeof t.url === 'string' && CLOUD_URL.test(t.url)) {
-    facts.push(`<a class="ext" href="${esc(t.url)}" target="_blank" rel="noopener noreferrer">Open on chatgpt.com<span class="sr-only">: ${esc(title)} (opens in a new tab)</span></a>`);
-  }
-  return (
-    `<li class="cloud-task"><div class="pull-head"><span class="cloud-title">${esc(title)}</span>${ghPill(CLOUD_STATUS, Object.hasOwn(CLOUD_STATUS, t.status) ? t.status : 'unknown')}</div>` +
-    `<p class="cloud-facts">${facts.join('')}</p></li>`
-  );
-}
-
-// The Cloud page has two parts: Codex cloud tasks (listed by Codex, when turned on) and Claude Code
-// cloud sessions (a link to claude.ai/code and the pull requests they opened).
-function renderCloud() {
-  const meta = $('#cloud-meta');
-  const box = $('#cloud');
-  setText(meta, '');
-  if (!S.snap) return;
-  askGithubSoon();
-  setHtml(
-    box,
-    `<section class="cloud-part" aria-labelledby="cloud-codex-h"><h2 id="cloud-codex-h">Codex cloud tasks</h2>${codexCloudHtml()}</section>` +
-      `<section class="cloud-part" aria-labelledby="cloud-claude-h"><h2 id="cloud-claude-h">Claude Code cloud sessions</h2>${claudeCloudHtml()}</section>`,
-  );
-}
-
-function codexCloudHtml() {
-  if (!cloudOn()) {
-    return '<p class="empty">Codex cloud tasks are turned off. To see them here, turn on "Show my Codex cloud tasks" in Settings, under Sources.</p>';
-  }
-  askCloudSoon();
-  const d = S.cloud.data;
-  const tasks = cloudTasks();
-  const error = (d && d.on === true && typeof d.error === 'string' ? d.error : '') || S.cloud.error;
-  const at = d && isTime(d.at) ? d.at : null;
-  const bar =
-    `<div class="gh-bar"><span>${S.cloud.asking ? 'Asking Codex…' : at ? `${error ? 'Asked Codex' : 'Listed by Codex'} ${agoHtml(at)}` : ''}</span>` +
-    '<button type="button" class="btn" data-cloud-again="1">Look again</button></div>';
-  let body = '';
-  if (error) body = `<p class="note bad">${esc(error)}</p>`;
-  else if (!d) body = S.cloud.asking ? '' : '<p class="empty">Asking Codex…</p>';
-  else if (!tasks.length) body = '<p class="empty">No Codex cloud tasks.</p>';
-  else body = `<ul class="cloud-list" aria-label="Codex cloud tasks, newest first">${tasks.map(cloudTaskHtml).join('')}</ul>`;
-  const note = 'These are your Codex cloud tasks, listed by Codex on this computer. Pleni shows their titles and status, never their messages.';
-  return bar + body + `<p class="note">${esc(note)}</p>`;
-}
-
-// Claude Code gives other programs no list of its cloud sessions, and reading the person's claude.ai
-// login is not allowed, so Pleni links to claude.ai/code and shows the pull requests the sessions
-// opened (their branches are named claude/...), from the Live GitHub status answer (GET
-// /api/github) the Pull requests page uses.
-const CLAUDE_CLOUD_URL = 'https://claude.ai/code';
-const MAX_CLAUDE_PULLS = 20;
-
-function claudeCloudPulls(gh) {
-  const out = [];
-  for (const [repo, info] of gh.repos) {
-    for (const p of info.pulls) if (typeof p.branch === 'string' && p.branch.startsWith('claude/')) out.push({ repo, p });
-  }
-  const when = (x) => (isTime(x.p.updatedAt) ? x.p.updatedAt : 0);
-  out.sort((a, b) => Number(isOpenPull(b.p)) - Number(isOpenPull(a.p)) || when(b) - when(a));
-  return out.slice(0, MAX_CLAUDE_PULLS);
-}
-
-function claudePullHtml(repo, p) {
-  const pills = [ghPill(PULL_STATES, p.state)];
-  if (isOpenPull(p)) pills.push(ghPill(CHECK_WORDS, p.checks));
-  const title = typeof p.title === 'string' && p.title ? p.title : 'Pull request';
-  const facts = [`<span>${esc(repo)}</span>`, `<span><code>${esc(p.branch)}</code></span>`];
-  if (isTime(p.updatedAt)) facts.push(`<span>Updated ${agoHtml(p.updatedAt)}</span>`);
-  return (
-    `<li class="cloud-task"><div class="pull-head">${githubLink(repo, `/pull/${p.number}`, `#${p.number} ${title}`)}${pills.join('')}</div>` +
-    `<p class="cloud-facts">${facts.join('')}</p></li>`
-  );
-}
-
-function claudeCloudHtml() {
-  const link = `<p><a class="btn" id="cloud-claude-open" href="${CLAUDE_CLOUD_URL}" target="_blank" rel="noopener noreferrer">Open your Claude cloud sessions<span class="sr-only"> on claude.ai (opens in a new tab)</span></a></p>`;
-  const note = '<p class="note">Claude Code has no official way for other programs to list cloud sessions, so Pleni shows the pull requests they opened (branches named claude/…). A session that has not opened one shows only on claude.ai/code.</p>';
-  const gh = githubView();
-  let body;
-  if (!gh.on) {
-    body = !S.gh.data && !S.gh.error
-      ? '<p class="empty">Checking Live GitHub status…</p>'
-      : '<p class="note">Turn on Live GitHub status in Settings, under Sources, to see the pull requests your Claude cloud sessions opened.</p>';
-  } else if (gh.error) {
-    body = `<p class="note bad">${esc(gh.error)}</p>`;
-  } else {
-    const pulls = claudeCloudPulls(gh);
-    body = pulls.length
-      ? `<ul class="cloud-list" aria-label="Pull requests from Claude cloud sessions, open ones first">${pulls.map((x) => claudePullHtml(x.repo, x.p)).join('')}</ul>`
-      : '<p class="empty">No pull requests from Claude cloud sessions in the repositories Pleni watches.</p>';
-  }
-  return link + body + note;
-}
-
-// ---------------------------------------------------------------------------------------------
 // drawer
 // ---------------------------------------------------------------------------------------------
 
@@ -3925,6 +3748,7 @@ function setInert(on) {
 function openDrawer(key, opener) {
   const prev = S.drawer;
   if (prev) leaveDrawer();
+  needHostPlatform();
   S.drawer = { key, tab: 'now', events: [], next: null, loaded: false, error: null, busy: false, frame: '', pick: null, send: newSendState(key), opener: prev ? prev.opener : opener || document.activeElement };
   $('#layer').hidden = false;
   setInert(true);
@@ -4036,7 +3860,6 @@ function renderDrawerParts() {
   const sub = n ? [rankLine(n), isSession(n) ? modelText(n) : ''].filter(Boolean).join(' · ') : '';
   if ($('#drawer-sub').textContent !== sub) $('#drawer-sub').textContent = sub;
   setHtml($('#drawer-status'), drawerStatusHtml(n));
-  if (d.roll && !d.roll.loading && Date.now() - d.roll.at > ROLL_REFRESH_MS) rollLoad();
   paintPlace(n, d);
   paintWatch(n);
   paintAnswering(n);
@@ -4181,12 +4004,8 @@ function sessionNowHtml(n, d) {
   } else if (now) {
     out.push(`<p class="dnow"><b>${esc(now.label)}:</b> ${doingHtml(now)}</p>`);
   }
-  if (n && n.rollSoon) out.push(`<p class="dnow roll-soon"><b>Roll over soon:</b> ${esc(sentence(n.rollSoon))}</p>`);
-  out.push(mailHtml(n));
   out.push(openHtml(n));
-  out.push(rollHtml(n, d));
   out.push(newHtml(n, d));
-  out.push(teleportHtml(n));
   out.push(hideHtml(n));
   if (isWorkerKey(d.key)) {
     out.push('<p class="empty">This worker keeps no session file.</p>');
@@ -4205,9 +4024,9 @@ function sessionNowHtml(n, d) {
 
 // What Open in PowerShell would open for this tile: the session itself, or for a Claude Code helper
 // (sub-agent) the session it works inside. A Codex helper is a thread of its own, so it opens
-// itself. Null when the button is off or cannot work.
+// itself. Null when signed out, not on Windows, or in the demo.
 function openTarget(n) {
-  if (!n || !canControl() || !(S.snap && S.snap.actions && S.snap.actions.openTerminal) || !isSession(n)) return null;
+  if (!n || !canControl() || (S.snap && S.snap.demo === true) || !isWin32() || !isSession(n)) return null;
   const id = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
   if (new RegExp(`^codex:${id}$`).test(n.key)) return n.kind === 'reviewer' ? null : { key: n.key, title: titleOf(n), helper: false };
   const m = new RegExp(`^(claude:${id})(/|$)`).exec(n.key);
@@ -4226,116 +4045,18 @@ function openHtml(n) {
   return `<div class="dopen"><button type="button" class="btn" data-open="${esc(t.key)}" data-title="${esc(t.title)}" aria-describedby="d-open-help">${esc(label)}</button><p class="help" id="d-open-help">${esc(help)}</p></div>`;
 }
 
-// ---- Roll over ----
-
-const ROLL_KEY = /^(claude|codex):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ROLL_REFRESH_MS = 5000; // how often the open section asks again whether the handoff note is there
-
-// Roll over is for a main Claude Code session or Codex thread, when signed in and turned on.
-function canRoll(n) {
-  return !!n && canControl() && !!(S.snap && S.snap.actions && S.snap.actions.rollover) && n.kind === 'session' && ROLL_KEY.test(n.key);
-}
-
-function rollHtml(n, d) {
-  if (!canRoll(n)) return '';
-  const r = d.roll;
-  if (!r) {
-    return (
-      '<div class="droll"><button type="button" class="btn" data-roll="open" aria-describedby="d-roll-help">Roll over…</button>' +
-      '<p class="help" id="d-roll-help">Start a fresh session with the same name. It picks up from a handoff note, so it stays quick and costs less than a long one.</p></div>'
-    );
-  }
-  let body;
-  if (r.error) body = `<p class="empty">${esc(r.error)}</p>`;
-  else if (!r.info) body = '<p class="empty">Loading…</p>';
-  else if (r.info.problem) body = `<p class="empty">${esc(r.info.problem)}</p>`;
-  else body = rollStepsHtml(n, r);
-  return (
-    '<section class="droll open" aria-labelledby="d-roll-title">' +
-    '<div class="droll-head"><h3 id="d-roll-title" tabindex="-1">Roll over</h3><button type="button" class="btn" data-roll="close">Close</button></div>' +
-    body +
-    '</section>'
-  );
-}
-
-function rollStepsHtml(n, r) {
-  const i = r.info;
-  const codex = n.platform === 'codex';
-  const exit = codex ? '/quit' : '/exit';
-  const found = rollFound(n, i.name);
-  const msg = (step) => {
-    const m = r.msg[step];
-    return `<p class="roll-msg${m && m.bad ? ' bad' : ''}">${m ? esc(m.text) : ''}</p>`;
-  };
-  const note = isTime(i.handoffAt)
-    ? `Pleni sees <code>${esc(i.file)}</code> in the session's folder, written ${agoHtml(i.handoffAt)}.`
-    : `Pleni does not see <code>${esc(i.file)}</code> in the session's folder yet.`;
-  const copy = (which, what) => `<button type="button" class="btn" data-copy="${which}">Copy ${what}</button>`;
-  const check = found
-    ? `<p>New session found: <button type="button" class="linkish" data-node="${esc(found.key)}">${esc(titleOf(found))}</button>, started ${agoHtml(found.startedAt)}.` +
-      `${isRelayKey(found.parent) ? ' The relay now wakes it.' : ''}</p>` +
-      `<div class="roll-btns"><button type="button" class="btn" data-hide="${esc(n.key)}" data-title="${esc(titleOf(n))}">Hide the old session</button></div>`
-    : '<p>Pleni has not found the new session yet.</p>';
-  return (
-    `<p class="note">The new session gets the name <b>${esc(i.name)}</b> and works in the same folder. It starts by reading a handoff note that this session writes first, with the open work and every standing instruction it follows.${carryHtml(i.carry)}</p>` +
-    '<ol class="roll-steps">' +
-    '<li><h4>Ask for a handoff note</h4>' +
-    `<p>Pleni opens this session in a new PowerShell window and sends it this message:</p><blockquote class="roll-text">${esc(i.ask)}</blockquote>` +
-    `<div class="roll-btns"><button type="button" class="btn primary" data-roll="ask">Ask in PowerShell</button>${copy('ask', 'the message')}</div>` +
-    msg('ask') +
-    `<p class="help">${note} If this session is open in an app, paste the message there instead.</p></li>` +
-    `<li><h4>Close the old session</h4><p>When the note is written, type <code>${exit}</code> in that window.</p></li>` +
-    '<li><h4>Start the new session</h4>' +
-    `<p>Pleni opens a new PowerShell window in the same folder${codex ? '' : ', with the same name,'} and sends this message:</p><blockquote class="roll-text">${esc(i.start)}</blockquote>` +
-    `<div class="roll-btns"><button type="button" class="btn primary" data-roll="start">Start in PowerShell</button>${copy('start', 'the message')}</div>` +
-    msg('start') +
-    (codex
-      ? `<p>Then give it the name: type <code>${esc(i.rename)}</code> in the new window.</p><div class="roll-btns">${copy('rename', 'the name command')}</div>${msg('rename')}`
-      : '') +
-    '</li>' +
-    `<li><h4>Check</h4>${check}<p class="help">${
-      codex
-        ? 'When the new thread says it is ready, keep working in its window, or type <code>/quit</code> and open the thread in the Codex app. You can archive the old thread there too.'
-        : 'You can keep its window open to watch it and type to it. While it is open, the mailbox relay waits and keeps its messages. Type <code>/exit</code> when you want the relay to wake it again.'
-    } Pleni and the relay find it by its name.</p></li>` +
-    '</ol>'
-  );
-}
-
-const MODE_WORDS = { acceptEdits: 'Accept edits', auto: 'Auto', bypassPermissions: 'Bypass permissions', dontAsk: "Don't ask", plan: 'Plan' };
-
-// " It starts with Opus 5.5, high effort, in Accept edits mode." from what Roll over carries over.
-function carryHtml(c) {
-  if (!c) return '';
-  const parts = [c.model ? prettyModel(c.model) : '', c.effort ? EFFORT_WORDS[c.effort] || `${c.effort} effort` : ''].filter(Boolean);
-  const mode = c.mode && MODE_WORDS[c.mode] ? `in ${MODE_WORDS[c.mode]} mode` : '';
-  if (!parts.length && !mode) return '';
-  return ` It starts with ${esc([...parts, mode].filter(Boolean).join(', '))}, like this one.`;
-}
-
-// The newest other session of the same tool with this name, started after this one.
-function rollFound(n, name) {
-  const want = String(name || '').trim().toLowerCase();
-  let best = null;
-  for (const m of (S.snap && S.snap.nodes) || []) {
-    if (m.key === n.key || m.platform !== n.platform || m.kind !== 'session' || !isTime(m.startedAt)) continue;
-    if (String(m.title || '').trim().toLowerCase() !== want || (isTime(n.startedAt) && m.startedAt <= n.startedAt)) continue;
-    if (!best || m.startedAt > best.startedAt) best = m;
-  }
-  return best;
-}
-
 // ---- New agent ----
 // Starts a new Claude Code or Codex agent in this session's folder, in a PowerShell window. The
 // person types its first message there; Pleni sends nothing. The server takes the folder from the
 // session, so the page never needs its path.
 
-const NEW_FROM = /^(claude|codex):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CHAT_KEY = /^(claude|codex):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const NEW_FROM = CHAT_KEY;
 // The same marks the server lets through, so most mistakes are caught before a click.
 const NEW_NAME = /^[A-Za-z0-9*][A-Za-z0-9 ._#+*,-]*$/;
 
 function canStartHere(n) {
-  return !!n && canControl() && !!(S.snap && S.snap.actions && S.snap.actions.newAgent) && isSession(n) && n.kind !== 'reviewer' && NEW_FROM.test(n.key);
+  return !!n && canControl() && !(S.snap && S.snap.demo === true) && isWin32() && isSession(n) && n.kind !== 'reviewer' && NEW_FROM.test(n.key);
 }
 
 function newAgentName(a) {
@@ -4371,7 +4092,7 @@ function newHtml(n, d) {
     `<p class="note">Pleni opens a new PowerShell window in this session's folder${where} and starts a new agent there. You type its first message in that window. Pleni sends it nothing.</p>` +
     `<div class="dnew-row" role="radiogroup" aria-labelledby="d-new-tool-lbl"><span class="lbl" id="d-new-tool-lbl">Tool</span><div class="checks">${radio('claude', 'Claude Code')}${radio('codex', 'Codex')}</div></div>` +
     `<div class="dnew-row"><label for="d-new-name">Name</label><input class="field" id="d-new-name" type="text" value="${esc(a.name)}" maxlength="${MAX_NAME}" autocomplete="off" spellcheck="false"${a.bad ? ' aria-invalid="true"' : ''} aria-describedby="d-new-name-help">` +
-    '<p class="help" id="d-new-name-help">For example Sergeant 3. Letters, digits, spaces and . _ - # + * , signs. The relay and your chain of command rules find agents by name.</p></div>' +
+    '<p class="help" id="d-new-name-help">For example Sergeant 3. Letters, digits, spaces and . _ - # + * , signs. The relay finds agents by name.</p></div>' +
     '<div class="roll-btns"><button type="button" class="btn primary" data-new="start">Start in PowerShell</button></div>' +
     `<p class="roll-msg${a.msg && a.msg.bad ? ' bad' : ''}">${a.msg ? esc(a.msg.text) : ''}</p>` +
     rename +
@@ -4444,38 +4165,8 @@ async function newCopy() {
   if (S.drawer === d) renderDrawerParts();
 }
 
-// ---- Bring a cloud session here ----
-// A window in this Claude Code session's folder that runs claude --teleport, where the person picks
-// one of their claude.ai cloud sessions to go on with on this computer.
-
-const TELEPORT_FROM = /^claude:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-function teleportHtml(n) {
-  if (!n || !canControl() || !(S.snap && S.snap.actions && S.snap.actions.teleport) || n.kind !== 'session' || !TELEPORT_FROM.test(n.key)) return '';
-  return (
-    `<div class="dnew"><button type="button" class="btn" data-teleport="${esc(n.key)}" aria-describedby="d-teleport-help">Bring a cloud session here</button>` +
-    '<p class="help" id="d-teleport-help">Opens a PowerShell window in this folder that runs <code>claude --teleport</code>. Pick one of your claude.ai cloud sessions there, and it goes on on this computer, where Pleni shows it.</p></div>'
-  );
-}
-
-async function teleportHere(btn) {
-  const key = btn.dataset.teleport;
-  const here = S.drawer ? S.drawer.key : key;
-  if (!key || opening.has(`teleport:${key}`)) return;
-  opening.add(`teleport:${key}`);
-  showMoved({ key: here, spot: 'note', text: 'Opening a PowerShell window…' });
-  try {
-    await postJson('/api/teleport', { from: key });
-    showMoved({ key: here, spot: 'note', text: 'A PowerShell window is opening with your cloud sessions. Pick one there. If Claude Code asks you to save or push your changes first, do that, then try again.' });
-  } catch (err) {
-    showMoved({ key: here, spot: 'note', bad: true, fadeMs: OPEN_ERROR_MS, text: `Not opened. ${plainError(err)}` });
-  } finally {
-    opening.delete(`teleport:${key}`);
-  }
-}
-
 // ---- Send a message ----
-// The Chat tab of a main Claude Code session or Codex thread, on this computer, when Send is on. The
+// The Chat tab of a main Claude Code session or Codex thread, on Windows. The
 // person types a message and Pleni sends it as one hidden turn of that session, the same as typing it
 // there (src/send.js): the message goes to the program's standard input, never onto a command line.
 // The answer shows here as Pleni reads it from the session's own file, like every other event.
@@ -4486,7 +4177,7 @@ const SEND_COUNT_FROM = 7000; // the count shows from here on
 const drafts = new Map(); // session key -> a message typed but not sent yet, kept while the page is open
 
 function canSend(n) {
-  return !!n && canControl() && !!(S.snap && S.snap.actions && S.snap.actions.send) && n.kind === 'session' && ROLL_KEY.test(n.key);
+  return !!n && canControl() && !(S.snap && S.snap.demo === true) && isWin32() && n.kind === 'session' && CHAT_KEY.test(n.key);
 }
 
 function newSendState(key) {
@@ -4561,7 +4252,7 @@ function sendHelp(n, s) {
   const plan = n.platform === 'codex' ? 'ChatGPT' : 'Claude';
   const what = s.info && s.info.mode === 'edit'
     ? 'It may read files, answer, and change files in its folder.'
-    : 'It may read files and answer. It cannot change files (Settings, Buttons).';
+    : 'It may read files and answer. It cannot change files.';
   return `Pleni sends it as one turn of this session, as if you typed it there, and the answer shows above. ${what} Each message uses your ${plan} plan. Ctrl+Enter sends.`;
 }
 
@@ -4655,7 +4346,7 @@ async function sendChat() {
 }
 
 // ---- Answer from Pleni ----
-// With Pleni connected to Claude Code (Settings, Buttons), a session the person switched on, or a turn
+// With Pleni connected to Claude Code (Settings, Orchestrator), a session the person switched on, or a turn
 // Pleni sent, asks Pleni first (src/answers.js). Its question, its plan or its "may I?" waits here,
 // under Needs you and on top of its side panel, until the person answers it, gives it back to the
 // session, or the time runs out.
@@ -4801,7 +4492,7 @@ const ANSWER_FROM = /^claude:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const answeringNow = new Set(); // sessions whose switch is on its way to Pleni
 
 function canAnswerHere(n) {
-  return !!n && canControl() && !!(S.snap && S.snap.actions && S.snap.actions.answers) && n.kind === 'session' && ANSWER_FROM.test(n.key);
+  return !!n && canControl() && !(S.snap && S.snap.demo === true) && !!(S.snap && S.snap.actions && S.snap.actions.answers) && n.kind === 'session' && ANSWER_FROM.test(n.key);
 }
 
 function paintAnswering(n) {
@@ -4836,11 +4527,11 @@ async function setAnswering(input) {
   await pollNow();
 }
 
-// Settings, Buttons: whether Pleni's hooks are in Claude Code's settings, and Connect / Disconnect.
+// Settings, Orchestrator: whether Pleni's hooks are in Claude Code's settings, and Connect / Disconnect.
 async function loadHooks(force) {
   const st = S.set;
   if (!canControl() || !st || !st.info) return;
-  const shown = S.view === 'settings' && (st.group === 'buttons' || !!st.find);
+  const shown = S.view === 'settings' && (st.group === 'orchestrator' || !!st.find);
   if (!force && (!shown || st.hooksBusy || Date.now() - (st.hooksAt || 0) < DEVICES_REFRESH_MS)) return;
   st.hooksBusy = true;
   try {
@@ -4907,292 +4598,6 @@ async function setHooks(connect) {
   await pollNow().catch(() => {});
 }
 
-// Settings, Buttons: Plan limits from Claude Code. Connect adds Pleni's status line to Claude Code's
-// settings file (src/statusline.js); it hands the 5-hour and weekly numbers to Pleni after each reply.
-async function loadLimits(force) {
-  const st = S.set;
-  if (!canControl() || !st || !st.info) return;
-  const shown = S.view === 'settings' && (st.group === 'buttons' || !!st.find);
-  if (!force && (!shown || st.limitsBusy || Date.now() - (st.limitsAt || 0) < DEVICES_REFRESH_MS)) return;
-  st.limitsBusy = true;
-  try {
-    st.limits = await getJson('/api/statusline');
-    st.limitsError = '';
-  } catch (err) {
-    st.limitsError = plainError(err);
-  } finally {
-    st.limitsBusy = false;
-    st.limitsAt = Date.now();
-  }
-  paintLimits();
-}
-
-function paintLimits() {
-  setHtml($('#limits-box'), limitsHtml());
-}
-
-function limitsHtml() {
-  const st = S.set;
-  if (!canControl()) return '<p class="note">Sign in first to connect plan limits from Claude Code.</p>';
-  if (st.limitsError) return `<p class="note bad">Pleni could not check Claude Code's settings. ${esc(st.limitsError)}</p>`;
-  const l = st.limits;
-  if (!l) return '<p class="note">Checking Claude Code\'s settings…</p>';
-  if (l.demo) return '<p class="note">The demo has no Claude Code to connect.</p>';
-  const msg = st.limitsMsg ? `<p class="roll-msg${st.limitsMsg.bad ? ' bad' : ''}" role="status">${esc(st.limitsMsg.text)}</p>` : '';
-  const keeps = l.previous ? ' Your own status line keeps showing.' : '';
-  let state;
-  let button;
-  if (!l.ok) {
-    state = `<p class="note bad">${esc(l.error || 'Pleni could not read Claude Code\'s settings.')}</p>`;
-    button = '';
-  } else if (l.connected && l.on) {
-    state = `<p class="note"><b>On.</b> Pleni's status line is in Claude Code's settings. The Usage window shows your limits after Claude Code's next reply.${keeps}</p>`;
-    button = '<button type="button" class="btn" data-limits="off">Disconnect</button>';
-  } else if (l.on && !l.connected && !l.stale) {
-    state = `<p class="note"><b>Needs Connect again.</b> Connect is on, but Pleni's status line is no longer in Claude Code's settings.${l.previous ? ' A status line of your own is there now.' : ''}</p>`;
-    button = '<button type="button" class="btn primary" data-limits="on">Connect again</button> <button type="button" class="btn" data-limits="off">Disconnect</button>';
-  } else if (l.connected || l.stale || l.on) {
-    state = '<p class="note"><b>Needs Connect again.</b> Pleni\'s status line in Claude Code\'s settings is from another time or another place, so no limits reach this Pleni.</p>';
-    button = '<button type="button" class="btn primary" data-limits="on">Connect again</button> <button type="button" class="btn" data-limits="off">Disconnect</button>';
-  } else {
-    state = `<p class="note"><b>Off.</b> Claude Code's plan limits do not show in the Usage window yet.${keeps}</p>`;
-    button = '<button type="button" class="btn primary" data-limits="on">Connect plan limits</button>';
-  }
-  const lines = l.lines ? `<details class="dask-lines"><summary>The lines Connect adds</summary><pre>${esc(l.lines)}</pre><p class="help">This is the only thing Connect adds to Claude Code's settings file.</p></details>` : '';
-  const file = l.file ? `<p class="help">Claude Code's settings file: <code>${esc(l.file)}</code></p>` : '';
-  return `${state}${button ? `<div class="roll-btns">${button}</div>` : ''}${msg}${file}${lines}`;
-}
-
-async function setLimits(connect) {
-  const st = S.set;
-  if (!st || st.limitsChanging) return;
-  st.limitsChanging = true;
-  st.limitsMsg = { text: connect ? 'Connecting…' : 'Disconnecting…' };
-  paintLimits();
-  try {
-    const res = await postJson('/api/statusline', { connect });
-    for (const s of [st.info && st.info.settings, st.draft]) if (s && s.actions) s.actions.limits = connect;
-    st.limitsMsg = {
-      text: connect
-        ? 'Connected. Your limits show in the Usage window after Claude Code\'s next reply in a trusted folder.'
-        : res && res.note ? `Disconnected. ${res.note}` : "Disconnected. Pleni took its status line out of Claude Code's settings.",
-    };
-  } catch (err) {
-    st.limitsMsg = { text: `${connect ? 'Not connected' : 'Not disconnected'}. ${plainError(err)}`, bad: true };
-  } finally {
-    st.limitsChanging = false;
-    say(st.limitsMsg.text);
-  }
-  // The button that was pressed may be gone after the repaint (Connect leaves only Disconnect, and
-  // the other way round): keep the keyboard in the box.
-  const box = $('#limits-box');
-  const had = !!box && box.contains(document.activeElement);
-  await loadLimits(true);
-  await pollNow().catch(() => {});
-  const now = $('#limits-box');
-  if (had && now && (!document.activeElement || document.activeElement === document.body)) {
-    const first = now.querySelector('button');
-    if (first) first.focus({ preventScroll: true });
-  }
-}
-
-// ---- Roll over soon ----
-// The reasons come from Pleni (settings.rollSoon): memory nearly full, squeezed often, or old.
-
-function rollSoonText(n) {
-  return n && Array.isArray(n.rollSoon) && n.rollSoon.length ? `roll over soon: ${n.rollSoon.join(', ').toLowerCase()}` : '';
-}
-
-// ---- agent mail ----
-// Agents send each other mail by name with the relay's agent-mail.ps1 (relay/README.md). Pleni only
-// shows it: the Mail page reads it whole, and answers go through agent-mail.ps1 in PowerShell.
-
-// "2 new messages" when mail waits for a tile, else ''.
-function mailText(n) {
-  const unread = n && n.mail ? num(n.mail.unread) : 0;
-  return unread > 0 ? plural(unread, 'new message', 'new messages') : '';
-}
-
-// The drawer's mail lines: what waits for this tile and what wakes it to read it, or for the
-// person, where to read their mail; and mail this tile sent the person that they have not read.
-function mailHtml(n) {
-  const m = n && n.mail;
-  if (!m) return '';
-  const you = n.kind === 'person';
-  const who = you ? 'you' : 'it';
-  const unread = num(m.unread);
-  const name = str(m.name);
-  const parts = [unread > 0 ? `${esc(plural(unread, 'new message waits', 'new messages wait'))} for ${who}.` : `No new mail for ${who}.`];
-  if (unread > 0 && isTime(m.since)) parts.push(`The first came ${agoHtml(m.since)}.`);
-  if (you) parts.push(`<a href="#/mail">${unread > 0 ? `Read ${unread === 1 ? 'it' : 'them'} on the Mail page` : 'Open the Mail page'}</a>.`);
-  if (!you) parts.push(m.wakes ? 'The relay wakes it when mail comes.' : 'Nothing wakes it for mail. It sees mail only when it checks.');
-  const out = [`<p class="dnow mail"><b>Mail${name ? ` for ${esc(name)}` : ''}:</b> ${parts.join(' ')}</p>`];
-  const toYou = num(m.toYou);
-  if (!you && toYou > 0) {
-    out.push(`<p class="dnow mail"><b>Mail for you:</b> ${esc(`It sent you ${plural(toYou, 'message', 'messages')} you have not read.`)} <a href="#/mail">Read ${toYou === 1 ? 'it' : 'them'} on the Mail page</a>.</p>`);
-  }
-  return out.join('');
-}
-
-// The command that answers a message: agent-mail.ps1 by its full path when Pleni knows the mailbox
-// folder, so it runs from any folder. PowerShell writes a ' inside '...' as ''. A project mailbox of
-// an HQ (`box`) has a folder the page is never told, so its command runs in that folder. Mail that came
-// from another mailbox (`fromBox`) is answered with -Box, so the answer goes back to the sender's mailbox.
-function mailAnswerCommand(me, to, box = null, fromBox = null) {
-  const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
-  const own = !box || box === 'hq';
-  const root = own && S.roots && typeof S.roots.mailbox === 'string' ? S.roots.mailbox.replace(/[\\/]+$/, '') : '';
-  const sep = root.includes('/') && !root.includes('\\') ? '/' : '\\';
-  const script = root ? `& ${q(`${root}${sep}bin${sep}agent-mail.ps1`)}` : '.\\bin\\agent-mail.ps1';
-  const where = fromBox && fromBox !== box ? ` -Box ${q(fromBox)}` : '';
-  return `${script} -Send -From ${q(me)} -To ${q(to)}${where} -Text 'your answer'`;
-}
-
-// ---- the Mail page ----
-
-function paintMailNav() {
-  const m = S.snap && S.snap.mail;
-  $('#nav-mail').hidden = !m;
-  const unread = m ? num(m.unread) : 0;
-  const count = $('#nav-mail-count');
-  count.hidden = unread <= 0;
-  setText(count, unread > 0 ? String(unread) : '');
-  const link = $('#nav-mail a');
-  if (link) link.setAttribute('aria-label', unread > 0 ? `Mail, ${plural(unread, 'new message', 'new messages')}` : 'Mail');
-}
-
-// The page asks again when new mail comes, when mail is read, or when the list changes.
-function mailWant() {
-  const m = S.snap && S.snap.mail;
-  return m ? `${S.mail.all ? 'all' : 'you'}|${num(m.lastAt)}|${num(m.unread)}` : '';
-}
-
-async function askMail() {
-  if (S.mail.asking) return;
-  const want = mailWant();
-  S.mail.asking = true;
-  try {
-    const data = await getJson(`/api/mail${S.mail.all ? '?all=1' : ''}`);
-    S.mail.data = data && typeof data === 'object' ? data : null;
-    S.mail.error = '';
-  } catch (err) {
-    S.mail.error = plainError(err);
-  } finally {
-    S.mail.key = want;
-    S.mail.asking = false;
-    if (S.view === 'mail') renderMail();
-  }
-}
-
-// The mailbox folder, for the answer command's full path.
-function needRoots() {
-  if (S.roots || S.rootsAsked) return;
-  S.rootsAsked = true;
-  getJson('/api/settings')
-    .then((info) => {
-      S.roots = (info && info.roots) || {};
-      if (S.view === 'mail') renderMail();
-    })
-    .catch(() => {});
-}
-
-function renderMail() {
-  const box = $('#mail');
-  const m = S.snap && S.snap.mail;
-  setHtml(
-    $('#mail-filters'),
-    m
-      ? [['you', 'With you'], ['all', 'All mail']]
-        .map(([key, label]) => `<button type="button" class="chip" data-mail-show="${key}" aria-pressed="${(key === 'all') === S.mail.all}">${esc(label)}</button>`)
-        .join('')
-      : '',
-  );
-  if (!m) {
-    setText($('#mail-meta'), '');
-    setHtml(box, '<p class="empty">No agent mail here yet. When your agents write to each other, or to you, with the relay\'s agent-mail.ps1, it shows up here.</p>');
-    return;
-  }
-  setText($('#mail-meta'), S.mail.all ? 'All mail between your agents and with you, newest first.' : 'Mail between you and your agents, newest first.');
-  needRoots();
-  if (S.mail.key !== mailWant()) askMail();
-  const d = S.mail.data;
-  if (!d) {
-    setHtml(box, S.mail.error ? `<p class="empty">Could not load the mail. ${esc(S.mail.error)}</p>` : '<p class="empty">Loading the mail…</p>');
-    return;
-  }
-  const readAt = isTime(d.readAt) ? d.readAt : null;
-  const me = str(d.name) || str(m.name) || personName();
-  const list = (Array.isArray(d.messages) ? d.messages : []).filter((x) => x && isTime(x.at));
-  const isNew = (x) => x.toYou === true && x.unread === true && !(readAt !== null && x.at <= readAt);
-  const fresh = list.filter(isNew);
-  const newest = fresh.reduce((at, x) => Math.max(at, x.at), 0);
-  S.mail.cmds = [];
-  const items = list.map((x) => mailItemHtml(x, isNew(x), me));
-  const msg = S.mail.msg ? `<p class="roll-msg${S.mail.msg.bad ? ' bad' : ''}" role="status">${esc(S.mail.msg.text)}</p>` : '';
-  setHtml(
-    box,
-    `<div class="mail-bar"><p>${fresh.length ? esc(plural(fresh.length, 'new message for you.', 'new messages for you.')) : 'No new mail for you.'}</p>` +
-      (fresh.length ? `<button type="button" class="btn" data-mail-read="${esc(newest)}">Mark all as read</button>` : '') +
-      `</div>${msg}<p class="note">Pleni shows your mail but never sends it. To answer, copy the command under a message and run it in PowerShell. Marking mail as read here changes only what Pleni shows: the mail stays in its folder.</p>` +
-      (list.length ? `<ol class="mail-list">${items.join('')}</ol>` : `<p class="empty">${S.mail.all ? 'No mail yet.' : 'No mail with you yet.'}</p>`),
-  );
-}
-
-function mailItemHtml(x, fresh, me) {
-  const from = x.fromYou ? 'You' : str(x.fromName) || str(x.from) || 'Someone';
-  const to = x.toYou ? 'you' : str(x.toName) || str(x.to) || 'someone';
-  const state = fresh ? '<span class="pill mail-new">New</span>' : !x.toYou && x.unread === true ? '<span class="pill">Not read yet</span>' : '';
-  const text = typeof x.text === 'string'
-    ? `<div class="mail-text">${esc(x.text)}</div>`
-    : '<p class="note">The message is hidden: session text is off in Settings.</p>';
-  let answer = '';
-  const project = str(x.box) && x.box !== 'hq' ? str(x.boxName) || str(x.box) : '';
-  if (x.toYou && !x.fromYou) {
-    const i = S.mail.cmds.push(mailAnswerCommand(me, str(x.fromName) || str(x.from), str(x.box) || null, str(x.fromBox) || null)) - 1;
-    const where = project ? `<p class="note">Run it in the mailbox folder of ${esc(project)}.</p>` : '';
-    answer = `<div class="mail-answer"><code>${esc(S.mail.cmds[i])}</code><button type="button" class="btn" data-mail-copy="${i}">Copy the answer command</button></div>${where}`;
-  }
-  // In an HQ, each message says which mailbox it is in.
-  const box = str(x.boxName) ? `<span class="quiet">in ${esc(x.boxName)}</span>` : '';
-  return (
-    `<li class="mail-msg${fresh ? ' is-new' : ''}"><div class="mail-head"><span class="mail-who"><b>${esc(from)}</b> to <b>${esc(to)}</b></span>${box}${state}` +
-    `${timeHtml(x.at, stamp(x.at))}</div>${text}${answer}</li>`
-  );
-}
-
-async function mailCopy(i) {
-  const text = S.mail.cmds[i];
-  if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    S.mail.msg = { text: 'Copied. Paste it in PowerShell, put your answer in place of "your answer", and press Enter.' };
-  } catch {
-    S.mail.msg = { text: 'The browser did not allow copying. Select the command and copy it yourself.', bad: true };
-  }
-  say(S.mail.msg.text);
-  renderMail();
-}
-
-// Marks the person's mail read up to the newest new message, in Pleni only (a dismissal).
-async function markMailRead(at) {
-  if (!isTime(at)) return;
-  try {
-    await postJson('/api/dismiss', { id: MAIL_READ_ID, at });
-    S.mail.msg = { text: 'Marked as read in Pleni.' };
-  } catch (err) {
-    S.mail.msg = { text: `Not marked as read. ${plainError(err)}`, bad: true };
-  }
-  say(S.mail.msg.text);
-  await pollNow().catch(() => {});
-  S.mail.key = '';
-  renderMail();
-}
-
-// ['Memory 87% full', 'Squeezed 3 times'] -> 'Memory 87% full, squeezed 3 times.'
-function sentence(parts) {
-  return `${parts.map((p, i) => (i ? p.charAt(0).toLowerCase() + p.slice(1) : p)).join(', ')}.`;
-}
-
 function tokensText(count) {
   if (count >= 1e6) return `${(count / 1e6).toFixed(count >= 1e7 ? 0 : 1).replace(/\.0$/, '')}M`;
   if (count >= 1e3) return `${Math.round(count / 1e3)}k`;
@@ -5216,7 +4621,7 @@ function squeezedHtml(m) {
 
 // ---- Hide from the map ----
 
-const HIDE_KEY = /^(claude|codex|grok|kimi|gemini|antigravity):/;
+const HIDE_KEY = /^(claude|codex|grok|antigravity):/;
 const hiding = new Set(); // tiles whose Hide is on its way to Pleni
 
 function hideHtml(n) {
@@ -5274,7 +4679,7 @@ function groupNowHtml(n) {
     })
     .join('');
   const heading = n.kind === 'person' ? 'Under you' : isRelay(n) ? 'Under the relay' : n.kind === 'tool' ? `${esc(titleOf(n))} sessions` : 'In this project';
-  return `${n.kind === 'person' ? asksHtml('you') : ''}<p class="dnow">${esc(cap(countsPlain(c)))}.</p>${hqNowHtml(n)}${n.kind === 'tool' ? toolNowHtml(n) : ''}${mailHtml(n)}<h3>${heading}</h3>${list ? `<ul class="kids">${list}</ul>` : '<p class="empty">Nothing listed right now.</p>'}`;
+  return `${n.kind === 'person' ? asksHtml('you') : ''}<p class="dnow">${esc(cap(countsPlain(c)))}.</p>${hqNowHtml(n)}${n.kind === 'tool' ? toolNowHtml(n) : ''}<h3>${heading}</h3>${list ? `<ul class="kids">${list}</ul>` : '<p class="empty">Nothing listed right now.</p>'}`;
 }
 
 // In an HQ: which mailbox a relay runs, what a project's tile holds, and a mailbox Pleni cannot read.
@@ -5879,108 +5284,345 @@ async function openInWindow(btn) {
   }
 }
 
-// Roll over: the section in a session's side panel. Pleni builds both messages; the page only
-// shows them and says which step to take.
-function rollClick(what) {
-  const d = S.drawer;
-  if (!d) return;
-  if (what === 'open') {
-    d.roll = { info: null, error: '', loading: false, at: 0, busy: '', msg: {} };
-    rollLoad();
-    renderDrawerParts();
-    $('#d-roll-title')?.focus();
-  } else if (what === 'close') {
-    d.roll = null;
-    renderDrawerParts();
-    $('#drawer [data-roll="open"]')?.focus();
-  } else if (what === 'ask' || what === 'start') {
-    rollStep(what);
-  }
-}
-
-async function rollLoad() {
-  const d = S.drawer;
-  const r = d && d.roll;
-  if (!r || r.loading) return;
-  r.loading = true;
-  try {
-    const info = await getJson(`/api/rollover?key=${encodeURIComponent(d.key)}`);
-    r.info = info;
-    r.error = '';
-  } catch (err) {
-    r.error = plainError(err);
-  } finally {
-    r.loading = false;
-    r.at = Date.now();
-    if (S.drawer === d && d.roll === r) renderDrawerParts();
-  }
-}
-
-async function rollStep(step) {
-  const d = S.drawer;
-  const r = d && d.roll;
-  if (!r || !r.info || !r.info.name || r.busy) return;
-  r.busy = step;
-  r.msg[step] = { text: 'Opening a PowerShell window…' };
-  renderDrawerParts();
-  try {
-    await postJson('/api/rollover', { key: d.key, step, name: r.info.name });
-    r.msg[step] = {
-      text: step === 'ask'
-        ? 'A PowerShell window is opening with this session. Look for it on your taskbar, and watch it write the note.'
-        : 'A PowerShell window is opening with the new session. Look for it on your taskbar.',
-    };
-  } catch (err) {
-    r.msg[step] = { text: `Not opened. ${plainError(err)}`, bad: true };
-  } finally {
-    say(r.msg[step].text); // the message by the button is not a live region: it is rebuilt with the panel
-    r.busy = '';
-    if (S.drawer === d && d.roll === r) {
-      renderDrawerParts();
-      rollLoad();
-    }
-  }
-}
-
-const COPIED = { ask: 'Copied the message for the old session.', start: 'Copied the message for the new session.', rename: 'Copied the name command.' };
-
-// The page that can roll over runs on this computer, where the browser allows copying. The answer
-// shows under the step the button belongs to.
-async function rollCopy(which) {
-  const d = S.drawer;
-  const r = d && d.roll;
-  const text = r && r.info && r.info[which];
-  if (!text) return;
-  let said;
-  try {
-    await navigator.clipboard.writeText(text);
-    said = { text: COPIED[which] || 'Copied.' };
-  } catch {
-    said = { text: 'The browser did not allow copying. Select the text and copy it yourself.', bad: true };
-  }
-  r.msg[which] = said;
-  say(said.text);
-  if (S.drawer === d) renderDrawerParts();
-}
-
 // ---------------------------------------------------------------------------------------------
 // settings
 // ---------------------------------------------------------------------------------------------
 
 // The tabs on the Settings page, in order. Each one holds a few short sections.
 const SETTINGS_GROUPS = [
+  ['orchestrator', 'Orchestrator'],
   ['basics', 'Basics'],
   ['team', 'Team'],
   ['models', 'Models'],
   ['sources', 'Sources'],
   ['alerts', 'Alerts'],
-  ['buttons', 'Buttons'],
   ['devices', 'Devices'],
 ];
 
 function settingsState() {
   if (!S.set) S.set = { info: null, draft: null, msg: null, search: '', error: null, group: SETTINGS_GROUPS[0][0], find: '' };
   return S.set;
+}
+
+// ---- orchestrator & subscription relay ----
+// Settings > Orchestrator picks the OpenAI models and effort for the HQ planner and coordinator,
+// watches HQ and the four subscription-lab mailboxes, and starts or stops the relay (GET/POST /api/relay).
+const ORCH_MODELS = ['gpt-5.4', 'gpt-5.4-mini', 'o3'];
+const ORCH_EFFORTS = [
+  ['low', 'Low'],
+  ['medium', 'Medium'],
+  ['high', 'High'],
+  ['xhigh', 'Extra high'],
+];
+const RELAY_BOXES = [
+  { id: 'hq', name: 'HQ' },
+  { id: 'codex', name: 'OpenAI Codex' },
+  { id: 'claude', name: 'Claude Code' },
+  { id: 'antigravity', name: 'Antigravity Gemini' },
+  { id: 'grok', name: 'Grok Build' },
+];
+const RELAY_BOX_ALIASES = {
+  hq: ['hq', 'default'],
+  codex: ['codex', 'openai', 'openai-codex', 'openai codex'],
+  claude: ['claude', 'claude-code', 'claude code'],
+  antigravity: ['antigravity', 'antigravity-gemini', 'antigravity gemini'],
+  grok: ['grok', 'grok-build', 'grok build'],
+};
+const RELAY_REFRESH_MS = 2200;
+
+function isOrchestratorShown() {
+  const st = S.set;
+  if (!st || S.view !== 'settings') return false;
+  if (st.group === 'orchestrator' && !st.find) return true;
+  const panel = $('#spanel-orchestrator');
+  return !!panel && !panel.hidden;
+}
+
+async function loadRelay(force) {
+  const st = S.set;
+  if (!canControl() || !st || !st.info) return;
+  const shown = isOrchestratorShown();
+  if (!force && (!shown || document.hidden || S.relay.busy || Date.now() - (S.relay.at || 0) < RELAY_REFRESH_MS)) return;
+  S.relay.busy = true;
+  try {
+    const data = await getJson('/api/relay');
+    if (data && typeof data === 'object') {
+      S.relay.data = data;
+      S.relay.error = '';
+    }
+  } catch (err) {
+    S.relay.error = plainError(err);
+  } finally {
+    S.relay.busy = false;
+    S.relay.at = Date.now();
+  }
+  paintRelay();
+}
+
+function paintRelay() {
+  setHtml($('#relay-status-box'), relayStatusHtml());
+}
+
+function paintOrchMsg() {
+  const el = $('#o-msg');
+  if (!el) return;
+  const m = S.relay.orchMsg;
+  setText(el, m ? m.text : '');
+  el.classList.toggle('bad', !!(m && m.bad));
+}
+
+function orchestratorModelsListHtml() {
+  const choices = new Map();
+  for (const id of ORCH_MODELS) choices.set(id, id);
+  const codex = S.models && S.models.data && S.models.data.codex;
+  for (const m of (codex && Array.isArray(codex.models) ? codex.models : [])) {
+    if (!m || typeof m.id !== 'string' || !m.id) continue;
+    const label = typeof m.label === 'string' && m.label && m.label !== m.id ? m.label : m.id;
+    if (!choices.has(m.id)) choices.set(m.id, label);
+  }
+  return [...choices].map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
+}
+
+function paintOrchestratorModels() {
+  const list = $('#o-codex-models');
+  if (list) setHtml(list, orchestratorModelsListHtml());
+}
+
+function orchestratorValue(field) {
+  const d = S.set && S.set.draft;
+  return getPath(d, `orchestrator.${field}`, DEFAULTS.orchestrator[field]);
+}
+
+function orchestratorEffortRow(id, label, path, help) {
+  const value = orchestratorValue(path.split('.')[1]);
+  const list = value && !ORCH_EFFORTS.some(([v]) => v === value) ? [...ORCH_EFFORTS, [value, cap(value)]] : ORCH_EFFORTS;
+  const opts = list.map(([v, text]) => `<option value="${esc(v)}"${v === value ? ' selected' : ''}>${esc(text)}</option>`).join('');
+  return `<div class="srow"><label for="${id}">${esc(label)}</label><div><select class="field" id="${id}" data-path="${path}" data-kind="text"${desc(id, help)}>${opts}</select></div>${helpHtml(id, help)}</div>`;
+}
+
+function orchestratorModelRow(id, label, path, help) {
+  const value = orchestratorValue(path.split('.')[1]);
+  return (
+    `<div class="srow"><label for="${id}">${esc(label)}</label><div><input class="field" id="${id}" type="text" list="o-codex-models" data-path="${path}" data-kind="text"` +
+    ` value="${esc(value)}" maxlength="100" placeholder="${esc(DEFAULTS.orchestrator.plannerModel)}" autocomplete="off" spellcheck="false"${desc(id, help)}></div>${helpHtml(id, help)}</div>`
+  );
+}
+
+function orchestratorCardHtml() {
+  const demo = !!(S.snap && S.snap.demo === true);
+  const disabled = !canControl() || demo || S.relay.orchBusy;
+  const m = S.relay.orchMsg;
+  const note = !canControl()
+    ? '<p class="note">Sign in first to save orchestrator settings.</p>'
+    : demo
+      ? '<p class="note">The demo does not change orchestrator settings.</p>'
+      : '';
+  return (
+    '<div data-orchestrator>' +
+    orchestratorModelRow('o-planner-model', 'Planner model', 'orchestrator.plannerModel', 'Options include gpt-5.4, gpt-5.4-mini, and o3, plus any Codex models found on this computer.') +
+    orchestratorEffortRow('o-planner-effort', 'Planner effort', 'orchestrator.plannerEffort', 'How hard the planner thinks before handing out work.') +
+    orchestratorModelRow('o-coord-model', 'Coordinator model', 'orchestrator.coordinatorModel', 'Options include gpt-5.4, gpt-5.4-mini, and o3, plus any Codex models found on this computer.') +
+    orchestratorEffortRow('o-coord-effort', 'Coordinator effort', 'orchestrator.coordinatorEffort', 'How hard the coordinator thinks when running tasks.') +
+    `<datalist id="o-codex-models">${orchestratorModelsListHtml()}</datalist>` +
+    '</div>' +
+    note +
+    '<div class="mbtns">' +
+    `<button type="button" class="btn primary" id="o-save" data-relay-act="save"${disabled ? ' disabled' : ''}${S.relay.orchBusy ? ' aria-busy="true"' : ''}>${S.relay.orchBusy ? 'Saving…' : 'Save orchestrator'}</button>` +
+    `<p class="roll-msg${m && m.bad ? ' bad' : ''}" id="o-msg" role="status">${m ? esc(m.text) : ''}</p>` +
+    '</div>'
+  );
+}
+
+function relayStateMeta(status) {
+  if (status === 'halted') return ['st-error', 'Halted'];
+  if (status === 'running') return ['st-working', 'Running'];
+  return ['st-idle', 'Stopped'];
+}
+
+function findRelayBox(rawBoxes, spec) {
+  const aliases = RELAY_BOX_ALIASES[spec.id] || [spec.id];
+  const norm = (v) => String(v || '').trim().toLowerCase();
+  if (Array.isArray(rawBoxes)) {
+    return rawBoxes.find((b) => {
+      if (!b || typeof b !== 'object') return false;
+      const id = norm(b.id);
+      const tool = norm(b.tool);
+      const name = norm(b.name);
+      return aliases.includes(id) || aliases.includes(tool) || name === norm(spec.name);
+    }) || null;
+  }
+  if (rawBoxes && typeof rawBoxes === 'object') {
+    for (const key of aliases) {
+      const hit = own(rawBoxes, key);
+      if (hit && typeof hit === 'object') return hit;
+    }
+  }
+  return null;
+}
+
+function relayStatusKind(item, fallback = 'stopped') {
+  if (!item || typeof item !== 'object') return fallback;
+  const raw = typeof item.status === 'string' ? item.status.toLowerCase() : typeof item.state === 'string' ? item.state.toLowerCase() : '';
+  if (item.halted === true || raw === 'halted') return 'halted';
+  if (item.running === true || raw === 'running') return 'running';
+  if (item.running === false || raw === 'stopped') return 'stopped';
+  return fallback;
+}
+
+function relayStatusHtml() {
+  if (!canControl()) return '<p class="note">Sign in first to view and control the relay.</p>';
+  const r = S.relay;
+  if (!r.data) {
+    return r.error
+      ? `<p class="note bad">Pleni could not check the relay. ${esc(r.error)}</p>`
+      : '<p class="note">Checking the relay…</p>';
+  }
+  const d = r.data;
+  const overall = relayStatusKind(d, 'stopped');
+  const [overallCls, overallLabel] = relayStateMeta(overall);
+  const overallHalt = typeof d.haltReason === 'string' && d.haltReason ? d.haltReason : typeof d.reason === 'string' && d.reason ? d.reason : '';
+  const rawBoxes = d.mailboxes !== undefined ? d.mailboxes : d.boxes;
+  const rows = RELAY_BOXES.map((spec) => {
+    const item = findRelayBox(rawBoxes, spec);
+    const boxHalt = item && typeof item.haltReason === 'string' && item.haltReason
+      ? item.haltReason
+      : item && typeof item.reason === 'string' && item.reason
+        ? item.reason
+        : item && typeof item.error === 'string' && item.error
+          ? item.error
+          : '';
+    const status = relayStatusKind(item, boxHalt ? 'halted' : overall);
+    const [pillCls, pillLabel] = relayStateMeta(status);
+    const rawPending = item ? (item.pendingCount ?? item.pending ?? item.queued ?? item.open ?? 0) : 0;
+    const pending = Number.isFinite(Number(rawPending)) && Number(rawPending) >= 0 ? Math.round(Number(rawPending)) : 0;
+    const iconCls = spec.id === 'hq' ? 'mk-relay' : `mk-${spec.id}`;
+    const iconSvg = svgIcon(ICONS[spec.id === 'hq' ? 'relay' : spec.id]);
+    return (
+      `<li class="relay-item${status === 'halted' ? ' is-halted' : ''}">` +
+      `<div class="relay-row"><span class="relay-name"><span class="mark small ${iconCls}" aria-hidden="true">${iconSvg}</span>${esc(spec.name)}</span>` +
+      `<span class="relay-meta"><span class="relay-pending">${esc(`${pending} pending`)}</span><span class="pill ${pillCls}">${esc(pillLabel)}</span></span></div>` +
+      `${boxHalt ? `<p class="relay-halt"><b>Halt reason:</b> ${esc(boxHalt)}</p>` : ''}</li>`
+    );
+  }).join('');
+  const demo = !!(d.demo || (S.snap && S.snap.demo === true));
+  const unsupported = d.supported === false;
+  const disabled = !canControl() || demo || unsupported || !!r.acting;
+  const btn = (act, label, primary) =>
+    `<button type="button" class="btn${primary ? ' primary' : ''}" id="relay-${act === 'clearHalt' ? 'clear-halt' : act}" data-relay-act="${act}"${disabled ? ' disabled' : ''}${r.acting === act ? ' aria-busy="true"' : ''}>${esc(label)}</button>`;
+  const when = isTime(d.startedAt)
+    ? `Started ${agoHtml(d.startedAt)}`
+    : isTime(d.updatedAt)
+      ? `Checked ${agoHtml(d.updatedAt)}`
+      : '';
+  const msg = r.msg ? `<p class="roll-msg${r.msg.bad ? ' bad' : ''}" id="relay-msg" role="status">${esc(r.msg.text)}</p>` : '<p class="roll-msg" id="relay-msg" role="status"></p>';
+  const staleErr = r.error ? `<p class="note bad">Pleni could not refresh relay status. ${esc(r.error)}</p>` : '';
+  const topErr = typeof d.error === 'string' && d.error ? `<p class="note bad">${esc(d.error)}</p>` : '';
+  return (
+    `<div class="relay-head"><span class="relay-overall"><b>Relay status:</b> <span class="pill ${overallCls}">${esc(overallLabel)}</span></span>` +
+    `${when ? `<span class="quiet">${when}</span>` : ''}</div>` +
+    (overallHalt ? `<p class="note bad relay-halt-note"><b>Halt reason:</b> ${esc(overallHalt)}</p>` : '') +
+    topErr +
+    (demo ? '<p class="note">The demo shows made-up relay status and does not run the relay.</p>' : '') +
+    (unsupported ? '<p class="note">This computer does not run Windows, so the mailbox relay cannot start here.</p>' : '') +
+    `<ul class="relay-list" aria-label="Workspace mailboxes">${rows}</ul>` +
+    `<div class="roll-btns">${btn('start', r.acting === 'start' ? 'Starting…' : 'Start relay', overall === 'stopped')}${btn('stop', r.acting === 'stop' ? 'Stopping…' : 'Stop relay', false)}${btn('clearHalt', r.acting === 'clearHalt' ? 'Clearing…' : 'Clear halt', overall === 'halted')}</div>` +
+    msg +
+    staleErr
+  );
+}
+
+async function saveOrchestrator() {
+  const st = S.set;
+  if (!st || !st.draft || !canControl() || S.relay.orchBusy || (S.snap && S.snap.demo === true)) return;
+  const pEl = $('#o-planner-model');
+  const peEl = $('#o-planner-effort');
+  const cEl = $('#o-coord-model');
+  const ceEl = $('#o-coord-effort');
+  for (const el of [pEl, cEl]) clearFieldError(el);
+  const plannerModel = (pEl ? pEl.value : orchestratorValue('plannerModel')).trim();
+  const coordinatorModel = (cEl ? cEl.value : orchestratorValue('coordinatorModel')).trim();
+  const plannerEffort = peEl ? peEl.value : orchestratorValue('plannerEffort');
+  const coordinatorEffort = ceEl ? ceEl.value : orchestratorValue('coordinatorEffort');
+  const badModel = (v) => (!v ? 'Type or pick a model name.' : !MODEL_ID.test(v) ? 'A model name has only letters, digits and . - _ : / @ + [ ], up to 100 of them.' : '');
+  const pBad = badModel(plannerModel);
+  const cBad = badModel(coordinatorModel);
+  if (pBad && pEl) showFieldError(pEl, pBad);
+  if (cBad && cEl) showFieldError(cEl, cBad);
+  if (pBad || cBad) {
+    S.relay.orchMsg = { text: 'Not saved. Fix the field marked in red.', bad: true };
+    paintOrchMsg();
+    say(S.relay.orchMsg.text);
+    (pBad ? pEl : cEl)?.focus();
+    return;
+  }
+  const orchestrator = { plannerModel, plannerEffort, coordinatorModel, coordinatorEffort };
+  S.relay.orchBusy = true;
+  S.relay.orchMsg = { text: 'Saving…' };
+  const btn = $('#o-save');
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    btn.textContent = 'Saving…';
+  }
+  paintOrchMsg();
+  try {
+    const res = await postJson('/api/relay', { orchestrator });
+    const saved = res && res.orchestrator && typeof res.orchestrator === 'object' ? res.orchestrator : orchestrator;
+    st.draft.orchestrator = clone(saved);
+    if (st.info && st.info.settings) st.info.settings.orchestrator = clone(saved);
+    if (pEl) pEl.value = saved.plannerModel || plannerModel;
+    if (peEl) peEl.value = saved.plannerEffort || plannerEffort;
+    if (cEl) cEl.value = saved.coordinatorModel || coordinatorModel;
+    if (ceEl) ceEl.value = saved.coordinatorEffort || coordinatorEffort;
+    updateSettingsMsg();
+    if (res && typeof res === 'object') {
+      if (res.relay && typeof res.relay === 'object') S.relay.data = res.relay;
+      else if (res.boxes || res.mailboxes || typeof res.running === 'boolean') S.relay.data = res;
+    }
+    S.relay.orchMsg = { text: (res && typeof res.message === 'string' && res.message) || 'Saved orchestrator settings.' };
+  } catch (err) {
+    S.relay.orchMsg = { text: `Not saved. ${plainError(err)}`, bad: true };
+  } finally {
+    S.relay.orchBusy = false;
+    if (btn) {
+      btn.disabled = !canControl() || !!(S.snap && S.snap.demo === true);
+      btn.removeAttribute('aria-busy');
+      btn.textContent = 'Save orchestrator';
+    }
+    paintOrchMsg();
+    say(S.relay.orchMsg.text);
+  }
+  await loadRelay(true);
+}
+
+async function relayAction(action) {
+  const r = S.relay;
+  if (!canControl() || r.acting || (S.snap && S.snap.demo === true) || (r.data && (r.data.demo || r.data.supported === false))) return;
+  const verbs = {
+    start: ['Starting the relay…', 'Relay started.', 'Not started.'],
+    stop: ['Stopping the relay…', 'Relay stopped.', 'Not stopped.'],
+    clearHalt: ['Clearing halt…', 'Halt cleared.', 'Could not clear halt.'],
+  };
+  const [busyText, okText, failText] = verbs[action] || ['Working…', 'Done.', 'Failed.'];
+  r.acting = action;
+  r.msg = { text: busyText };
+  paintRelay();
+  try {
+    const res = await postJson('/api/relay', { action });
+    if (res && typeof res === 'object') {
+      if (res.relay && typeof res.relay === 'object') r.data = res.relay;
+      else if (res.mailboxes || res.boxes || typeof res.running === 'boolean') r.data = res;
+    }
+    r.msg = { text: (res && typeof res.message === 'string' && res.message) || okText };
+  } catch (err) {
+    r.msg = { text: `${failText} ${plainError(err)}`, bad: true };
+  } finally {
+    r.acting = '';
+    say(r.msg.text);
+    paintRelay();
+  }
+  await loadRelay(true);
+  await pollNow().catch(() => {});
 }
 
 // ---- other devices ----
@@ -6390,7 +6032,7 @@ async function loadModels(force, keep = true) {
   const st = S.set;
   const m = S.models;
   if (!st || !st.info || m.busy) return;
-  const shown = S.view === 'settings' && (st.group === 'models' || !!st.find);
+  const shown = S.view === 'settings' && (st.group === 'models' || st.group === 'orchestrator' || !!st.find);
   if (!force && (!shown || m.data)) return;
   m.busy = true;
   try {
@@ -6411,6 +6053,7 @@ async function loadModels(force, keep = true) {
     m.busy = false;
   }
   for (const app of Object.keys(MODEL_APPS)) paintAppModels(app);
+  paintOrchestratorModels();
 }
 
 // The values on the page: '' means the line is not there.
@@ -6776,7 +6419,7 @@ async function loadSettings(force) {
   loadDevices(true);
   loadModels(false);
   loadHooks(true);
-  loadLimits(true);
+  loadRelay(true);
 }
 
 function getPath(obj, path, fallback) {
@@ -6852,27 +6495,6 @@ function checkRow(id, label, path, text, help) {
   );
 }
 
-// Session names offered while typing in the mailbox and chain-of-command fields. Long names are
-// cut to the first MAX_NAME letters, which still match because Pleni looks for the text inside a name.
-function sessionNamesHtml() {
-  const names = new Map();
-  for (const n of S.set.info.nodes || []) {
-    if (!n || !TOOLS.includes(n.platform)) continue;
-    const title = Array.from(String(n.title || '').trim()).slice(0, MAX_NAME).join('').trim();
-    if (title && !names.has(title)) names.set(title, PLATFORM_WORDS[n.platform]);
-  }
-  const opts = [...names].sort((a, b) => a[0].localeCompare(b[0])).map(([title, platform]) => `<option value="${esc(title)}">${esc(platform)}</option>`);
-  return `<datalist id="s-session-names">${opts.join('')}</datalist>`;
-}
-
-function sessionNameRow(id, label, path, help) {
-  const value = getPath(S.set.draft, path, null);
-  return (
-    `<div class="srow"><label for="${id}">${esc(label)}</label><div><input class="field" id="${id}" type="text" data-path="${path}" data-kind="key" list="s-session-names"` +
-    ` value="${esc(value || '')}" placeholder="Part of the session's name" autocomplete="off" spellcheck="false"${desc(id, help)}></div>${helpHtml(id, help)}</div>`
-  );
-}
-
 function sourceRow(name, label, text, help) {
   const id = `s-src-${name}`;
   const roots = S.set.info.roots || {};
@@ -6887,125 +6509,6 @@ function sourceRow(name, label, text, help) {
     `<input class="field" id="${id}-root" type="text" data-path="sources.${name}.root" data-kind="root" value="${esc(root || '')}" placeholder="${esc(auto)}" autocomplete="off" spellcheck="false"${desc(id, help)}>` +
     `</div>${helpHtml(id, help)}</div>`
   );
-}
-
-// When the mailbox is an HQ: its projects, and whether Pleni can read each one.
-function hqSourceHtml() {
-  const projects = hqBoxes().filter((b) => b.id !== 'hq');
-  if (!hqBoxes().length) return '';
-  const list = projects
-    .map((b) => `<li><b>${esc(b.name)}</b>: ${b.error ? `<span class="src-bad">${esc(b.error)}</span>` : 'read.'}</li>`)
-    .join('');
-  return `<p class="note hq-note">This folder is an HQ with ${esc(plural(projects.length, 'project mailbox', 'project mailboxes'))}.</p>${list ? `<ul class="note hq-list">${list}</ul>` : ''}`;
-}
-
-function mailboxRows() {
-  const d = S.set.draft;
-  const id = 's-src-mailbox';
-  const on = getPath(d, 'sources.mailbox.enabled', false) === true;
-  const root = getPath(d, 'sources.mailbox.root', null);
-  const help = 'A folder where a planner agent hands out tasks and a coordinator agent reports back in Markdown files. If it is an HQ, which lists project mailboxes, Pleni reads those too. Pleni only reads them.';
-  return (
-    `<div class="srow"><span class="lbl" id="${id}-lbl">Folder</span><div class="src">` +
-    `<div class="checks"><label><input type="checkbox" id="${id}-on" data-path="sources.mailbox.enabled" data-kind="bool"${on ? ' checked' : ''}>Read a coordination mailbox</label></div>` +
-    `<label class="sr-only" for="${id}-root">Mailbox folder</label>` +
-    `<input class="field" id="${id}-root" type="text" data-path="sources.mailbox.root" data-kind="root" value="${esc(root || '')}" placeholder="The full path of the mailbox folder" autocomplete="off" spellcheck="false"${desc(id, help)}>` +
-    `${hqSourceHtml()}</div>${helpHtml(id, help)}</div>` +
-    sessionNameRow('s-planner', 'Planner', 'sources.mailbox.planner', 'The session that hands out the tasks. Type part of its name, or pick one from the list. Pleni uses the newest session whose name has that text.') +
-    sessionNameRow('s-coordinator', 'Coordinator', 'sources.mailbox.coordinator', 'The session that reports back. Type part of its name. If you leave it empty, Pleni uses the one the mailbox names, if any.')
-  );
-}
-
-// The switch for the Cloud page. Signed-in users can change it; otherwise it shows plain text.
-function cloudRow() {
-  const help = "Pleni runs codex cloud list about once a minute while the Cloud page is open. Codex, not Pleni, asks OpenAI, with your own Codex login. It needs a ChatGPT sign-in (codex login); an API key does not work. Codex keeps a small error.log in Pleni's folder.";
-  if (canControl()) return checkRow('s-cloud-live', 'Codex cloud tasks', 'codexCloud.live', 'Show my Codex cloud tasks', help);
-  const on = getPath(S.set.draft, 'codexCloud.live', false) === true;
-  return (
-    `<div class="srow"><span class="lbl" id="s-cloud-live-lbl">Codex cloud tasks</span><div><p>Show my Codex cloud tasks: <strong>${on ? 'On' : 'Off'}</strong>. Sign in first to change this.</p></div>` +
-    `${helpHtml('s-cloud-live', help)}</div>`
-  );
-}
-
-function chainRules(create) {
-  const d = S.set.draft;
-  if (!Array.isArray(d.chain)) {
-    if (!create) return [];
-    d.chain = [];
-  }
-  return d.chain;
-}
-
-function chainHtml() {
-  const rules = chainRules(false);
-  if (!rules.length) return '<p class="note">No rules yet. Pleni works out who reports to whom by itself.</p>';
-  const items = rules.map((rule, i) => {
-    const r = rule && typeof rule === 'object' ? rule : {};
-    const id = `s-chain-${i}`;
-    const n = `<span class="sr-only"> (rule ${i + 1})</span>`;
-    const to = !r.reportsTo || r.reportsTo === 'you' ? '' : r.reportsTo;
-    const rank = RANK_OPTIONS.map(([v, text]) => `<option value="${v}"${(r.role || '') === v ? ' selected' : ''}>${esc(text)}</option>`).join('');
-    return (
-      '<li class="rule">' +
-      `<div class="rf"><label for="${id}-match">When the name contains${n}</label><input class="field" id="${id}-match" type="text" data-chain="${i}" data-field="match" value="${esc(r.match || '')}" maxlength="${MAX_NAME}" list="s-session-names" autocomplete="off" spellcheck="false"></div>` +
-      `<div class="rf"><label for="${id}-to">it reports to${n}</label><input class="field" id="${id}-to" type="text" data-chain="${i}" data-field="reportsTo" value="${esc(to)}" maxlength="${MAX_NAME}" placeholder="me" list="s-session-names" autocomplete="off" spellcheck="false"></div>` +
-      `<div class="rf"><label for="${id}-role">Rank${n}</label><select class="field" id="${id}-role" data-chain="${i}" data-field="role">${rank}</select></div>` +
-      `<button type="button" class="btn" id="${id}-remove" data-chain-remove="${i}" aria-label="Remove rule ${i + 1}">Remove</button>` +
-      '</li>'
-    );
-  });
-  // The heading row is for the eye only; each field has its own label, which shows on small screens.
-  return (
-    '<div class="rule rule-head" aria-hidden="true"><span>When the name contains</span><span>it reports to</span><span>Rank</span><span></span></div>' +
-    `<ol class="rules" role="list">${items.join('')}</ol>`
-  );
-}
-
-function paintChain() {
-  const box = $('#chain-rows');
-  if (!box) return;
-  painted.delete(box);
-  setHtml(box, chainHtml());
-}
-
-function addChainRule() {
-  const st = S.set;
-  if (!st || !st.draft) return;
-  const rules = chainRules(true);
-  if (rules.length >= MAX_CHAIN) {
-    st.msg = { kind: 'err', text: `You can have up to ${MAX_CHAIN} rules. Remove one to add another.` };
-    updateSettingsMsg();
-    return;
-  }
-  rules.push({ match: '', reportsTo: 'you', role: null });
-  st.msg = null;
-  paintChain();
-  updateSettingsMsg();
-  const first = $(`#s-chain-${rules.length - 1}-match`);
-  if (first) first.focus();
-}
-
-function removeChainRule(i) {
-  const st = S.set;
-  if (!st || !st.draft) return;
-  const rules = chainRules(false);
-  if (!Number.isInteger(i) || i < 0 || i >= rules.length) return;
-  rules.splice(i, 1);
-  st.msg = null;
-  paintChain();
-  updateSettingsMsg();
-  const next = $(`#s-chain-${i}-match`) || $('#s-chain-add');
-  if (next) next.focus();
-}
-
-// One field of one rule. An empty "it reports to", or "me", means the person at the top of the map.
-function editRule(i, el) {
-  const rule = chainRules(false)[i];
-  if (!rule || typeof rule !== 'object') return;
-  const v = el.value.trim();
-  if (el.dataset.field === 'match') rule.match = v;
-  else if (el.dataset.field === 'reportsTo') rule.reportsTo = !v || /^(me|you)$/i.test(v) ? 'you' : v;
-  else if (el.dataset.field === 'role') rule.role = el.value || null;
 }
 
 function peopleHtml() {
@@ -7183,6 +6686,20 @@ function renderSettingsForm() {
       <p class="sfind-msg" id="s-find-msg" role="status"></p></div>
     <div class="tabs stabs" role="tablist" aria-label="Groups of settings">${SETTINGS_GROUPS.map(([id, label]) =>
       `<button type="button" role="tab" id="stab-${id}" data-stab="${id}" aria-controls="spanel-${id}" aria-selected="false" tabindex="-1">${label}</button>`).join('')}</div>
+    ${group('orchestrator', 'Your OpenAI planner and coordinator, the subscription relay, and Claude Code question hooks.', `
+    <section class="panel" aria-labelledby="s-h-orchestrator" data-find="orchestrator planner coordinator openai codex model effort gpt-5.4 gpt-5.4-mini o3"><h2 id="s-h-orchestrator">OpenAI Planner &amp; Coordinator</h2>
+      <p class="note">Choose the OpenAI models and effort levels for your HQ planner and coordinator.</p>
+      ${orchestratorCardHtml()}
+    </section>
+    <section class="panel" aria-labelledby="s-h-relay" data-find="relay subscription mailbox mailboxes hq codex claude antigravity grok start stop halt clear"><h2 id="s-h-relay">Subscription Relay</h2>
+      <p class="note">Starts and watches the relay for HQ and the four subscription-lab mailboxes under <code>./mailboxes/</code>.</p>
+      <div id="relay-status-box">${relayStatusHtml()}</div>
+    </section>
+    <section class="panel" aria-labelledby="s-h-answers" data-find="answer answers question questions plan approve permission allow deny hooks connect claude code wait"><h2 id="s-h-answers">Answer questions</h2>
+      <p class="note">Answer a Claude Code session's questions, approve its plans and allow or deny its tools here, instead of in its own window. Turn it on for a session in its side panel.</p>
+      <div id="hooks-box">${hooksHtml()}</div>
+      ${numberRow('s-answer-wait', 'Hold a question for', 'answers.waitMinutes', 1, 60, 'Minutes. Then the session asks in its own window again.')}
+    </section>`)}
     ${group('basics', 'Your name, how the page looks, and which sessions it shows.', `
     <section class="panel" aria-labelledby="s-h-you" data-find="colors colours dark light mode titles military company folders"><h2 id="s-h-you">You and the map</h2>
       ${textRow('s-name', 'Your name', 'displayName', { help: 'Shown on the top tile of the map.', max: 40 })}
@@ -7207,19 +6724,11 @@ function renderSettingsForm() {
         ${checkRow('s-reviewers', 'Reviewers', 'showReviewers', 'Show the automatic reviewers that Codex starts', '')}
       </details>
     </section>`)}
-    ${group('team', 'Names, roles and who reports to whom.', `
+    ${group('team', 'Names, roles, projects and ranks by model.', `
     <section class="panel" aria-labelledby="s-h-people" data-find="rename role roles hide hidden show unhide sessions agents"><h2 id="s-h-people">Names and roles</h2>
       <div class="srow"><label for="s-people-search">Find a session</label><div><input class="field" id="s-people-search" type="search" value="${esc(st.search)}" placeholder="Search by name" autocomplete="off" aria-describedby="s-people-search-help"></div>
       <p class="help" id="s-people-search-help">Give a session a shorter name, set its role, or hide it. Hidden sessions are listed here.</p></div>
       <div id="people-rows">${peopleHtml()}</div>
-    </section>
-    <section class="panel" aria-labelledby="s-h-chain" data-find="boss bosses leader reports rules tree"><h2 id="s-h-chain">Chain of command</h2>
-      <p class="note">Say who reports to whom, by name. A rule keeps working when a session is replaced by a new one with the same name.</p>
-      <details class="smore"><summary>How the rules work</summary>
-        <p class="note">Pleni checks the rules from the top down and uses the first one that fits. A session goes under the newest active session whose name has the "it reports to" text. Leave that empty, or type me, to put it right under you. Pick Automatic under Rank to let Pleni choose the rank.</p>
-      </details>
-      <div id="chain-rows">${chainHtml()}</div>
-      <div class="chain-add"><button type="button" class="btn" id="s-chain-add">Add a rule</button></div>
     </section>
     <section class="panel" aria-labelledby="s-h-projects" data-find="folders rename hide"><h2 id="s-h-projects">Projects</h2>
       <p class="note">Give a project folder a shorter name, or hide all of its sessions.</p>
@@ -7245,20 +6754,12 @@ function renderSettingsForm() {
       <div id="models-claude" data-models="claude">${appModelsHtml('claude')}</div>
     </section>`)}
     ${group('sources', 'Which tools Pleni reads, and where their files are.', `
-    <section class="panel" aria-labelledby="s-h-where" data-find="folders paths sources read claude codex grok kimi gemini antigravity agy google desktop"><h2 id="s-h-where">Where Pleni looks</h2>
+    <section class="panel" aria-labelledby="s-h-where" data-find="folders paths sources read claude codex grok antigravity agy desktop"><h2 id="s-h-where">Where Pleni looks</h2>
       ${sourceRow('claude', 'Claude Code', 'Read Claude Code sessions', 'Leave the folder empty to use CLAUDE_CONFIG_DIR, or the .claude folder in your home folder.')}
       ${sourceRow('claudeDesktop', 'Claude desktop app', 'Read session names from the Claude desktop app', 'Gives desktop sessions the names you see in the app.')}
       ${sourceRow('codex', 'Codex', 'Read Codex threads', 'Leave the folder empty to use CODEX_HOME, or the .codex folder in your home folder.')}
       ${sourceRow('grok', 'Grok', 'Read Grok sessions', "Pleni reads Grok's session logs in this folder.")}
-      ${sourceRow('kimi', 'Kimi Code', 'Read Kimi Code sessions', "Pleni reads Kimi Code's session logs in this folder.")}
-      ${sourceRow('gemini', 'Gemini CLI', 'Read Gemini CLI sessions', "Leave the folder empty to use the .gemini folder in GEMINI_CLI_HOME, or in your home folder. Pleni reads the chat logs in its tmp folder and its list of your project folders, never your login.")}
       ${sourceRow('antigravity', 'Antigravity CLI', 'Read Antigravity CLI sessions', 'Leave the folder empty to use .gemini/antigravity-cli in your home folder. Pleni reads the chat logs in its brain folder, two small lists in its cache folder and its prompt history, never your login or settings.')}
-    </section>
-    <section class="panel" aria-labelledby="s-h-cloud" data-find="codex cloud tasks chatgpt openai internet network login web"><h2 id="s-h-cloud">Codex cloud tasks</h2>
-      ${cloudRow()}
-    </section>
-    <section class="panel" aria-labelledby="s-h-mailbox" data-find="relay planner coordinator tasks notes folder"><h2 id="s-h-mailbox">Mailbox</h2>
-      ${mailboxRows()}
     </section>
     <section class="panel" aria-labelledby="s-h-github" data-find="github gh pull requests checks reviews merge internet network live status"><h2 id="s-h-github">GitHub</h2>
       ${checkRow('s-gh-live', 'Live GitHub status', 'github.live', 'Ask GitHub about pull requests', 'Shows checks, reviews, and whether each pull request can be merged, on the Pull requests page. Pleni runs the GitHub CLI (gh) on this computer to ask GitHub, with your own gh sign-in, about once a minute while that page is open. It asks only about the repositories your sessions work in. Needs gh: install it from cli.github.com, then run gh auth login.')}
@@ -7270,38 +6771,6 @@ function renderSettingsForm() {
       <p class="note">Questions, errors, notes for you, the relay's alerts, and watched tiles that stop working show under Needs you. To watch a tile, open it and tick Tell me if this stops working.</p>
       ${numberRow('s-stopped', 'Call a watched tile stopped after', 'alerts.stoppedMinutes', 1, 1440, 'Minutes without any work.')}
       ${alertsRowHtml()}
-    </section>
-    <section class="panel" aria-labelledby="s-h-roll" data-find="memory context full squeeze squeezed compact summary old days long"><h2 id="s-h-roll">Roll over soon</h2>
-      <p class="note">A long session gets slow, and it forgets details each time its history is squeezed into a summary. Pleni marks a main session "Roll over soon" when it passes any of these limits. Set one to 0 to turn it off.</p>
-      ${numberRow('s-roll-memory', 'Memory full to', 'rollSoon.memoryPercent', 0, 100, 'Percent. For Claude Code, full means the size where it last squeezed the history.')}
-      ${numberRow('s-roll-squeezes', 'Squeezed at least', 'rollSoon.squeezes', 0, 100, 'Times its history was squeezed into a summary.')}
-      ${numberRow('s-roll-days', 'Older than', 'rollSoon.days', 0, 365, 'Days since the session started.')}
-    </section>`)}
-    ${group('buttons', 'Buttons that open and start sessions in PowerShell windows, dispatch tasks, and the message box. Off until you turn them on.', `
-    <section class="panel" aria-labelledby="s-h-open" data-find="buttons powershell terminal window resume roll over windows new agent start team cloud teleport web"><h2 id="s-h-open">Open sessions</h2>
-      ${checkRow('s-open', 'Open in PowerShell', 'actions.openTerminal', 'Show the Open in PowerShell button', 'Opens a session in a new PowerShell window, so you can see it and type to it. Pleni never types into it. Windows only. It will not open a session that is already open in another window.')}
-      ${checkRow('s-new', 'New agent', 'actions.newAgent', 'Show the New agent button', 'Starts a new Claude Code or Codex session in the folder of a session you pick, in a new PowerShell window. You type its first message there. Windows only.')}
-      ${checkRow('s-teleport', 'Bring a cloud session here', 'actions.teleport', 'Show the Bring a cloud session here button', 'Opens a PowerShell window in a Claude Code session\'s folder that runs claude --teleport, so you can pick one of your claude.ai cloud sessions and go on with it on this computer, where Pleni shows it. That folder must hold the same repository with no unsaved changes, and the cloud session\'s branch must be pushed. Windows only.')}
-      ${checkRow('s-roll', 'Roll over', 'actions.rollover', 'Show the Roll over button', 'Starts a fresh session with the same name, from a handoff note the old one writes. Each step opens a window and sends one short message, which the side panel shows first. Windows only, for sessions with a name of their own. It will not send to a session that is busy or open in another window.')}
-      ${st.info.platform && st.info.platform !== 'win32' ? '<p class="note">This computer does not run Windows, so these buttons will not show here yet.</p>' : ''}
-    </section>
-    <section class="panel" aria-labelledby="s-h-send" data-find="send message prompt chat type talk answer turn hidden background"><h2 id="s-h-send">Send messages</h2>
-      <p class="note">Type a message to a Claude Code session or Codex thread in its side panel, under Chat. Pleni sends it as one turn of that session, as if you typed it there, and shows the answer. Each message uses your Claude or ChatGPT plan, like typing it yourself.</p>
-      ${checkRow('s-send', 'Send messages', 'actions.send', 'Show the Chat tab with a message box', 'Pleni runs the session\'s own program in the background, once for each message, and hands it your message. It never sends to a session that is working, or open in a window or an app. Windows only, for main sessions.')}
-      ${selectRow('s-send-mode', 'A sent message may', 'send.mode', [['read', 'Read files and answer'], ['edit', 'Also change files in its folder']], 'Read files and answer is the safest: anything else that would need your yes is turned down. Either way, what the session\'s own settings forbid stays forbidden. On Windows, Codex changes files only when its own Windows sandbox is set up.')}
-      ${st.info.platform && st.info.platform !== 'win32' ? '<p class="note">This computer does not run Windows, so the message box will not show here yet.</p>' : ''}
-    </section>
-    <section class="panel" aria-labelledby="s-h-dispatch" data-find="dispatch task tasks mailbox relay queue assign"><h2 id="s-h-dispatch">Dispatch tasks</h2>
-      ${checkRow('s-dispatch', 'Dispatch task', 'actions.dispatchTask', 'Show the Dispatch Task button', 'Adds a Dispatch task button on the Tasks page to write a new task file in a mailbox for the relay.')}
-    </section>
-    <section class="panel" aria-labelledby="s-h-answers" data-find="answer answers question questions plan approve permission allow deny hooks connect claude code"><h2 id="s-h-answers">Answer questions</h2>
-      <p class="note">Answer a Claude Code session's questions, approve its plans and allow or deny its tools here, instead of in its own window. Turn it on for a session in its side panel. A message you send with Pleni asks no questions, but with Also change files in its folder, its "may I run this?" prompts come here.</p>
-      <div id="hooks-box">${hooksHtml()}</div>
-      ${numberRow('s-answer-wait', 'Hold a question for', 'answers.waitMinutes', 1, 60, 'Minutes. Then the session asks in its own window again.')}
-    </section>
-    <section class="panel" aria-labelledby="s-h-limits" data-find="plan limits usage status line statusline claude code connect five hour 5-hour weekly percent pro max ultra"><h2 id="s-h-limits">Plan limits from Claude Code</h2>
-      <p class="note">Claude Code tells a status line how much of your 5-hour and weekly plan you have used, after each reply. Connect adds a small Pleni status line to Claude Code's settings file, so the Usage window can show those numbers. Pleni keeps a copy of the file first, in its backups folder, and changes nothing else in it. Your own status line keeps showing. Disconnect puts it back. This works for Pro, Max and Ultra plans. Claude Code runs a status line only in a folder you trust.</p>
-      <div id="limits-box">${limitsHtml()}</div>
     </section>`)}
     ${group('devices', 'Opening Pleni on your phone or another computer, and where its settings are kept.', `
     ${canControl() ? `<section class="panel" aria-labelledby="s-h-password" data-find="password sign in phone tablet laptop wrong tries lock"><h2 id="s-h-password">Password</h2>
@@ -7329,7 +6798,6 @@ function renderSettingsForm() {
       <button type="button" class="btn" id="s-defaults">Restore defaults</button>
       <span id="s-msg" role="status">${settingsMsgHtml()}</span>
     </div>
-    ${sessionNamesHtml()}
   </form>`;
   // Always repaint: typing changes the fields without changing the last painted markup, so after
   // "Undo changes" the markup can match while the fields still show the undone edits.
@@ -7362,12 +6830,13 @@ function selectSettingsGroup(id, focus) {
   if (find) find.value = '';
   history.replaceState(null, '', `#/settings/${id}`);
   applySettingsView();
+  if (id === 'orchestrator') {
+    loadRelay(true);
+    loadHooks(true);
+    loadModels(false);
+  }
   if (id === 'devices') loadDevices(true);
   if (id === 'models') loadModels(true);
-  if (id === 'buttons') {
-    loadHooks(true);
-    loadLimits(true);
-  }
   if (focus) $(`#stab-${id}`).focus();
 }
 
@@ -7454,7 +6923,6 @@ function readValue(el) {
     case 'words':
       return [...new Set(v.split(/[\s,]+/).map((w) => w.trim().toLowerCase()).filter(Boolean))];
     case 'root':
-    case 'key':
       return v.trim() || null;
     default:
       return v;
@@ -7478,6 +6946,8 @@ function onSettingsInput(el) {
     st.find = el.value;
     applySettingsView();
     loadModels(false);
+    loadRelay(false);
+    loadHooks(false);
     return;
   }
   if (el.dataset.local === 'theme') {
@@ -7493,6 +6963,10 @@ function onSettingsInput(el) {
     clearFieldError(el);
     setPath(st.draft, el.dataset.path, readValue(el));
     if (el.dataset.path.startsWith('modelTiers.')) paintModels();
+    if (el.dataset.path.startsWith('orchestrator.')) {
+      S.relay.orchMsg = null;
+      paintOrchMsg();
+    }
   } else if (el.dataset.model) {
     pickModelTier(el.dataset.model, el.value);
   } else if (el.dataset.person) {
@@ -7501,9 +6975,6 @@ function onSettingsInput(el) {
   } else if (el.dataset.project) {
     if (!st.draft.projects || typeof st.draft.projects !== 'object') st.draft.projects = {};
     editEntry(st.draft.projects, el.dataset.project, el);
-  } else if (el.dataset.chain) {
-    clearFieldError(el);
-    editRule(Number(el.dataset.chain), el);
   } else {
     return;
   }
@@ -7537,8 +7008,6 @@ const MAX_REMOTE = 20;
 // A full folder path on Windows (C:\ or \\server) or on macOS and Linux (/). The server makes the
 // final check for its own system.
 const FULL_PATH = /^(?:[A-Za-z]:[\\/]|[\\/])/;
-// A session key, as isNodeKey in src/config.js checks it.
-const NODE_KEY = /^(claude|codex|grok|kimi|gemini|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/;
 
 function listWords(el) {
   return el.value.split(/[\s,]+/).map((w) => w.trim()).filter(Boolean);
@@ -7559,19 +7028,12 @@ function settingsProblems(form) {
     const v = el.value.trim();
     if (v && !FULL_PATH.test(v)) add(el, 'Type the full path of a folder, such as /home/ada/project or C:\\Users\\ada\\project. Or leave it empty.');
   }
-  // A mailbox field holds part of a session name, or a session key saved by an older Pleni.
-  for (const el of $$('input[data-kind="key"]', form)) {
+  for (const id of ['o-planner-model', 'o-coord-model']) {
+    const el = $(`#${id}`, form);
+    if (!el) continue;
     const v = el.value.trim();
-    if (v && !NODE_KEY.test(v) && Array.from(v).length > MAX_NAME) add(el, `Type ${MAX_NAME} letters or fewer, or pick a session from the list.`);
-  }
-  $$('input[data-chain][data-field="match"]', form).forEach((el, i) => {
-    const v = el.value.trim();
-    if (!v) add(el, 'Type part of a session name, or remove this rule.');
-    else if (Array.from(v).length > MAX_NAME) add(el, `Type ${MAX_NAME} letters or fewer.`);
-    else if (i >= MAX_CHAIN) add(el, `Pleni keeps up to ${MAX_CHAIN} rules. Remove this one or one above it.`);
-  });
-  for (const el of $$('input[data-chain][data-field="reportsTo"]', form)) {
-    if (Array.from(el.value.trim()).length > MAX_NAME) add(el, `Type ${MAX_NAME} letters or fewer.`);
+    if (!v) add(el, 'Type or pick a model name.');
+    else if (!MODEL_ID.test(v)) add(el, 'A model name has only letters, digits and . - _ : / @ + [ ], up to 100 of them.');
   }
   const remote = [
     ['s-hosts', HOST_NAME, 'is not a host name. Use a name such as pleni.example.ts.net.'],
@@ -7661,11 +7123,6 @@ function changedOnSave(sent, saved) {
     const sameText = typeof before === 'string' && typeof after === 'string' && before.trim() === after;
     if (!sameText && !same(before, after)) out.push(`${fieldLabel(el) || path} is now ${show(after, path)}`);
   }
-  const sentChain = Array.isArray(sent.chain) ? sent.chain : [];
-  const savedChain = Array.isArray(saved.chain) ? saved.chain : [];
-  if (!same(sentChain, savedChain)) {
-    out.push(sentChain.length === savedChain.length ? 'Some chain of command rules were changed' : `Chain of command now has ${plural(savedChain.length, 'rule', 'rules')}`);
-  }
   return out;
 }
 
@@ -7697,8 +7154,7 @@ async function saveSettings() {
     S.rootsAsked = false;
     S.gh.data = null;
     S.gh.askedAt = 0;
-    S.cloud.data = null;
-    S.cloud.askedAt = 0;
+    S.relay.orchMsg = null;
     await loadSettings(true);
     // The Models section may have just been turned on or off.
     if (S.models.data) loadModels(true);
@@ -7713,9 +7169,9 @@ const settingsBox = $('#settings');
 settingsBox.addEventListener('input', (ev) => onSettingsInput(ev.target));
 settingsBox.addEventListener('change', (ev) => onSettingsInput(ev.target));
 settingsBox.addEventListener('keydown', (ev) => {
-  // Enter in a search box searches, and the Models section has its own Save button: neither
+  // Enter in a search box searches, and the Models/Orchestrator cards have their own Save buttons: neither
   // should save the whole form.
-  if (ev.key === 'Enter' && (ev.target.id === 's-people-search' || ev.target.id === 's-find' || ev.target.closest('[data-models]'))) ev.preventDefault();
+  if (ev.key === 'Enter' && (ev.target.id === 's-people-search' || ev.target.id === 's-find' || ev.target.closest('[data-models], [data-orchestrator]'))) ev.preventDefault();
   // Enter in a password field sets the password; the password is never part of the settings.
   if (ev.key === 'Enter' && (ev.target.id === 's-pw-new' || ev.target.id === 's-pw-again')) {
     ev.preventDefault();
@@ -7786,7 +7242,6 @@ document.addEventListener('click', (ev) => {
   if (el.dataset.dismiss) return dismissNotice(el);
   if (el.id === 's-alerts-test') return testAlert();
   if (el.dataset.open) return openInWindow(el);
-  if (el.dataset.teleport) return teleportHere(el);
   if (el.dataset.merge) return mergeClick(el.dataset.merge);
   if (el.dataset.mergeYes) return mergeNow(el.dataset.mergeYes);
   if (el.dataset.mergeNo) return mergeCancel(el.dataset.mergeNo);
@@ -7794,11 +7249,6 @@ document.addEventListener('click', (ev) => {
     askGithub(true);
     return renderPulls();
   }
-  if (el.dataset.cloudAgain) {
-    askCloud(true);
-    return renderCloud();
-  }
-  if (el.dataset.roll) return rollClick(el.dataset.roll);
   if (el.dataset.new) return newClick(el.dataset.new);
   if (el.id === 'd-chat-send') return sendChat();
   for (const what of ['send', 'approve', 'keep', 'allow', 'deny', 'back']) {
@@ -7806,18 +7256,9 @@ document.addEventListener('click', (ev) => {
     if (id) return answerAsk(id, what);
   }
   if (el.dataset.hooks) return setHooks(el.dataset.hooks === 'on');
-  if (el.dataset.limits) return setLimits(el.dataset.limits === 'on');
+  if (el.dataset.relayAct) return el.dataset.relayAct === 'save' ? saveOrchestrator() : relayAction(el.dataset.relayAct);
   if (el.dataset.hide) return hideNode(el.dataset.hide, el.dataset.title || keyName(el.dataset.hide));
   if (el.dataset.copy === 'new-rename') return newCopy();
-  if (el.dataset.mailCopy) return mailCopy(Number(el.dataset.mailCopy));
-  if (el.dataset.mailRead) return markMailRead(Number(el.dataset.mailRead));
-  if (el.dataset.mailShow) {
-    S.mail.all = el.dataset.mailShow === 'all';
-    S.mail.msg = null;
-    renderMail();
-    return;
-  }
-  if (el.dataset.copy) return rollCopy(el.dataset.copy);
   if (el.dataset.node) return openDrawer(el.dataset.node, el);
   if (el.dataset.listFilter) {
     S.listFilter = el.dataset.listFilter;
@@ -7846,12 +7287,11 @@ document.addEventListener('click', (ev) => {
   if (el.dataset.wifiCopy) return copyWifi(Number(el.dataset.wifiCopy));
   if (el.dataset.deviceOut) return signOutDevice(el.dataset.deviceOut);
   if (el.id === 's-signout') return signOutHere();
-  if (el.id === 's-chain-add') return addChainRule();
   if (el.dataset.modelsAct) return modelsAction(el.dataset.modelsApp, el.dataset.modelsAct);
-  if (el.dataset.chainRemove) return removeChainRule(Number(el.dataset.chainRemove));
   if (el.id === 's-undo' && S.set && S.set.info) {
     S.set.draft = clone(S.set.info.settings);
     S.set.msg = { kind: 'ok', text: 'Your changes were undone.' };
+    S.relay.orchMsg = null;
     renderSettingsForm();
     return;
   }
@@ -7860,6 +7300,7 @@ document.addEventListener('click', (ev) => {
     // The project list is not a setting on this page; Restore defaults must not wipe it.
     S.set.draft.projectList = clone((S.set.info && S.set.info.settings.projectList) || []);
     S.set.msg = { kind: 'dirty', text: 'The defaults are in the form. Choose Save settings to keep them.' };
+    S.relay.orchMsg = null;
     renderSettingsForm();
   }
 });

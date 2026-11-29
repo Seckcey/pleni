@@ -24,7 +24,7 @@ import {
 const ID = '0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
 const KEY = `claude:${ID}`;
 const CODEX_KEY = `codex:${ID}`;
-const ON = { actions: { openTerminal: true } };
+const ON = {};
 const CMD = 'C:\\Windows\\System32\\cmd.exe';
 const POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 const LINE = `"start "Claude Code" "${POWERSHELL}" -NoExit -NoLogo -Command "claude --resume '${ID}'""`;
@@ -115,11 +115,11 @@ test('opening starts PowerShell through cmd.exe, in the session folder, with not
   assert.equal(call.child.unrefed, true, 'Pleni does not wait for the window to close');
 });
 
-test('it stays off until it is turned on, and works only on Windows', async (t) => {
-  for (const settings of [{}, { actions: {} }, { actions: { openTerminal: 'true' } }, null]) {
+test('opening works on Windows with default settings and is refused on other systems', async (t) => {
+  for (const settings of [{}, { actions: {} }, null]) {
     const { result, spawn } = await open(t, { args: { settings } });
-    assertRefused(result, 403, OPEN_MESSAGES.off);
-    assert.equal(spawn.calls.length, 0);
+    assert.deepEqual(result, { ok: true });
+    assert.equal(spawn.calls.length, 1);
   }
   for (const platform of ['linux', 'darwin']) {
     const { result, spawn } = await open(t, { args: { platform } });
@@ -131,7 +131,7 @@ test('it stays off until it is turned on, and works only on Windows', async (t) 
 test('only a top-level Claude Code session or a Codex thread can be opened', async (t) => {
   const helper = await open(t, { args: { key: `${KEY}/a1b2c3` } });
   assertRefused(helper.result, 400, OPEN_MESSAGES.helper);
-  const others = [`grok:${ID}`, `kimi:${ID}`, `codex:${ID}/a1b2`, 'claude:../../x', `claude:${ID.toUpperCase()}`, `claude:${ID} & calc`, `codex:${ID}' ; calc`, 42, undefined];
+  const others = [`grok:${ID}`, `antigravity:${ID}`, `codex:${ID}/a1b2`, 'claude:../../x', `claude:${ID.toUpperCase()}`, `claude:${ID} & calc`, `codex:${ID}' ; calc`, 42, undefined];
   for (const key of others) {
     const { result, spawn } = await open(t, { args: { key } });
     assertRefused(result, 400, OPEN_MESSAGES.otherTool);
@@ -340,12 +340,12 @@ test('powershellCommand checks the tool and the id, and uses only a plain Window
   for (const bad of [ID.toUpperCase(), `${ID}" & calc & "`, '', undefined]) {
     assert.throws(() => powershellCommand('claude', bad, 'C:\\Windows'), String(bad));
   }
-  for (const tool of ['grok', 'kimi', '__proto__', 'toString', undefined]) {
+  for (const tool of ['grok', 'antigravity', '__proto__', 'toString', undefined]) {
     assert.throws(() => powershellCommand(tool, ID, 'C:\\Windows'), String(tool));
   }
 });
 
-test('toolEnv points the window at the folder Pleni reads, and only when it must', () => {
+test('toolEnv points the window at the folder Pleni reads, strips API keys, and leaves normal vars', () => {
   const env = { Path: 'C:\\Windows' };
   const home = 'C:\\Users\\ada';
   assert.deepEqual(toolEnv('claude', env, null, home, 'win32'), env);
@@ -361,6 +361,21 @@ test('toolEnv points the window at the folder Pleni reads, and only when it must
   assert.deepEqual(toolEnv('codex', env, 'C:\\Users\\ada\\.codex', home, 'win32'), env);
   assert.deepEqual(toolEnv('codex', env, 'D:\\codex-data', home, 'win32'), { ...env, CODEX_HOME: 'D:\\codex-data' });
   assert.deepEqual(toolEnv('codex', { ...env, CODEX_HOME: 'D:\\codex-data' }, 'd:\\CODEX-DATA', home, 'win32'), { ...env, CODEX_HOME: 'D:\\codex-data' });
+
+  const withKeys = {
+    Path: 'C:\\Windows',
+    OPENAI_API_KEY: 'sk-1',
+    openai_base_url: 'https://api.example.test',
+    ANTHROPIC_API_KEY: 'sk-2',
+    anthropic_auth_token: 'tok-1',
+    XAI_API_KEY: 'xai-1',
+    GROK_API_KEY: 'grok-1',
+    GEMINI_API_KEY: 'gem-1',
+    google_api_key: 'goo-1',
+    KEEP_ME: 'yes',
+  };
+  assert.deepEqual(toolEnv('claude', withKeys, 'C:\\Users\\ada\\.claude', home, 'win32'), { Path: 'C:\\Windows', KEEP_ME: 'yes' });
+  assert.equal(withKeys.OPENAI_API_KEY, 'sk-1', 'source env with API keys is never mutated');
   assert.deepEqual(env, { Path: 'C:\\Windows' }, 'the given env is never changed');
 });
 

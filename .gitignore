@@ -26,3 +26,6 @@ ehthumbs.db
 relay-settings.json
 cost-limits.json
 .relay/
+
+# Pleni's built-in relay mailboxes belong to one computer: never commit them
+/mailboxes/

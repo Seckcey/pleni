@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanSettings } from '../src/config.js';
-import { createTaskDispatcher, listMailboxes } from '../src/dispatch.js';
+import { DISPATCH_TOOLS, createTaskDispatcher, listMailboxes } from '../src/dispatch.js';
 import { createServer } from '../src/server.js';
 import { createSignin } from '../src/signin.js';
 import { createMailboxesSource } from '../src/sources/mailbox.js';
@@ -58,7 +58,7 @@ function makeHq(t, projects = []) {
 
 function mailboxInput(root) {
   return {
-    settings: { sources: { mailbox: { enabled: true } }, actions: { dispatchTask: true } },
+    settings: { sources: { mailbox: { enabled: true } } },
     roots: { mailbox: root },
   };
 }
@@ -144,8 +144,6 @@ async function startDispatchServer(t, { mailboxRoot = null, settings = {}, demo 
       claudeDesktop: { enabled: false },
       codex: { enabled: false },
       grok: { enabled: false },
-      kimi: { enabled: false },
-      gemini: { enabled: false },
       antigravity: { enabled: false },
       mailbox: { enabled: !!mailboxRoot, root: mailboxRoot },
     },
@@ -368,6 +366,32 @@ test('round-trip: dispatched task appears in createMailboxesSource poll() tasks 
   assert.ok(notesProject.mailbox.events.some((ev) => ev.taskId === hqDispatched.id && ev.dir === 'down'));
 });
 
+test('DISPATCH_TOOLS supports codex, claude, antigravity, and grok and rejects removed tools', (t) => {
+  assert.deepEqual(DISPATCH_TOOLS, ['codex', 'claude', 'antigravity', 'grok']);
+  const root = makeMailbox(path.join(tempDir(t), 'tools-box'));
+  const dispatcher = createTaskDispatcher({ now: () => new Date(2026, 10, 29, 12, 0).getTime() });
+  const base = mailboxInput(root);
+  for (const tool of DISPATCH_TOOLS) {
+    const res = dispatcher.dispatch({
+      ...base,
+      tool,
+      title: `Task for ${tool}`,
+      instructions: `Run using ${tool}.`,
+    });
+    assert.equal(res.ok, true, `${tool}: ${res.error}`);
+  }
+  for (const bad of ['kimi', 'gemini']) {
+    const res = dispatcher.dispatch({
+      ...base,
+      tool: bad,
+      title: 'Removed tool',
+      instructions: 'Should be rejected.',
+    });
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.status, 400, `${bad}: ${res.status}`);
+  }
+});
+
 test('validation rejects bad inputs (400) and rate-limits over 20 dispatches in 60s (429)', (t) => {
   const root = makeMailbox(path.join(tempDir(t), 'limits-box'));
   let clock = new Date(2026, 10, 29, 10, 0).getTime();
@@ -433,7 +457,7 @@ test('GET /api/dispatch returns { on, demo, hq, boxes, error } without leaking r
 
   const { port } = await startDispatchServer(t, {
     mailboxRoot: hq,
-    settings: { ...TAILSCALE, actions: { dispatchTask: true } },
+    settings: TAILSCALE,
   });
 
   const res = await request(port, { path: '/api/dispatch' });
@@ -455,32 +479,29 @@ test('GET /api/dispatch returns { on, demo, hq, boxes, error } without leaking r
   assert.equal((await request(port, { path: '/api/dispatch', headers: { 'x-forwarded-for': '100.64.0.7' } })).status, 403);
   assert.equal((await request(port, { path: '/api/dispatch', headers: { 'tailscale-user-login': 'ada@example.com' } })).status, 403);
 
-  const wf = await wifiPhone(t, { mailboxRoot: hq, settings: { actions: { dispatchTask: true } } });
+  const wf = await wifiPhone(t, { mailboxRoot: hq });
   const wfRes = await request(wf.wifi, { path: '/api/dispatch', headers: wf.phone });
   assert.equal(wfRes.status, 200);
   assert.equal(wfRes.text.includes(dir), false);
 });
 
-test('POST /api/dispatch is blocked (403) when actions.dispatchTask is false and (409) in demo mode', async (t) => {
-  const root = makeMailbox(path.join(tempDir(t), 'blocked-box'));
-  const off = await startDispatchServer(t, {
-    mailboxRoot: root,
-    settings: { actions: { dispatchTask: false } },
-  });
-  const offRes = await pageReq(off.port, '/api/dispatch', { tool: 'claude', title: 'Blocked', instructions: 'Off by default.' });
-  assert.equal(offRes.status, 403);
-  assert.equal(typeof offRes.json.error, 'string');
-  assert.deepEqual(fs.readdirSync(path.join(root, 'tasks')), []);
+test('POST /api/dispatch works directly with default settings when signed in and is blocked (409) in demo mode', async (t) => {
+  const root = makeMailbox(path.join(tempDir(t), 'direct-box'));
+  const direct = await startDispatchServer(t, { mailboxRoot: root });
+  const okRes = await pageReq(direct.port, '/api/dispatch', { tool: 'claude', title: 'Direct', instructions: 'No toggle needed.' });
+  assert.equal(okRes.status, 200, okRes.text);
+  assert.equal(okRes.json.ok, true);
+  assert.equal(fs.existsSync(path.join(root, 'tasks', okRes.json.id, 'assignment.md')), true);
 
+  const demoRoot = makeMailbox(path.join(tempDir(t), 'demo-blocked-box'));
   const demo = await startDispatchServer(t, {
-    mailboxRoot: root,
-    settings: { actions: { dispatchTask: true } },
+    mailboxRoot: demoRoot,
     demo: true,
   });
   const demoRes = await pageReq(demo.port, '/api/dispatch', { tool: 'claude', title: 'Demo task', instructions: 'Cannot write in demo.' });
   assert.equal(demoRes.status, 409);
   assert.equal(typeof demoRes.json.error, 'string');
-  assert.deepEqual(fs.readdirSync(path.join(root, 'tasks')), []);
+  assert.deepEqual(fs.readdirSync(path.join(demoRoot, 'tasks')), []);
 });
 
 test('POST /api/dispatch rejects missing/invalid/revoked auth (401) and spoofed headers (403)', async (t) => {
@@ -489,7 +510,7 @@ test('POST /api/dispatch rejects missing/invalid/revoked auth (401) and spoofed 
   const wf = await wifiPhone(t, {
     mailboxRoot: root,
     signin,
-    settings: { ...TAILSCALE, actions: { dispatchTask: true } },
+    settings: TAILSCALE,
   });
   const revokedCookie = passFrom(await pageReq(wf.port, '/api/signin', { secret: PASSWORD }, {
     cookie: undefined,
@@ -519,7 +540,7 @@ test('POST /api/dispatch succeeds from localhost, Tailscale, and Wi-Fi, writes a
   let clock = Date.now();
   const wf = await wifiPhone(t, {
     mailboxRoot: root,
-    settings: { ...TAILSCALE, actions: { dispatchTask: true } },
+    settings: TAILSCALE,
     now: () => clock,
   });
   let reloads = 0;

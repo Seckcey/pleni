@@ -5,13 +5,11 @@ import path from 'node:path';
 import { cleanSettings, isNodeKey, isRelayKey } from './config.js';
 import { stripBom } from './jsonl.js';
 import { createDemoSource, demoSettings } from './demo.js';
-import { MAIL_READ_ID, buildSnapshot, personMailKeys, snapshotTag } from './model.js';
+import { buildSnapshot, snapshotTag } from './model.js';
 import { createAntigravitySource } from './sources/antigravity.js';
 import { createClaudeSource } from './sources/claude.js';
 import { createCodexSource } from './sources/codex.js';
-import { createGeminiSource } from './sources/gemini.js';
 import { createGrokSource } from './sources/grok.js';
-import { createKimiSource } from './sources/kimi.js';
 import { createMailboxesSource } from './sources/mailbox.js';
 
 export const POLL_MS = 2000;
@@ -20,19 +18,17 @@ const FACTORIES = {
   claude: createClaudeSource,
   codex: createCodexSource,
   grok: createGrokSource,
-  kimi: createKimiSource,
-  gemini: createGeminiSource,
   antigravity: createAntigravitySource,
   // One folder: a lone mailbox, or an HQ and the project mailboxes it lists.
   mailbox: createMailboxesSource,
   demo: createDemoSource,
 };
-const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', kimi: 'Kimi Code', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI', mailbox: 'the mailbox', demo: 'the demo' };
+const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity CLI', mailbox: 'the mailbox', demo: 'the demo' };
 // The tools whose sessions Pleni reads; each has a source with the same poll()/detail() shape.
-const TOOLS = ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity'];
+const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
 // Settings that only change how the snapshot is drawn. Changing them keeps the
 // sources, so they do not have to read every session file again.
-const VIEW_ONLY = new Set(['displayName', 'titles', 'groupBy', 'toolTiles', 'modelTiers', 'people', 'projects', 'chain', 'remote', 'port', 'actions', 'send', 'answers', 'alerts', 'models', 'codexCloud']);
+const VIEW_ONLY = new Set(['displayName', 'titles', 'groupBy', 'toolTiles', 'modelTiers', 'people', 'projects', 'remote', 'port', 'actions', 'send', 'answers', 'alerts', 'models', 'orchestrator']);
 const DISMISSED_FILE = 'dismissed.json';
 const MAX_DISMISSED = 1000;
 
@@ -69,8 +65,6 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
       claude: config.claude.enabled ? start('claude', { root: r.claude, desktopRoot, settings: current, now }, r.claude) : null,
       codex: config.codex.enabled ? start('codex', { root: r.codex, settings: current, now }, r.codex) : null,
       grok: config.grok.enabled ? start('grok', { root: r.grok, settings: current, now }, r.grok) : null,
-      kimi: config.kimi.enabled ? start('kimi', { root: r.kimi, settings: current, now }, r.kimi) : null,
-      gemini: config.gemini.enabled ? start('gemini', { root: r.gemini, settings: current, now }, r.gemini) : null,
       antigravity: config.antigravity.enabled ? start('antigravity', { root: r.antigravity, settings: current, now }, r.antigravity) : null,
       mailbox: config.mailbox.enabled ? start('mailbox', { root: r.mailbox, settings: current, now }, r.mailbox) : null,
     };
@@ -118,13 +112,11 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
     polled = pollAll();
     const windows = platform === 'win32';
     const actions = {
-      openTerminal: current.actions.openTerminal && windows,
-      rollover: current.actions.rollover && windows,
-      newAgent: current.actions.newAgent && windows,
-      teleport: current.actions.teleport && windows,
-      send: current.actions.send && windows,
-      answers: current.actions.answers,
-      dispatchTask: current.actions.dispatchTask === true && !demo,
+      openTerminal: windows && !demo,
+      newAgent: windows && !demo,
+      send: windows && !demo,
+      answers: current.actions.answers === true,
+      dispatchTask: !demo,
     };
     const snap = buildSnapshot({ now: t, settings: demo ? demoSettings(current) : current, dismissed, actions, asks, demo, ...polled });
     // Not enumerable, so they never show up in the JSON itself.
@@ -151,8 +143,7 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
 
   // What the newest poll knows about one top-level Claude Code session or one Codex thread:
   // { id, cwd, status, entrypoint, kind, title, titleSource }, or null. Open in PowerShell needs its
-  // folder, whether a turn is running, and which program it belongs to; Roll over also needs its
-  // name and where the name came from. The demo has no real sessions.
+  // folder, whether a turn is running, and which program it belongs to. The demo has no real sessions.
   function session(key) {
     const tool = typeof key === 'string' ? /^(claude|codex):[^/]+$/.exec(key)?.[1] : null;
     if (demo || !tool) return null;
@@ -183,30 +174,6 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
     polled = null;
   }
 
-  // What the Mail page shows: { name, readAt, messages }, the messages to or from the person (every
-  // message with `all`), newest first and whole; null when the mailbox has no mail folder.
-  function mail({ all = false } = {}) {
-    const snap = snapshot();
-    if (!snap.mail) return null;
-    const entry = demo ? sources.demo : sources.mailbox;
-    if (typeof entry?.source?.mail !== 'function') return null;
-    const keys = personMailKeys(demo ? demoSettings(current) : current, mailOwner(polled?.mailbox));
-    let messages;
-    try {
-      messages = entry.source.mail({ keys, all: all === true });
-    } catch {
-      return null;
-    }
-    if (!Array.isArray(messages)) return null;
-    const mine = new Set(keys);
-    const hide = current.content === 'none';
-    return {
-      name: snap.mail.name,
-      readAt: dismissed.get(MAIL_READ_ID) ?? null,
-      messages: messages.filter(isObject).map((m) => ({ ...m, toYou: mine.has(m.to), fromYou: mine.has(m.from), text: hide ? null : m.text ?? null })),
-    };
-  }
-
   // The questions Pleni holds changed: the next snapshot shows the new list at once.
   function setAsks(list) {
     asks = Array.isArray(list) ? list : [];
@@ -229,7 +196,7 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
     polled = null;
   }
 
-  return { snapshot, detail, reload, close, dismiss, session, mail, setAsks, demo };
+  return { snapshot, detail, reload, close, dismiss, session, setAsks, demo };
 }
 
 function loadDismissed(dir) {
@@ -265,18 +232,6 @@ function saveDismissed(dir, dismissed) {
       // Nothing more to do.
     }
   }
-}
-
-// The person's mail name from the relay's settings: the mailbox's own, else (in an HQ) the first
-// project mailbox that has one.
-function mailOwner(mailbox) {
-  if (!isObject(mailbox)) return null;
-  const projects = isObject(mailbox.hq) && Array.isArray(mailbox.hq.projects) ? mailbox.hq.projects : [];
-  for (const box of [mailbox, ...projects.map((p) => p?.mailbox)]) {
-    const owner = isObject(box) && isObject(box.mail) ? box.mail.owner : null;
-    if (typeof owner === 'string' && owner) return owner;
-  }
-  return null;
 }
 
 function poll(entry) {

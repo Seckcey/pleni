@@ -14,14 +14,13 @@ const MAX_LABEL = 40;
 const MAX_SOURCE = 4000;
 const SPAWN_GRACE_MS = 60000;
 const HOUR_MS = 3600000;
-const DAY_MS = 24 * HOUR_MS;
 const MINUTE_MS = 60000;
 const STATUSES = ['working', 'ready', 'idle', 'done', 'error'];
 const KINDS = ['session', 'agent', 'reviewer'];
 const NO_PROJECT = 'Other';
 // The AI tools whose sessions Pleni reads, and the names their tiles show (settings.toolTiles).
-const TOOLS = ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity'];
-const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', kimi: 'Kimi Code', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI' };
+const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
+const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity CLI' };
 const GIT_CACHE_MAX = 500;
 const GITHUB_PATH = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
 
@@ -34,10 +33,10 @@ const RANKS = {
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 const gitCache = new Map();
 
-// `actions` says which actions the page may offer: { openTerminal, rollover, newAgent, teleport, send, answers, dispatchTask }, each true when that
-// button is turned on and can work on this computer.
+// `actions` says which actions the page may offer: { openTerminal, newAgent, send, answers, dispatchTask },
+// each true when that button can work on this computer.
 // `asks` are the questions Pleni holds for the person (src/answers.js), as createAsks().list() gives them.
-export function buildSnapshot({ now, settings, claude = null, codex = null, grok = null, kimi = null, gemini = null, antigravity = null, mailbox = null, dismissed = null, actions = null, asks = null, demo = false } = {}) {
+export function buildSnapshot({ now, settings, claude = null, codex = null, grok = null, antigravity = null, mailbox = null, dismissed = null, actions = null, asks = null, demo = false } = {}) {
   const s = cleanSettings(settings);
   const ctx = {
     now: Number.isFinite(now) ? now : Date.now(),
@@ -46,9 +45,9 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
     projectFolders: projectFolders(s.projectList),
     projectIdsByCwd: new Map(),
   };
-  const all = collectSessions([claude, codex, grok, kimi, gemini, antigravity]);
+  const all = collectSessions([claude, codex, grok, antigravity]);
   // A tile for each AI tool that is on and was found, even with no sessions (settings.toolTiles).
-  ctx.tools = s.toolTiles ? availableTools({ claude, codex, grok, kimi, gemini, antigravity }) : [];
+  ctx.tools = s.toolTiles ? availableTools({ claude, codex, grok, antigravity }) : [];
   // The mailbox in Settings and, when it is an HQ, the project mailboxes it lists.
   ctx.boxes = mailboxBoxes(mailbox, s);
   ctx.linkedTiles = linkedTiles(ctx.boxes);
@@ -59,9 +58,7 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
   const runs = workerRuns(workers, tree, links.pairs, ctx);
   const mail = mailboxParts(ctx.boxes, tree, ctx);
   const hidden = dismissedAt(dismissed);
-  // The newest mail the person marked as read on the Mail page; Pleni never moves mail files.
-  ctx.mailReadAt = hidden(MAIL_READ_ID);
-  const agentMail = agentMailParts(ctx.boxes, tree, all, links.pairs, ctx);
+  const wakes = plannerWakeParts(ctx.boxes, tree, links.pairs);
   const nodes = tree.order.map((key) => tree.nodes.get(key));
   shareProjectIds(tree.nodes, all);
   markWatched(nodes, ctx);
@@ -81,22 +78,19 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
       claude: sourceInfo(claude, sessionsOf(claude).length),
       codex: sourceInfo(codex, sessionsOf(codex).length),
       grok: sourceInfo(grok, sessionsOf(grok).length),
-      kimi: sourceInfo(kimi, sessionsOf(kimi).length),
-      gemini: sourceInfo(gemini, sessionsOf(gemini).length),
       antigravity: sourceInfo(antigravity, sessionsOf(antigravity).length),
       mailbox: tasks ? sourceInfo(mailbox, tasks.length) : null,
     },
     nodes,
     edges: mergeEdges([...treeEdges(tree, links.pairs, ctx), ...messageEdges(tree, links.pairs, ctx)], mail.edges, ctx),
-    events: sortEvents([...links.events, ...runs, ...mail.events, ...agentMail.events, ...errorEvents(sessionNodes, ctx)]),
+    events: sortEvents([...links.events, ...runs, ...mail.events, ...wakes, ...errorEvents(sessionNodes, ctx)]),
     counts: countStatuses(sessionNodes),
-    attention: attentionList(sessionNodes, tasks ?? [], [...held.attention, ...mailboxAttention(ctx.boxes, tree, ctx), ...agentMail.attention, ...watchAttention(nodes, all, ctx)])
+    attention: attentionList(sessionNodes, tasks ?? [], [...held.attention, ...mailboxAttention(ctx.boxes, tree, ctx), ...watchAttention(nodes, all, ctx)])
       .filter((item) => !(hidden(item.id) >= item.at)),
     asks: held.asks,
     tasks,
     // Only for an HQ: HQ and its project mailboxes, HQ first. Never a folder path.
     ...boxList(ctx.boxes),
-    mail: agentMail.summary,
     hiddenSessions: hiddenSessions(all, ctx),
     // The Projects page: no folder path here, only the name, each folder's label and the repositories.
     projects: s.projectList.map(({ id, name, folders, repos }) => ({
@@ -107,15 +101,11 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
     })),
     actions: {
       openTerminal: actions?.openTerminal === true,
-      rollover: actions?.rollover === true,
       newAgent: actions?.newAgent === true,
-      teleport: actions?.teleport === true,
       send: actions?.send === true,
       answers: actions?.answers === true,
       dispatchTask: actions?.dispatchTask === true,
     },
-    // Whether the Cloud page is turned on, so the page knows to show its link.
-    codexCloud: { live: s.codexCloud.live },
     // Whether the Map's AI tools button is pressed: each AI tool has a tile, with its sessions under it.
     toolTiles: s.toolTiles,
   };
@@ -342,9 +332,6 @@ export function modelLabel(model) {
   if (match) return clipLabel(`${capital(match[3])} ${version(match[1], match[2])}`);
   match = /^gpt-(\d[a-z0-9.]*)((?:-[a-z0-9.]+)*)$/.exec(m);
   if (match) return clipLabel([`GPT-${match[1]}`, ...words(match[2])].join(' '));
-  // Kimi Code names its models k2, k3 and so on, sometimes with "kimi-" in front.
-  match = /^(?:kimi-)?k(\d[a-z0-9.]*)((?:-[a-z0-9.]+)*)$/.exec(m);
-  if (match) return clipLabel([`Kimi K${match[1]}`, ...words(match[2])].join(' '));
   return clipLabel(words(m).join(' ')) || null;
 }
 
@@ -420,7 +407,7 @@ function collectSessions(results) {
 }
 
 function cleanSession(raw) {
-  if (!isObject(raw) || typeof raw.key !== 'string' || !/^(claude|codex|grok|kimi|gemini|antigravity):./.test(raw.key)) return null;
+  if (!isObject(raw) || typeof raw.key !== 'string' || !/^(claude|codex|grok|antigravity):./.test(raw.key)) return null;
   const parentKey = typeof raw.parentKey === 'string' && raw.parentKey && raw.parentKey !== raw.key ? raw.parentKey : null;
   return {
     key: raw.key,
@@ -496,15 +483,11 @@ function isListed(session, ctx) {
 }
 
 // A coordinator waiting for the person goes quiet, but it is still the boss of those below it. It
-// stays on the map while a chain rule names it or something on the map works for it. Other quiet
-// coordinators drop off like any old session.
+// stays on the map while something on the map works for it. Other quiet coordinators drop off like
+// any old session.
 function quietBosses(all, ctx) {
-  const { settings } = ctx;
   const keep = new Set();
   const quiet = (s) => !s.archived && (s.role === 'coordinator' || s.role === 'superintendent') && !isListed(s, ctx);
-  for (const session of all.values()) {
-    if (quiet(session) && !session.spawned && chainRule(settings.chain, session, settings)) keep.add(session.key);
-  }
   for (const session of all.values()) {
     if (!isListed(session, ctx)) continue;
     const boss = all.get(session.parentKey ?? '');
@@ -532,17 +515,13 @@ function buildTree(all, ctx) {
   const memo = new Map();
   const nodes = new Map();
   const homes = new Map();
-  const rules = new Map();
   const keep = quietBosses(all, ctx);
   for (const session of [...all.values()].sort(byKey)) {
     if (!isListed(session, ctx) && !keep.has(session.key)) continue;
     const name = projectFor(session, all, memo);
     const project = entry(settings.projects, name);
     if (project?.hidden === true) continue;
-    // Rules sort out sessions; a helper that a session started itself stays under that session.
-    const rule = session.spawned ? null : chainRule(settings.chain, session, settings);
-    if (rule) rules.set(session.key, rule);
-    const node = sessionNode(session, name, ctx, rule);
+    const node = sessionNode(session, name, ctx);
     nodes.set(session.key, node);
     homes.set(session.key, homeOf(session, name, settings, node.projectIds, ctx.linkedTiles));
   }
@@ -557,8 +536,6 @@ function buildTree(all, ctx) {
     const relay = relayNode(box, settings);
     nodes.set(box.relayKey, relay);
     homes.set(box.relayKey, box.tile ?? 'you');
-    const rule = chainRule(settings.chain, { key: box.relayKey, title: relay.title }, settings);
-    if (rule) rules.set(box.relayKey, rule);
   }
 
   const parentOf = new Map();
@@ -567,8 +544,8 @@ function buildTree(all, ctx) {
     parentOf.set(key, parentKey && nodes.has(parentKey) ? parentKey : homes.get(key));
     node.parent = parentOf.get(key);
   }
-  boxKeys(ctx.boxes, nodes, settings);
-  applyChain(nodes, parentOf, homes, rules, ctx.boxes, settings);
+  boxKeys(ctx.boxes, nodes);
+  applyPlacement(nodes, parentOf, homes, ctx.boxes, settings);
   breakCycles(nodes, parentOf, homes);
 
   nodes.set('you', personNode(settings.displayName, settings.titles));
@@ -621,18 +598,8 @@ function availableTools(results) {
 
 // ---- chain of command ----
 
-// The first rule whose `match` is in the session's name (its own title or the name the person gave
-// it), ignoring case.
-function chainRule(chain, session, settings) {
-  if (!Array.isArray(chain) || chain.length === 0) return null;
-  const names = [session.title, entry(settings.people, session.key)?.label].filter(Boolean).map((n) => n.toLowerCase());
-  return chain.find((rule) => names.some((name) => name.includes(rule.match.toLowerCase()))) ?? null;
-}
-
 // A key that is listed, 'you', or the newest listed session whose name contains the text. Newest by
-// last activity, so a rule follows a role when a new session takes it over.
-// A whole-name match ("Sergeant Claude" for "**Sergeant Claude", ignoring the marks around a name)
-// beats a name that only contains the text ("Sergeant Claude Code"); then the newest wins.
+// last activity, so a choice follows a role when a new session takes it over.
 function findSession(ref, nodes, self = null) {
   if (typeof ref !== 'string' || !ref) return null;
   if (ref === 'you') return 'you';
@@ -658,14 +625,11 @@ function bareName(text) {
   return text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
 }
 
-// Each box's planner, coordinator and worker runs (box.keys). The mailbox in Settings has the
-// planner and coordinator Settings name, else the coordinator its relay names. In an HQ, the
-// planner is the orchestrator: the Codex thread HQ's relay wakes (.relay/codex.json), else the
-// planner Settings name, and it is every project mailbox's planner too. A project mailbox's
-// coordinator is the one its relay names, whatever Settings say. A session coordinates one mailbox
-// at most.
-function boxKeys(boxes, nodes, settings) {
-  const config = settings.sources.mailbox;
+// Each box's planner, coordinator and worker runs (box.keys). In an HQ, the planner is the
+// orchestrator: the Codex thread HQ's relay wakes (.relay/codex.json), and it is every project
+// mailbox's planner too. Each mailbox's coordinator is the one its relay names. A session
+// coordinates one mailbox at most.
+function boxKeys(boxes, nodes) {
   const sessions = new Map([...nodes].filter(([, node]) => KINDS.includes(node.kind)));
   const named = (box) => (typeof box.state.relay?.coordinatorKey === 'string' ? box.state.relay.coordinatorKey : null);
   const theirs = new Set(boxes.filter((box) => box.tile).map(named).filter(Boolean));
@@ -675,12 +639,10 @@ function boxKeys(boxes, nodes, settings) {
   for (const box of boxes) {
     let coordinator = null;
     if (!box.tile) {
-      const found = findSession(config.coordinator || named(box), free);
+      const found = findSession(named(box), free);
       coordinator = found === 'you' ? null : found;
       // The planner is never the coordinator itself, even when one name contains the other.
-      const own = box.plannerKey && sessions.has(box.plannerKey) && box.plannerKey !== coordinator ? box.plannerKey : null;
-      const chosen = own ?? findSession(config.planner, free, coordinator);
-      planner = chosen === 'you' ? null : chosen;
+      planner = box.plannerKey && sessions.has(box.plannerKey) && box.plannerKey !== coordinator ? box.plannerKey : null;
     } else if (named(box) && sessions.has(named(box)) && !taken.has(named(box)) && named(box) !== planner) {
       coordinator = named(box);
     }
@@ -690,11 +652,10 @@ function boxKeys(boxes, nodes, settings) {
 }
 
 // Who reports to whom, strongest first: the person's own choice (People, the Reports to menu or a
-// drag on the map), the mailbox (planner -> relay -> coordinator -> its workers, which are fixed
-// links like a helper under the session that started it), a chain rule, and last what the session
-// files say. A choice or rule whose boss is not on the map changes nothing. A project mailbox's
+// drag on the map), the mailbox (planner -> relay -> coordinator -> its workers), and last what
+// the session files say. A choice whose boss is not on the map changes nothing. A project mailbox's
 // tile goes only where its mailbox puts it.
-function applyChain(nodes, parentOf, homes, rules, boxes, settings) {
+function applyPlacement(nodes, parentOf, homes, boxes, settings) {
   for (const [key, node] of nodes) {
     const tile = node.kind === 'project';
     let boss = null;
@@ -705,10 +666,6 @@ function applyChain(nodes, parentOf, homes, rules, boxes, settings) {
       if (boss) placement = 'manual';
     }
     if (!boss) boss = mailboxBoss(key, nodes, boxes);
-    if (!boss && !tile && rules.has(key)) {
-      boss = findSession(rules.get(key).reportsTo, nodes, key);
-      if (boss) placement = 'rule';
-    }
     if (boss === 'you') parentOf.set(key, homes.get(key));
     else if (boss) parentOf.set(key, boss);
     if (!tile) node.placement = placement;
@@ -799,10 +756,10 @@ function rollUp(nodes, order) {
   }
 }
 
-function sessionNode(session, project, ctx, rule = null) {
+function sessionNode(session, project, ctx) {
   const { settings, snippets } = ctx;
   const person = entry(settings.people, session.key);
-  const role = person?.role || rule?.role || session.role || (session.kind === 'session' ? 'lead' : 'worker');
+  const role = person?.role || session.role || (session.kind === 'session' ? 'lead' : 'worker');
   const tier = modelTier(session.model, settings.modelTiers);
   const activity = session.activity && { ...session.activity, detail: snippets ? session.activity.detail : null };
   return {
@@ -835,9 +792,7 @@ function sessionNode(session, project, ctx, rule = null) {
     named: Boolean(person?.label || session.title),
     placement: 'auto',
     memory: memoryOf(session),
-    rollSoon: rollSoonOf(session, ctx),
     github: session.github ?? githubRepo(session.cwd),
-    mail: null,
   };
 }
 
@@ -848,25 +803,6 @@ function memoryOf(session) {
   if (!c || session.kind !== 'session') return null;
   const percent = c.used !== null && c.size ? Math.min(100, Math.round((c.used / c.size) * 100)) : null;
   return { used: c.used, size: c.size, percent, squeezes: c.squeezes, squeezesAtLeast: c.squeezesAtLeast, squeezedAt: c.squeezedAt };
-}
-
-// Why a long session is due for a roll over, in plain words, or null: its memory is nearly full,
-// it was squeezed often, or it is old. Each limit is in settings.rollSoon; 0 turns it off.
-function rollSoonOf(session, ctx) {
-  const limits = ctx.settings.rollSoon;
-  const m = memoryOf(session);
-  if (!m) return null;
-  const why = [];
-  if (limits.memoryPercent && m.percent !== null && m.percent >= limits.memoryPercent) why.push(`Memory ${m.percent}% full`);
-  if (limits.squeezes && m.squeezes >= limits.squeezes) why.push(`Squeezed ${squeezeWords(m.squeezes, m.squeezesAtLeast)}`);
-  const days = session.startedAt === null ? 0 : Math.floor((ctx.now - session.startedAt) / DAY_MS);
-  if (limits.days && days >= limits.days) why.push(`${days} ${days === 1 ? 'day' : 'days'} old`);
-  return why.length ? why : null;
-}
-
-function squeezeWords(n, atLeast) {
-  const times = n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`;
-  return atLeast ? `${times} or more` : times;
 }
 
 // Sessions that would be on the map but the person hid (Role: Hide it), so the page can count them
@@ -908,7 +844,7 @@ function groupNode({ key, parent, platform, kind, title, rank, project = null })
     key, parent, platform, kind, title, subtitle: null, rank, role: null, tier: null,
     model: null, modelLabel: null, effort: null, workerType: null, chosen: null, status: null, startedAt: null, lastAt: null,
     activity: null, lastText: null, needs: null, project, projectLabel: project, projectIds: [], entrypoint: null, hidden: false, archived: false,
-    named: false, placement: null, memory: null, rollSoon: null, github: null, mail: null,
+    named: false, placement: null, memory: null, github: null,
   };
 }
 
@@ -918,8 +854,6 @@ const RELAY = 'relay';
 const WORKER_ID = /^W\d{1,4}$/;
 const BOX_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MAX_BOX_NAME = 80;
-// Kept with the dismissed notices: the time of the newest mail the person marked as read.
-export const MAIL_READ_ID = 'you|mailread';
 
 // The mailboxes on the map, each a "box": the folder in Settings (a lone mailbox, or an HQ), then,
 // in an HQ, each project mailbox it lists, with its id and name. HQ and a lone mailbox keep the old
@@ -936,7 +870,7 @@ function mailboxBoxes(mailbox, settings) {
     if (!isObject(project) || typeof project.id !== 'string' || !BOX_ID.test(project.id) || project.id === 'hq' || seen.has(project.id)) continue;
     seen.add(project.id);
     const name = text(project.name, MAX_BOX_NAME) || project.id;
-    const state = isObject(project.mailbox) ? project.mailbox : { ok: false, error: 'Pleni could not read this mailbox just now.', tasks: [], events: [], notes: [], relay: null, mail: null };
+    const state = isObject(project.mailbox) ? project.mailbox : { ok: false, error: 'Pleni could not read this mailbox just now.', tasks: [], events: [], notes: [], relay: null };
     const tile = boxTile(project.id, name, settings.projectList);
     boxes.push({ id: project.id, name, state, relayKey: `${RELAY}:${project.id}`, prefix: `${project.id}:`, tile: projectKey(tile.name), tileName: tile.name, linked: tile.linked, plannerKey: null });
   }
@@ -1114,7 +1048,7 @@ function toolKey(tool) {
 // ---- links, edges and events ----
 
 function linkParts(tree, all, ctx) {
-  // Directions follow the map as drawn, after chain rules and the person's choices, so a report
+  // Directions follow the map as drawn, after the person's choices, so a report
   // from a Sergeant to the Colonel it was moved under lights that line upward.
   const lineage = ancestry(tree.parentOf);
   const records = new Map();
@@ -1320,121 +1254,29 @@ function taskText(item, ctx) {
   return id || title;
 }
 
-// ---- agent mail ----
+// ---- orchestrator wakes ----
 
-// Agents send each other mail by name with the relay's agent-mail.ps1, so the mailbox keeps it by
-// name (its key: see mailKey). Each name is matched to a tile. Every message lights the line
-// between sender and receiver and goes in the feed; a tile shows how much mail waits for it; mail
-// that waits for the person goes under Needs you, one notice for each tile that sent some.
-// Mail names belong to their own mailbox: each box's are matched to tiles on their own. The person's
-// mail from every box is counted together, one notice for each tile that sent some.
-function agentMailParts(boxes, tree, all, pairs, ctx) {
-  const out = { events: [], attention: [], summary: null };
-  const readAt = ctx.mailReadAt ?? -Infinity;
-  const yours = { unread: 0, since: null, lastAt: null };
-  const lineage = ancestry(tree.parentOf);
-  const forYou = new Map();
-  let owner = null;
-  let any = false;
-  // A first pass: each box's mail names matched to tiles, by box id, so a message from another box
-  // finds its sender among that box's agents.
-  const tileOfBox = new Map();
-  for (const box of boxes) {
-    const mail = isObject(box.state.mail) ? box.state.mail : null;
-    if (mail) tileOfBox.set(box.id, mailTiles(mail, mailAgentsOf(mail), tree, all, ctx));
-  }
-  for (const box of boxes) {
-    const mail = isObject(box.state.mail) ? box.state.mail : null;
-    if (!mail) {
-      // HQ's wakes of the orchestrator light its line even without agent mail.
-      out.events.push(...relayWakeParts(box, tree, pairs, () => null, lineage, true));
-      continue;
-    }
-    any = true;
-    owner ??= text(mail.owner, MAX_LABEL * 2);
-    const agents = mailAgentsOf(mail);
-    const messages = (Array.isArray(mail.messages) ? mail.messages : [])
-      .filter((m) => isObject(m) && time(m.at) !== null && typeof m.to === 'string' && typeof m.from === 'string')
-      .sort((a, b) => a.at - b.at || cmp(a.to, b.to) || cmp(a.from, b.from));
-    const tileOf = tileOfBox.get(box.id);
-    const nameOf = new Map(agents.map((a) => [a.key, text(a.name, MAX_LABEL * 2)]));
-    for (const agent of agents) {
-      const tile = tileOf(agent.key);
-      if (tile) addMailBox(tree.nodes.get(tile), agent, nameOf.get(agent.key) || agent.key);
-    }
-    for (const m of messages) {
-      // Mail from another box (its Box: line) finds its sender among that box's agents.
-      const sender = typeof m.fromBox === 'string' && m.fromBox !== box.id ? tileOfBox.get(m.fromBox) : null;
-      const from = sender?.(m.from) || tileOf(m.from);
-      const to = tileOf(m.to);
-      const fromName = text(m.fromName, MAX_LABEL * 2) || nameOf.get(m.from) || m.from;
-      const toName = nameOf.get(m.to) || m.to;
-      const words = ctx.snippets ? snippet(m.text, MAX_TEXT) : null;
-      const label = ctx.snippets ? snippet(m.text, MAX_TITLE) : null;
-      if (from && to && from !== to) {
-        // Mail with the person runs on a line from the person's tile: down when they sent it.
-        if (from === 'you') lightNewer(pairs, 'you', to, { dir: 'down', at: m.at, label });
-        else if (to === 'you') lightNewer(pairs, 'you', from, { dir: 'up', at: m.at, label });
-        else lightMail(pairs, lineage, from, to, m.at, label);
-      }
-      if (from || to) out.events.push({ at: m.at, kind: 'mail', from, to, text: words, fromName, toName });
-      if (yours.lastAt === null || m.at > yours.lastAt) yours.lastAt = m.at;
-      if (to === 'you' && m.unread === true && m.at > readAt) {
-        yours.unread++;
-        if (yours.since === null || m.at < yours.since) yours.since = m.at;
-        const key = from && from !== 'you' ? from : 'you';
-        if (key !== 'you') addMailBox(tree.nodes.get(key), { toYou: 1 }, fromName);
-        const group = forYou.get(key) ?? { count: 0, at: 0, text: null, names: [] };
-        group.count++;
-        if (m.at >= group.at) Object.assign(group, { at: m.at, text: words });
-        group.names = [fromName, ...group.names.filter((n) => n !== fromName)]; // the newest sender first
-        forYou.set(key, group);
-      }
-    }
-    out.events.push(...relayWakeParts(box, tree, pairs, tileOf, lineage));
-  }
-  if (!any) return out;
-  // Mail the person marked as read in Pleni stops counting as new, though its file stays in new/.
-  const you = tree.nodes.get('you');
-  if (you.mail && readAt > -Infinity) Object.assign(you.mail, { unread: yours.unread, since: yours.since });
-  out.summary = { name: owner || you.mail?.name || null, unread: you.mail?.unread ?? 0, lastAt: yours.lastAt };
-  for (const [key, group] of forYou) {
-    const who = key === 'you' ? nameList(group.names) : snippet(tree.nodes.get(key).title, MAX_TITLE) || group.names[0];
-    const what = group.count === 1 ? 'sent you mail' : `sent you ${group.count} messages`;
-    const newest = group.count === 1 ? ': ' : '. The newest: ';
-    out.attention.push({ key, kind: 'mail', text: group.text ? `${who} ${what}${newest}${group.text}` : `${who} ${what}.`, at: group.at });
-  }
-  return out;
-}
-
-// The agents of a box's mail that have a real mail name.
-function mailAgentsOf(mail) {
-  return (Array.isArray(mail.agents) ? mail.agents : []).filter((a) => isObject(a) && a.key && mailKey(a.key) === a.key);
-}
-
-// Each turn a relay started to wake an agent for its mail lights the line from the relay to that
-// agent, and goes in the feed: "Relay woke Sergeant Ada". In an HQ, so does each turn its relay
-// started to wake the orchestrator for new items ("planner" wakes; `plannerOnly` when the box has
-// no agent mail).
-function relayWakeParts(box, tree, pairs, tileOf, lineage, plannerOnly = false) {
+// In an HQ, each turn its relay started to wake the orchestrator for new items lights the line
+// from the relay to the orchestrator and goes in the feed.
+function plannerWakeParts(boxes, tree, pairs) {
   const events = [];
-  const from = box.relayKey;
-  const wakes = Array.isArray(box.state.relay?.wakes) ? box.state.relay.wakes : [];
-  if (!tree.nodes.has(from)) return events;
-  const valid = (w) => isObject(w) && time(w.at) !== null && (w.planner === true || (!plannerOnly && typeof w.key === 'string'));
-  for (const wake of [...wakes].filter(valid).sort((a, b) => a.at - b.at)) {
-    const planner = wake.planner === true;
-    const tile = planner ? plannerTile(box, wake, tree) : tileOf(wake.key);
-    const count = Number.isSafeInteger(wake.count) && wake.count > 0 ? wake.count : 0;
-    const what = planner ? checkWords(count) : count ? `to read ${count === 1 ? '1 new message' : `${count} new messages`}` : 'to read its mail';
-    if (tile && tile !== 'you') {
-      // Along the tree when the agent is above or below the relay, else a line of its own.
-      const label = `Woke it ${what}`;
-      if (lineage(tile).includes(from) || lineage(from).includes(tile)) lightMail(pairs, lineage, from, tile, wake.at, label);
-      else lightNewer(pairs, from, tile, { dir: 'down', at: wake.at, label });
+  const lineage = ancestry(tree.parentOf);
+  for (const box of boxes) {
+    const from = box.relayKey;
+    const wakes = Array.isArray(box.state.relay?.wakes) ? box.state.relay.wakes : [];
+    if (!tree.nodes.has(from)) continue;
+    const valid = (w) => isObject(w) && time(w.at) !== null && w.planner === true;
+    for (const wake of [...wakes].filter(valid).sort((a, b) => a.at - b.at)) {
+      const tile = plannerTile(box, wake, tree);
+      const count = Number.isSafeInteger(wake.count) && wake.count > 0 ? wake.count : 0;
+      const what = checkWords(count);
+      if (tile && tile !== 'you') {
+        const label = `Woke it ${what}`;
+        if (lineage(tile).includes(from) || lineage(from).includes(tile)) lightWakePath(pairs, lineage, from, tile, wake.at, label);
+        else lightNewer(pairs, from, tile, { dir: 'down', at: wake.at, label });
+      }
+      events.push({ at: wake.at, kind: 'wake', from, to: tile === 'you' ? null : tile, text: `${what[0].toUpperCase()}${what.slice(1)}.`, toName: 'the orchestrator' });
     }
-    const toName = planner ? 'the orchestrator' : text(wake.name, MAX_LABEL * 2) || wake.key;
-    events.push({ at: wake.at, kind: 'wake', from, to: tile === 'you' ? null : tile, text: `${what[0].toUpperCase()}${what.slice(1)}.`, toName });
   }
   return events;
 }
@@ -1451,59 +1293,7 @@ function checkWords(count) {
   return count ? `to check ${count === 1 ? '1 new item' : `${count} new items`}` : 'to check what waits for it';
 }
 
-// Which tile a mail name is: the person for the relay's owner_name, "Owner" or the name in
-// Settings; the session the relay wakes for it (a Claude Code, Codex or Gemini CLI session: the
-// agent's sessionKey, else the Codex thread of an older mailbox), when its tile is on the map; else
-// the newest session tile with that whole name (its own title or the name the person gave it). Null
-// when no tile is that name.
-function mailTiles(mail, agents, tree, all, ctx) {
-  const person = new Set(personMailKeys(ctx.settings, mail.owner));
-  const byName = new Map();
-  for (const [key, node] of tree.nodes) {
-    if (!KINDS.includes(node.kind) || key.startsWith('mailbox:')) continue;
-    for (const title of new Set([node.title, all.get(key)?.title])) {
-      const name = mailKey(title);
-      if (!name) continue;
-      const best = byName.get(name);
-      const at = node.lastAt ?? -Infinity;
-      if (!best || at > best.at || (at === best.at && key < best.key)) byName.set(name, { key, at });
-    }
-  }
-  const sessions = new Map();
-  for (const agent of agents) {
-    const key = mailSessionKey(agent);
-    if (key && KINDS.includes(tree.nodes.get(key)?.kind)) sessions.set(agent.key, key);
-  }
-  return (name) => (person.has(name) ? 'you' : sessions.get(name) ?? byName.get(name)?.key ?? null);
-}
-
-// The session tile key the relay wakes for a mail agent: its sessionKey when it names a Claude Code,
-// Codex or Gemini CLI session, else the Codex thread of an older mailbox (no tool, or Codex). A tool
-// Pleni does not know has no session here.
-function mailSessionKey(agent) {
-  if (typeof agent.sessionKey === 'string') return /^(?:claude|codex|gemini):./.test(agent.sessionKey) ? agent.sessionKey : null;
-  const codex = agent.tool === undefined || agent.tool === null || agent.tool === 'codex';
-  return codex && typeof agent.threadId === 'string' ? `codex:${agent.threadId}` : null;
-}
-
-// node.mail: { name, unread, since, wakes, toYou }: the tile's mail name, how many messages wait for
-// it and since when, whether the relay wakes it for them, and how many it sent the person that the
-// person has not read. A tile with two mail names adds them up.
-function addMailBox(node, agent, name) {
-  const unread = Number.isSafeInteger(agent.unread) && agent.unread > 0 ? agent.unread : 0;
-  const since = unread ? time(agent.since) : null;
-  const box = node.mail ?? { name, unread: 0, since: null, wakes: false, toYou: 0 };
-  if (unread && !box.unread) box.name = name;
-  box.unread += unread;
-  if (since !== null && (box.since === null || since < box.since)) box.since = since;
-  box.wakes ||= agent.wakes === true;
-  box.toYou += agent.toYou ?? 0;
-  node.mail = box;
-}
-
-// A message lights the tree lines from sender to receiver when one is above the other on the map,
-// else a line of its own across the map, one for each two tiles, whichever of them sent it.
-function lightMail(pairs, lineage, from, to, at, label) {
+function lightWakePath(pairs, lineage, from, to, at, label) {
   const below = lineage(to).indexOf(from);
   if (below !== -1) {
     for (const [upper, lower] of hops([to, ...lineage(to).slice(0, below + 1)])) lightNewer(pairs, upper, lower, { dir: 'down', at, label });
@@ -1512,10 +1302,7 @@ function lightMail(pairs, lineage, from, to, at, label) {
   const above = lineage(from).indexOf(to);
   if (above !== -1) {
     for (const [upper, lower] of hops([from, ...lineage(from).slice(0, above + 1)])) lightNewer(pairs, upper, lower, { dir: 'up', at, label });
-    return;
   }
-  const [upper, lower] = from < to ? [from, to] : [to, from];
-  lightNewer(pairs, upper, lower, { dir: from === upper ? 'down' : 'up', at, label });
 }
 
 // lightPair for records that are not sorted with what already lit the line: an older one changes nothing.
@@ -1524,24 +1311,6 @@ function lightNewer(pairs, upper, lower, record) {
   const last = record.dir === 'down' ? pair?.lastDown : pair?.lastUp;
   if (last != null && last > record.at) return;
   lightPair(pairs, upper, lower, record);
-}
-
-// The mail names that are the person's: the relay's owner_name, "Owner" and the name in Settings.
-export function personMailKeys(settings, owner) {
-  return [...new Set(['owner', mailKey(settings?.displayName), mailKey(owner)].filter(Boolean))];
-}
-
-// The folder name agent-mail.ps1 makes from a name: small letters, each run of other marks one '-'.
-function mailKey(name) {
-  if (typeof name !== 'string') return '';
-  const clean = name.replace(/\s+/g, ' ').trim().replace(/^[*_`"' ]+|[*_`"' ]+$/g, '');
-  return clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-}
-
-function nameList(names) {
-  if (names.length <= 1) return names[0] ?? 'Someone';
-  if (names.length > 3) return `${names.slice(0, 3).join(', ')} and others`;
-  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
 function errorEvents(sessionNodes, ctx) {

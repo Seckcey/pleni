@@ -174,7 +174,6 @@ test('an HQ is read with its project mailboxes, and a missing one is that projec
       C3: { id: 'C3', target: 'codex', state: 'failed', items: ['x'], started_utc: at + 30, finished_utc: at + 31, thread_id: THREAD },
       C4: { id: 'C4', target: 'codex', state: 'abandoned', items: [], started_utc: at + 40, thread_id: THREAD },
     },
-    mail_dispatches: { M1: { id: 'M1', agent: 'sergeant-ada', name: 'Sergeant Ada', state: 'completed', items: ['a'], started_utc: at + 10, finished_utc: at + 20 } },
   }));
 
   const state = createMailboxesSource({ root: hq }).poll();
@@ -184,7 +183,6 @@ test('an HQ is read with its project mailboxes, and a missing one is that projec
   assert.equal(state.relay.plannerKey, ORCH);
   assert.deepEqual(state.relay.wakes, [
     { key: null, name: null, at: (at + 120) * 1000, endAt: null, running: true, count: 1, planner: true, threadId: THREAD },
-    { key: 'sergeant-ada', name: 'Sergeant Ada', at: (at + 10) * 1000, endAt: (at + 20) * 1000, running: false, count: 1 },
     { key: null, name: null, at: at * 1000, endAt: (at + 60) * 1000, running: false, count: 2, planner: true, threadId: THREAD },
   ], 'a wake that never reached the thread is left out');
   assert.deepEqual(state.hq.skipped, []);
@@ -208,7 +206,7 @@ test('an HQ is read with its project mailboxes, and a missing one is that projec
   const lone = source.poll();
   assert.equal(lone.hq, null, 'no longer an HQ');
   assert.equal(Object.hasOwn(lone.relay, 'plannerKey'), false);
-  assert.deepEqual(lone.relay.wakes.map((w) => w.key), ['sergeant-ada'], 'a lone mailbox lists only its mail wakes');
+  assert.deepEqual(lone.relay.wakes, [], 'a lone mailbox has no HQ wakes');
 });
 
 test('a lone mailbox reads exactly as it always did', (t) => {
@@ -220,23 +218,6 @@ test('a lone mailbox reads exactly as it always did', (t) => {
   const wrapped = createMailboxesSource({ root, now }).poll();
   assert.deepEqual(wrapped, { ...createMailboxSource({ root, now }).poll(), hq: null });
   assert.equal(Object.hasOwn(wrapped.relay, 'plannerKey'), false, 'Pleni reads codex.json only in an HQ');
-});
-
-test('the Mail page gets every mailbox\'s mail in an HQ, each message with its mailbox', (t) => {
-  const { dir, hq } = writeHq(t, (base) => [{ id: 'notes', name: 'Notes', mailbox: path.join(base, 'notes') }]);
-  writeMailbox(path.join(dir, 'notes'));
-  write(hq, 'mail/ada/new/20261018-154000-000-sergeant-ada-0a1b2c.md', 'From: Sergeant Ada\nTo: Ada\n\nFrom HQ.');
-  write(path.join(dir, 'notes'), 'mail/ada/new/20261018-155000-000-sergeant-bo-0a1b2d.md', 'From: Sergeant Bo\nTo: Ada\n\nFrom Notes.');
-  const source = createMailboxesSource({ root: hq });
-  source.poll();
-  const messages = source.mail({ keys: ['ada'] });
-  assert.deepEqual(messages.map((m) => [m.id, m.box, m.boxName, m.fromName, m.text]), [
-    ['notes:ada/new/20261018-155000-000-sergeant-bo-0a1b2d.md', 'notes', 'Notes', 'Sergeant Bo', 'From Notes.'],
-    ['ada/new/20261018-154000-000-sergeant-ada-0a1b2c.md', 'hq', 'HQ', 'Sergeant Ada', 'From HQ.'],
-  ]);
-  const lone = createMailboxesSource({ root: path.join(dir, 'notes') });
-  lone.poll();
-  assert.equal(lone.mail({ keys: ['ada'] })[0].box, undefined, 'a lone mailbox\'s messages keep their shape');
 });
 
 // ---- the map ----
@@ -389,7 +370,7 @@ test('the snapshot lists HQ and its project mailboxes, never a folder', () => {
 });
 
 test('a lone mailbox keeps its keys and tree', () => {
-  const s = snap({ mailbox: mailbox({ coordinator: NOTES_LEAD }), settings: { sources: { mailbox: { enabled: true, planner: ORCH } } } });
+  const s = snap({ mailbox: mailbox({ coordinator: NOTES_LEAD }), settings: { people: { relay: { reportsTo: ORCH } } } });
   assert.equal(node(s, 'relay').parent, ORCH);
   assert.equal(node(s, 'relay').title, 'Relay');
   assert.equal(node(s, NOTES_LEAD).parent, 'relay');
@@ -398,16 +379,13 @@ test('a lone mailbox keeps its keys and tree', () => {
   assert.deepEqual(s.attention.filter((a) => a.kind === 'question').map((a) => [a.key, a.text]), [['task:T-1', 'Split the service has a question that is holding up work.']]);
 });
 
-test('the orchestrator comes from HQ\'s relay, else from Settings', () => {
-  const settings = { sources: { mailbox: { enabled: true, planner: OTHER_PLANNER } } };
-  // The thread HQ's relay wakes wins over the planner in Settings.
-  assert.deepEqual(kids(snap({ settings }), ORCH), ['relay', 'project:Notes', 'project:Shop']);
-  // Without .relay/codex.json, the planner in Settings is the orchestrator, by key or by name.
-  const fallback = snap({ settings, mailbox: hqState({ plannerKey: null }) });
-  assert.deepEqual(kids(fallback, OTHER_PLANNER), ['relay', 'project:Notes', 'project:Shop']);
-  assert.equal(node(fallback, ORCH).parent, 'you');
-  const byName = snap({ settings: { sources: { mailbox: { enabled: true, planner: 'old plan' } } }, mailbox: hqState({ plannerKey: null }) });
-  assert.equal(node(byName, 'relay').parent, OTHER_PLANNER);
+test('the orchestrator comes from HQ\'s relay and missing planners fall back cleanly', () => {
+  assert.deepEqual(kids(snap(), ORCH), ['relay', 'project:Notes', 'project:Shop']);
+  const noPlanner = snap({ mailbox: hqState({ plannerKey: null }) });
+  assert.deepEqual(['relay', 'project:Notes', 'project:Shop'].map((key) => node(noPlanner, key).parent), ['you', 'you', 'you']);
+  assert.equal(node(noPlanner, ORCH).parent, 'you');
+  const moved = snap({ settings: { people: { relay: { reportsTo: OTHER_PLANNER } } }, mailbox: hqState({ plannerKey: null }) });
+  assert.equal(node(moved, 'relay').parent, OTHER_PLANNER);
   // An orchestrator that is not on the map leaves HQ's relay and the project tiles under you.
   const gone = snap({ mailbox: hqState({ plannerKey: 'codex:bbbbbbbb-0000-4000-8000-0000000000ff' }) });
   assert.deepEqual(['relay', 'project:Notes', 'project:Shop'].map((key) => node(gone, key).parent), ['you', 'you', 'you']);
@@ -456,7 +434,7 @@ test('with AI tool tiles, the orchestrator hangs under Codex and the project til
 });
 
 test('a project mailbox that cannot be read is its own error, and the others go on', () => {
-  const gone = { ok: false, error: 'Pleni could not find the mailbox folder.', root: '/home/ada/gone', name: 'gone', tasks: [], events: [], notes: [], relay: null, mail: null };
+  const gone = { ok: false, error: 'Pleni could not find the mailbox folder.', root: '/home/ada/gone', name: 'gone', tasks: [], events: [], notes: [], relay: null };
   const projects = [
     { id: 'notes', name: 'Notes', mailbox: mailbox({ name: 'notes', coordinator: NOTES_LEAD }) },
     { id: 'gone', name: 'Gone', mailbox: gone },
@@ -528,36 +506,10 @@ test('the orchestrator\'s wakes light the line between it and HQ\'s relay', () =
   assert.deepEqual(away.events.filter((e) => e.kind === 'wake').map((e) => [e.to, e.toName])[0], [null, 'the orchestrator']);
 });
 
-test('mail names belong to their own mailbox, and the person\'s mail adds up across them', () => {
-  const lead = (key, name, threadId, unread) => ({ key, name, unread, since: unread ? NOW - 5 * MIN : null, wakes: true, threadId });
-  const ada = { key: 'ada', name: 'Ada', unread: 1, since: NOW - 4 * MIN, wakes: false, threadId: null };
-  const hqMail = {
-    owner: 'Ada',
-    agents: [ada, lead('planner', 'Planner', THREAD, 1)],
-    messages: [{ to: 'ada', from: 'planner', fromName: 'Planner', at: NOW - 4 * MIN, unread: true, text: 'From HQ.' }],
-  };
-  const notesMail = {
-    owner: 'Ada',
-    // The same name as in HQ, but this mailbox's planner is another thread.
-    agents: [{ ...ada, since: NOW - 2 * MIN }, lead('planner', 'Planner', OTHER_PLANNER.slice('codex:'.length), 0)],
-    messages: [{ to: 'ada', from: 'planner', fromName: 'Planner', at: NOW - 2 * MIN, unread: true, text: 'From Notes.' }],
-  };
-  const projects = [{ id: 'notes', name: 'Notes', mailbox: mailbox({ name: 'notes', coordinator: NOTES_LEAD, mail: notesMail }) }];
-  const s = snap({ mailbox: hqState({ projects, mail: hqMail }) });
-  assert.deepEqual(node(s, ORCH).mail, { name: 'Planner', unread: 1, since: NOW - 5 * MIN, wakes: true, toYou: 1 });
-  assert.deepEqual(node(s, OTHER_PLANNER).mail, { name: 'Planner', unread: 0, since: null, wakes: true, toYou: 1 });
-  assert.deepEqual(s.mail, { name: 'Ada', unread: 2, lastAt: NOW - 2 * MIN });
-  assert.deepEqual(node(s, 'you').mail, { name: 'Ada', unread: 2, since: NOW - 4 * MIN, wakes: false, toYou: 0 });
-  assert.deepEqual(s.attention.filter((a) => a.kind === 'mail').map((a) => [a.key, a.text]), [
-    [OTHER_PLANNER, 'Old plan sent you mail: From Notes.'],
-    [ORCH, 'Orchestrator sent you mail: From HQ.'],
-  ]);
-});
-
-test('a coordinator a project\'s relay names is that project\'s, whatever Settings say', () => {
-  const s = snap({ settings: { sources: { mailbox: { enabled: true, coordinator: NOTES_LEAD } } } });
+test('a coordinator a project\'s relay names is that project\'s and one session coordinates one box at most', () => {
+  const s = snap({ mailbox: hqState({ coordinator: NOTES_LEAD }) });
   assert.equal(node(s, NOTES_LEAD).parent, 'relay:notes');
-  assert.deepEqual(kids(s, 'relay'), ['mailbox:T-0/W1'], 'HQ has no coordinator then, so its worker hangs under its relay');
+  assert.deepEqual(kids(s, 'relay'), ['mailbox:T-0/W1'], 'HQ cannot take a project coordinator, so its worker hangs under its relay');
   // Two project relays that name one coordinator: the first project keeps it.
   const twice = snap({ mailbox: hqState({ projects: [
     { id: 'notes', name: 'Notes', mailbox: mailbox({ name: 'notes', coordinator: NOTES_LEAD }) },
@@ -583,7 +535,7 @@ test('the store reads an HQ folder end to end, and a project relay keeps no sess
   ]);
   writeMailbox(path.join(dir, 'notes'), { coordinator: NOTES_LEAD });
   write(hq, '.relay/codex.json', json({ thread_id: THREAD }));
-  const settings = cleanSettings({ sources: { mailbox: { enabled: true, root: hq }, claude: { enabled: false }, codex: { enabled: false }, grok: { enabled: false }, kimi: { enabled: false }, gemini: { enabled: false }, antigravity: { enabled: false } } });
+  const settings = cleanSettings({ sources: { mailbox: { enabled: true, root: hq }, claude: { enabled: false }, codex: { enabled: false }, grok: { enabled: false }, antigravity: { enabled: false } } });
   // Just after the worker run started (2026-10-12 16:00 UTC), so it is recent.
   const store = createStore({ settings, roots: { mailbox: hq }, now: () => Date.UTC(2026, 9, 12, 16, 30) });
   t.after(() => store.close());

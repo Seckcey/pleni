@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="Pleni shows your Claude Code, Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI sessions, their helpers and the hand-offs between them, live on this computer.">
+<meta name="description" content="Pleni shows your Claude Code, Codex, Grok and Antigravity CLI sessions, their helpers and the hand-offs between them, live on this computer.">
 <title>Pleni</title>
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/brand/favicon-on-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
@@ -31,10 +31,8 @@
       <li><a href="#/list" data-view="list">List</a></li>
       <li><a href="#/projects" data-view="projects">Projects</a></li>
       <li><a href="#/activity" data-view="activity">Activity</a></li>
-      <li id="nav-mail" hidden><a href="#/mail" data-view="mail">Mail<span class="nav-count" id="nav-mail-count" hidden></span></a></li>
       <li id="nav-tasks" hidden><a href="#/tasks" data-view="tasks">Tasks</a></li>
       <li id="nav-pulls" hidden><a href="#/pulls" data-view="pulls">Pull requests</a></li>
-      <li id="nav-cloud"><a href="#/cloud" data-view="cloud">Cloud</a></li>
       <li><a href="#/settings" data-view="settings">Settings</a></li>
     </ul>
   </nav>
@@ -143,17 +141,6 @@
     <div id="feed"></div>
   </section>
 
-  <section class="view" id="view-mail" aria-labelledby="mail-title" hidden>
-    <div class="view-head">
-      <div>
-        <h1 id="mail-title" tabindex="-1">Mail</h1>
-        <p class="meta" id="mail-meta"></p>
-      </div>
-    </div>
-    <div class="chips" id="mail-filters" role="group" aria-label="Show"></div>
-    <div id="mail"></div>
-  </section>
-
   <section class="view" id="view-tasks" aria-labelledby="tasks-title" hidden>
     <div class="view-head">
       <div>
@@ -175,21 +162,11 @@
     <div id="pulls"></div>
   </section>
 
-  <section class="view" id="view-cloud" aria-labelledby="cloud-title" hidden>
-    <div class="view-head">
-      <div>
-        <h1 id="cloud-title" tabindex="-1">Cloud</h1>
-        <p class="meta" id="cloud-meta"></p>
-      </div>
-    </div>
-    <div id="cloud"></div>
-  </section>
-
   <section class="view" id="view-settings" aria-labelledby="settings-title" hidden>
     <div class="view-head">
       <div>
         <h1 id="settings-title" tabindex="-1">Settings</h1>
-        <p class="meta">These settings change what Pleni shows and which buttons it offers. They never change your sessions.</p>
+        <p class="meta">These settings change what Pleni shows and how the relay runs. They never change your sessions.</p>
         <p class="meta" id="settings-version"></p>
       </div>
     </div>

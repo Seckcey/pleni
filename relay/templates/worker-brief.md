@@ -7,7 +7,7 @@ You are a **worker** session, supervised by the **coordinator**. You never talk 
 - **Branch:** claude/<TASK-ID>   (already created, or made by the launcher for a start request with New worktree: yes; do not create or switch branches)
 - **Base commit:** <sha>   (needed for New worktree: yes)
 - **Model and effort:** <model>, <effort>   (why: <one line>)
-- **Tool:** claude | codex | gemini | antigravity   (only a tool that worker_tools in bin\relay-settings.json lists)
+- **Tool:** claude | codex | gemini | antigravity | grok   (only a tool that worker_tools in bin\relay-settings.json lists)
 
 ## Read first
 - `<worktree>\AGENTS.md` (and any CLAUDE.md / docs it names)

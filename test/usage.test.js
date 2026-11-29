@@ -35,8 +35,6 @@ function setup(t, { settings = {}, ...options } = {}) {
     claudeDesktop: path.join(dir, 'desktop'),
     codex: path.join(dir, 'codex'),
     grok: path.join(dir, 'grok'),
-    kimi: path.join(dir, 'kimi'),
-    gemini: path.join(dir, 'gemini'),
     antigravity: path.join(dir, 'antigravity'),
   };
   for (const root of Object.values(roots)) fs.mkdirSync(root, { recursive: true });
@@ -350,69 +348,6 @@ test('Grok: a file caught half-written is tried again later', async (t) => {
   assert.equal((await usage.read({ fresh: true })).tools.grok.today.total, 10);
 });
 
-// ---- Kimi Code ----
-
-const record = (time, over = {}) => ({ type: 'usage.record', agentId: 'main', model: 'kimi-x', usage: { inputOther: 10, output: 5, inputCacheRead: 100, inputCacheCreation: 20 }, usageScope: 'turn', time, ...over });
-const wire = (roots, session, agent) => path.join(roots.kimi, 'sessions', 'wd_app_0123456789ab', `session_${session}`, 'agents', agent, 'wire.jsonl');
-const KIMI = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
-
-test('Kimi Code: only usage records count, helpers count, and a repeated record counts once', async (t) => {
-  const { roots, usage } = setup(t);
-  put(wire(roots, KIMI, 'main'), [
-    record(at(10, 9)),
-    record(at(10, 9)),
-    record(at(10, 10), { usage: { inputOther: 1, output: 2, inputCacheRead: 3, inputCacheCreation: 4 } }),
-    { type: 'step.end', time: at(10, 10), usage: { inputOther: 999, output: 999, inputCacheRead: 999, inputCacheCreation: 999 } },
-    { type: 'llm.request', time: at(10, 10), model: 'kimi-x' },
-    record(at(9, 22), { usageScope: 'session' }),
-  ]);
-  put(wire(roots, KIMI, 'agent-0'), record(at(10, 9), { agentId: 'agent-0' }));
-  const { tools } = await usage.read();
-  // main: 10/5/100/20 once, plus 1/2/3/4; helper: 10/5/100/20 (same time, other agent: its own record).
-  assert.deepEqual(tools.kimi.today, tokens(21, 12, 203, 44));
-  assert.deepEqual(tools.kimi.days[5], { date: '2026-06-09', ...tokens(10, 5, 100, 20) });
-  assert.equal(tools.kimi.limits, null);
-});
-
-// ---- Gemini CLI ----
-
-const GEMINI = '5b6c7d8e-0000-4000-8000-000000000001';
-const geminiTokens = (over = {}) => ({ input: 110, output: 5, cached: 100, thoughts: 3, tool: 2, total: 120, ...over });
-const geminiReply = (id, when, tokens = geminiTokens()) => ({ id, timestamp: when, type: 'gemini', content: 'SECRET-WORDS', model: 'gemini-x', tokens });
-const chatFile = (roots, name, folder = 'project') => path.join(roots.gemini, 'tmp', folder, 'chats', name);
-
-test('Gemini CLI: each reply counts once, helpers and older .json files count, and cached tokens are taken out', async (t) => {
-  const { roots, usage } = setup(t);
-  const name = `session-2026-06-10T09-00-${GEMINI.slice(0, 8)}.jsonl`;
-  put(chatFile(roots, name), [
-    { sessionId: GEMINI, projectHash: 'a'.repeat(64), startTime: iso(10, 8), lastUpdated: iso(10, 8) },
-    { id: 'u1', timestamp: iso(10, 9), type: 'user', content: [{ text: 'SECRET-WORDS' }] },
-    geminiReply('g1', iso(10, 9), geminiTokens({ output: 1 })),
-    geminiReply('g1', iso(10, 9)), // the same reply written again, with its final numbers
-    geminiReply('g2', iso(9, 22), { input: 20, output: 4, cached: 0, total: 24 }),
-    { $set: { lastUpdated: iso(10, 9) } },
-    { $set: { messages: [geminiReply('g3', iso(10, 10), { input: 50, output: 10, cached: 40, total: 60 })] } },
-  ]);
-  // A copy of the same session in an older project folder named by a hash counts once.
-  put(chatFile(roots, name, 'f'.repeat(64)), geminiReply('g1', iso(10, 9)));
-  // A helper, and an older one-object session file.
-  put(chatFile(roots, `${GEMINI}/helper-1.jsonl`), geminiReply('h1', iso(10, 11), { input: 7, output: 3, cached: 0, total: 10 }));
-  put(chatFile(roots, 'session-2026-06-08T09-00-6c7d8e9f.json'), JSON.stringify({ sessionId: '6c7d8e9f-0000-4000-8000-000000000002', messages: [geminiReply('o1', iso(8, 9), { input: 30, output: 6, cached: 10, total: 36 })] }));
-  // Other files are never read.
-  put(path.join(roots.gemini, 'tmp', 'project', 'logs.jsonl'), geminiReply('x1', iso(10, 9)));
-  put(chatFile(roots, 'notes.jsonl'), geminiReply('x2', iso(10, 9)));
-  const { tools } = await usage.read();
-  // g1: 110 sent less 100 from memory, plus 2 for tool use = 12; 5 written back plus 3 thinking = 8.
-  // g3: 10 and 10, with 40 from memory. h1: 7 and 3.
-  assert.deepEqual(tools.gemini.today, tokens(29, 21, 140, 0));
-  assert.deepEqual(tools.gemini.days[5], { date: '2026-06-09', ...tokens(20, 4, 0, 0) });
-  assert.deepEqual(tools.gemini.days[4], { date: '2026-06-08', ...tokens(20, 6, 10, 0) });
-  assert.equal(tools.gemini.on, true);
-  assert.equal(tools.gemini.limits, null);
-  assert.equal(tools.gemini.error, null);
-  assert.equal(tools.gemini.atLeast, false);
-});
-
 // ---- Antigravity CLI ----
 
 test('Antigravity CLI: its files hold no token counts, so nothing is counted and nothing is read', async (t) => {
@@ -420,13 +355,13 @@ test('Antigravity CLI: its files hold no token counts, so nothing is counted and
   // A transcript with numbers that look like tokens: Pleni must not make them up into a count.
   const transcript = path.join(roots.antigravity, 'brain', '5b6c7d8e-0000-4000-8000-0000000000aa', '.system_generated', 'logs', 'transcript.jsonl');
   put(transcript, { step_index: 0, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: iso(10, 9), content: 'SECRET-WORDS', usage: { input_tokens: 500, output_tokens: 50 } });
-  // A Gemini CLI log, to show that the spies see what Pleni reads.
-  put(path.join(roots.gemini, 'tmp', 'project', 'chats', 'session-2026-06-10T09-00-5b6c7d8e.jsonl'), { id: 'g1', timestamp: iso(10, 9), type: 'gemini', tokens: { input: 1, output: 1 } });
+  // A Claude Code log, to show that the spies see what Pleni reads.
+  put(path.join(roots.claude, 'projects', 'p', '5b6c7d8e-0000-4000-8000-000000000001.jsonl'), claudeLine({ id: 'c1' }));
   const spies = ['open', 'readFile', 'readdir'].map((name) => t.mock.method(fs.promises, name));
   const { tools } = await usage.read();
   const looked = spies.flatMap((spy) => spy.mock.calls.map((c) => String(c.arguments[0])));
   for (const spy of spies) spy.mock.restore();
-  assert.ok(looked.some((file) => file.startsWith(roots.gemini)));
+  assert.ok(looked.some((file) => file.startsWith(roots.claude)));
   assert.equal(looked.some((file) => file.startsWith(roots.antigravity)), false, 'no Antigravity CLI file or folder is read');
   const a = tools.antigravity;
   assert.equal(a.on, true);
@@ -437,7 +372,7 @@ test('Antigravity CLI: its files hold no token counts, so nothing is counted and
   assert.deepEqual(a.today, tokens(0, 0, 0, 0));
   assert.deepEqual(a.week, tokens(0, 0, 0, 0));
   assert.deepEqual(a.days.map((d) => d.date), DAYS);
-  assert.equal(tools.gemini.counted, true);
+  assert.equal(tools.claude.counted, true);
   // Without its folder, the card says so in plain words.
   fs.rmSync(roots.antigravity, { recursive: true });
   const gone = (await usage.read({ fresh: true })).tools.antigravity;
@@ -500,60 +435,34 @@ test('a read that has to stop early says at least', async (t) => {
 test('a tool that is off is not read, and a missing folder gets a plain message', async (t) => {
   const { roots, usage } = setup(t, { settings: { sources: { codex: { enabled: false } } } });
   put(rollout(roots, 10, ID_A), [meta(iso(10, 8)), count(iso(10, 9), [10, 0, 1])]);
-  fs.rmSync(roots.kimi, { recursive: true });
+  fs.rmSync(roots.grok, { recursive: true });
   const { tools } = await usage.read();
   assert.equal(tools.codex.on, false);
   assert.equal(tools.codex.today.total, 0);
   assert.equal(tools.codex.days.length, 7);
-  assert.equal(tools.kimi.on, true);
-  assert.match(tools.kimi.error, /Kimi Code/);
+  assert.equal(tools.grok.on, true);
+  assert.match(tools.grok.error, /Grok/);
   assert.equal(tools.claude.error, null);
   const nowhere = createUsage({ getRoots: () => ({}), getSettings: () => cleanSettings({}), now: () => NOW });
   const none = (await nowhere.read()).tools;
-  for (const name of ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity']) assert.match(none[name].error, /does not know where/);
+  for (const name of ['claude', 'codex', 'grok', 'antigravity']) assert.match(none[name].error, /does not know where/);
 });
 
-test('Claude Code limits come from the hook, and a hook that fails changes nothing', async (t) => {
-  const limits = { at: NOW, from: 'statusLine', plan: null, windows: [{ minutes: 300, usedPercent: 40, resetsAt: NOW + 1000 }] };
-  const good = setup(t, { claudeLimits: async () => limits });
-  assert.deepEqual((await good.usage.read()).tools.claude.limits, limits);
-  const bad = setup(t, { claudeLimits: () => { throw new Error('no'); } });
-  const { tools } = await bad.usage.read();
-  assert.equal(tools.claude.limits, null);
-  assert.equal(tools.claude.error, null);
-});
-
-test('the demo answers in the same shape, with limits for Claude Code and Codex only', () => {
+test('the demo answers in the same shape, with limits for Codex only', () => {
   const demo = demoUsage(NOW);
-  assert.deepEqual(Object.keys(demo.tools), ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity']);
+  assert.deepEqual(Object.keys(demo.tools), ['claude', 'codex', 'grok', 'antigravity']);
   assert.equal(demo.at, NOW);
-  assert.equal(demo.tools.claude.limits.from, 'statusLine');
+  assert.equal(demo.tools.claude.limits, null);
   assert.equal(demo.tools.codex.limits.from, 'files');
   assert.equal(demo.tools.grok.limits, null);
-  assert.equal(demo.tools.kimi.limits, null);
-  assert.equal(demo.tools.gemini.limits, null);
   // Pleni counts no tokens for Antigravity CLI, in the demo too.
   assert.equal(demo.tools.antigravity.limits, null);
   assert.equal(demo.tools.antigravity.counted, false);
   assert.equal(demo.tools.antigravity.week.total, 0);
-  assert.equal(demo.tools.gemini.counted, true);
   for (const tool of Object.values(demo.tools)) {
     assert.deepEqual(tool.days.map((d) => d.date), DAYS);
     assert.equal(tool.week.total, tool.days.reduce((n, d) => n + d.total, 0));
     assert.equal(tool.today.total, tool.today.input + tool.today.output + tool.today.cacheWrite);
   }
   assert.deepEqual(demoUsage(NOW), demo);
-});
-
-test('Claude Code limits are read again on every call, also while the rest is reused', async (t) => {
-  let percent = 10;
-  const { usage, clock } = setup(t, { claudeLimits: () => ({ at: NOW, from: 'statusLine', plan: null, windows: [{ minutes: 300, usedPercent: percent, resetsAt: NOW + 1000 }] }) });
-  const first = await usage.read();
-  assert.equal(first.tools.claude.limits.windows[0].usedPercent, 10);
-  assert.equal(await usage.read(), first, 'nothing changed, so the same answer');
-  percent = 55;
-  clock.now += 5 * 1000;
-  const again = await usage.read();
-  assert.equal(again.tools.claude.limits.windows[0].usedPercent, 55);
-  assert.equal(again.at, first.at, 'the token counts are still the reused ones');
 });

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readHqProjects } from './sources/mailbox.js';
 
-export const DISPATCH_TOOLS = Object.freeze(['claude', 'codex', 'gemini', 'grok', 'kimi']);
+export const DISPATCH_TOOLS = Object.freeze(['codex', 'claude', 'antigravity', 'grok']);
 export const DISPATCH_PRIORITIES = Object.freeze(['1', '2', '3', '4', '5']);
 export const DISPATCH_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
