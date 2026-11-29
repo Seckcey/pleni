@@ -24,12 +24,16 @@ team can run with the app closed (see [Agent mail](#agent-mail-optional) and
 [Agents in any AI tool](#agents-in-any-ai-tool)). If you allow it, the planner can also ask for a
 new agent (see [New agents](#new-agents)).
 
-Pleni shows all of this on its map: planner -> relay -> coordinator -> workers. To see it, turn on
-the mailbox in Pleni's **Settings** and choose the mailbox folder.
+Pleni shows all of this on its map: planner -> relay -> coordinator -> workers. When you run Pleni
+from a clone of this repository (`node bin/pleni.js`), Pleni sets up `./mailboxes/` automatically with
+five mailboxes (`hq`, `codex`, `claude`, `antigravity`, and `grok`), copies the relay's scripts,
+orders, and templates into each one, and writes each `bin\relay-settings.json` (while that mailbox's
+relay is not running). On Windows, **Settings → Orchestrator** shows each mailbox's status and lets
+you click **Start relay**, **Stop relay**, and **Clear halt** (stripping API billing keys from the
+relay's environment before starting Windows PowerShell on `bin\bridge-relay.ps1`).
 
-**The relay is separate from Pleni.** Pleni only reads files. The relay writes into the mailbox
-and starts AI tool sessions (Claude Code, Codex or Gemini CLI). Pleni never runs the relay, and the
-relay is not part of the `pleni` npm package. To use it, get it from this repository.
+You can also run the relay on its own in any mailbox folder using the standalone steps below. The
+relay is not part of the `pleni` npm package (`npx pleni`); get it from this repository.
 
 Made by 8 West Ventures, LLC.
 
@@ -44,6 +48,10 @@ Made by 8 West Ventures, LLC.
 - Only for workers in Codex or Gemini (optional, see [Workers in Codex or Gemini](#workers-in-codex-or-gemini-optional)):
   the `codex` command line signed in with ChatGPT, or Gemini CLI with a paid plan, and Git. The Codex
   command line must be from April 2026 or newer. An older one stops with an "update Codex" message.
+- Only for workers in Grok Build (optional, see [Grok Build workers](#grok-build-workers-optional)):
+  the `grok` command line signed in with your own Grok subscription, and Git. API billing keys
+  (`XAI_API_KEY`, `GROK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY`) are
+  removed for each worker run and restored afterwards, so Grok never bills an API key.
 - Only for a coordinator in Codex or Gemini CLI (optional, see
   [A coordinator in Codex or Gemini CLI](#a-coordinator-in-codex-or-gemini-cli-optional)):
   - For Codex: the `codex` command line from April 2026 or newer, signed in with ChatGPT. Set up
@@ -74,6 +82,7 @@ Made by 8 West Ventures, LLC.
 | `tests\stub-codex.js`               | The fake Codex that the test uses.                                             |
 | `tests\stub-gemini.js`              | The fake Gemini CLI that the test uses.                                        |
 | `tests\stub-agy.js`                 | The fake Antigravity CLI that the test uses.                                   |
+| `tests\stub-grok.js`                | The fake Grok CLI that the test uses.                                          |
 | `templates\`                        | Blank task files: assignment, status, questions, answers, handoff, review, and a worker's brief, start request and report. Also `agent-request.md`, a request for a new agent (see [New agents](#new-agents)). |
 | `agents\`                           | Requests for new agents, and the relay's answers. You make this folder only if you turn on new agents. |
 | `PROTOCOL.md`                       | The rules everyone follows. In a mailbox it is called `README.md`.             |
@@ -121,12 +130,13 @@ its top.
 | `worktrees_dir` | The folder where workers work. A worker starts only inside it. Leave it out to use `<projects_dir>\_worktrees\claude`. |
 | `owner_name`    | Your name, for the relay's notes: "Any other command needs Ada", and the tag `NEEDS-ADA`. Leave it out and they say "the owner" and `NEEDS-OWNER`. |
 | `codex_exe`     | For the Codex wake, Codex workers and a Codex coordinator: the full path of the Codex command. Leave it out to use `codex` from your PATH. |
-| `worker_tools`  | The AI tools that may run workers: a list from `"claude"`, `"codex"`, `"gemini"` and `"antigravity"`. Leave it out for `["claude"]`. See [Workers in Codex or Gemini](#workers-in-codex-or-gemini-optional) and [Antigravity workers](#antigravity-workers-off-by-default). |
+| `worker_tools`  | The AI tools that may run workers: a list from `"claude"`, `"codex"`, `"gemini"`, `"antigravity"`, and `"grok"`. Leave it out for `["claude"]`. See [Workers in Codex or Gemini](#workers-in-codex-or-gemini-optional), [Antigravity workers](#antigravity-workers-off-by-default), and [Grok Build workers](#grok-build-workers-optional). |
 | `claude_exe`    | The full path of Claude Code for workers. Leave it out to use `%APPDATA%\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe`. |
 | `gemini_exe`    | For Gemini workers and a Gemini CLI coordinator: the full path of Gemini CLI. Leave it out to use `gemini` from your PATH. |
 | `start_requests` | `true` or `false`: whether the relay starts workers for the start requests (`W<n>-start.md`) that a coordinator writes. Leave it out and they are on for a Codex or Gemini CLI coordinator, and off for a Claude Code one. Write `true` or `false` without quotes. See [Start requests](#start-requests). |
 | `antigravity_exe` | Only for Antigravity workers: the full path of Antigravity CLI. Leave it out to use `%LOCALAPPDATA%\agy\bin\agy.exe`, or `agy` from your PATH. |
 | `antigravity_sandbox` | Only for Antigravity workers: `true` runs their commands in Antigravity CLI's terminal sandbox (`--sandbox`). Leave it out, or `false`, to keep it off. |
+| `grok_exe`      | Only for Grok workers: the full path of Grok CLI (`.exe`, `.cmd`, or `.js`). Leave it out to use `%USERPROFILE%\.grok\bin\grok.exe`, or `grok` from your PATH. |
 | `codex_exec_args` | Only for the Codex wake and for a Codex agent with no profile: extra options for `codex exec`, one per entry, such as `["--sandbox", "workspace-write"]`. Options that turn the sandbox off are refused. |
 | `role`          | Only in HQ: `"hq"`. Then the relay also wakes the orchestrator for the projects in `projects`. Leave it out in every other mailbox. |
 | `projects`      | Only in HQ: the project mailboxes, each one `{ "id": "notes", "name": "Notes", "mailbox": "C:\\Users\\ada\\mailboxes\\notes" }`. The id is 1 to 40 small letters, digits or hyphens, and never `hq`. The mailbox is the full path of a folder that is there, and not HQ itself. The relay skips a bad entry and says why in `-Status` and `relay.log`. |
@@ -147,7 +157,7 @@ its top.
 | `relay_max_agent_usd_per_day` | How many dollars a day all Claude Code agents together may use, as Claude Code reports it. The usual number is 5. `0` means no cap. It works only while `enabled` is `true`. |
 | `agent_wakes_per_day` | How many agent turns a day all agents of one AI tool may take together, such as `{"gemini": 4}`. Gemini CLI keeps 4 unless you name it; any other tool you do not name has no total. `0` means no limit for that tool, so `{"gemini": 0}` takes the 4 away. A first turn of a new agent counts too. |
 | `relay_max_mail_hops` | How many turns the relay wakes in a row for agent mail, with no person in between, before it holds the mail. The usual number is 8, and the top is 99. `0` means no limit. See [Two agents that keep waking each other](#two-agents-that-keep-waking-each-other). |
-| `worker_runs_per_day`     | How many Codex, Gemini and Antigravity workers may start in one day, such as `{"codex": 12, "gemini": 4, "antigravity": 4}`. Those are the usual numbers. `0` means no limit. |
+| `worker_runs_per_day`     | How many Codex, Gemini, Antigravity, and Grok workers may start in one day, such as `{"codex": 12, "gemini": 4, "antigravity": 4, "grok": 12}`. Those are the usual numbers. `0` means no limit. |
 | `relay_max_worker_starts_per_day` | How many workers the relay may start a day for start requests. The usual number is 12. `0` means no limit. A number below 0 is a mistake: the relay keeps 12 and says so. |
 | `gemini_max_session_turns` | How many turns a Gemini worker, a Gemini CLI coordinator turn, or a Gemini CLI agent turn may take. The usual number is 30. `0` means no limit. Gemini CLI may skip this limit for a coordinator: see [the turn limit](#the-turn-limit-of-a-gemini-cli-coordinator). |
 
@@ -725,6 +735,7 @@ What each tool may do:
 | Codex  | `codex exec`, with your ChatGPT plan, in Codex's `workspace-write` sandbox. The launcher starts Codex without your `config.toml` and your command rules (`--ignore-user-config` and `--ignore-rules`), so their extra folders, MCP servers (add-on tools), hooks (commands Codex runs by itself at set moments) and command rules (your list of commands Codex may run without asking) do not apply. It still passes on your model (unless `-Model` is given), your Windows sandbox and your sign-in store. Its effort is always `-Effort`, or `xhigh` when none is given, as before, and never the effort in your `config.toml`. Every other `config.toml` setting, profiles included, does not apply. The Windows sandbox is the `sandbox` in the `[windows]` part of your `config.toml` (`elevated`, `unelevated` or `mxc`; the older `[features]` flags `elevated_windows_sandbox` and `experimental_windows_sandbox` also count). Codex has no sandbox on Windows without it, and then refuses the worker's commands and file edits, so set it up in Codex first; the worker's note says when it is not set up. The sign-in store is where Codex keeps your sign-in: `keyring` is Windows Credential Manager, and `auto` is the keyring when it works (the relay passes on only these two). It needs a Codex CLI from April 2026 or newer; an older one stops at once, and the worker's note says to update it. | The worktree and the task's `workers` folder. It cannot write in the folder where Git keeps the repository, so it cannot add a Git hook or change Git's settings. It does not commit: when it finishes, the launcher commits its changes, with no Git hooks. A reviewer works in the `workers` folder, so it can change only that folder. It can still read the worktree. | What the sandbox lets it run. The relay turns the sandbox's network off, and Codex's own web search too. Your own Codex settings and command rules do not add to what it may run. |
 | Gemini | `gemini -p`, with your Gemini login, and a policy that the relay writes for each run (`W<n>.gemini-policy.toml`). | The worktree and the `workers` folder. A reviewer: only its report. | Only `git status`, `diff`, `log`, `show` and `rev-parse`, `git add` and `commit` (not a reviewer), and `node <a script>`, without `>` or `>>`. Never push and the other git commands above, `npm`, `npx`, `node -e`, the web or MCP tools. |
 | Antigravity | `agy`, with your Google sign-in. Off by default: see [Antigravity workers](#antigravity-workers-off-by-default). | The worktree and the `workers` folder. A reviewer: only the `workers` folder. It does not commit: the launcher does. | Only what your own Antigravity settings allow. With no rule there, nothing. |
+| Grok | `grok --cwd <dir> -p <prompt> --output-format streaming-json`, with your Grok subscription (`XAI_API_KEY` and `GROK_API_KEY` removed). | The worktree and the `workers` folder. A reviewer: only the `workers` folder (with `--permission-mode plan`). Implementation runs do not commit: the launcher does. | Web search is disabled (`--disable-web-search`). Uses `--permission-mode acceptEdits` for implementation and `plan` for review. |
 
 A Gemini worker gets the whole brief in its prompt. It can read only its worktree and the task's
 `workers` folder, so the coordinator puts what it needs from the assignment into the brief.
@@ -874,6 +885,55 @@ A worker runs no checks unless you allow the commands, in your own Antigravity s
   `"read_file(/Users/ada/projects/_worktrees/claude)"`. Write the path the way Antigravity compares
   paths: without the drive letter (`C:`), and with `/`.
 - You can also add rules inside `agy`, with `/permissions`.
+
+## Grok Build workers (optional)
+
+With Grok workers on, the coordinator can start a worker in Grok Build (`grok`) with
+`-Tool grok`. Pleni's built-in `./mailboxes/` setup turns `"grok"` on automatically in
+`./mailboxes/hq` and `./mailboxes/grok`. In a standalone mailbox, add `"grok"` to `worker_tools`
+in `bin\relay-settings.json`.
+
+### Turn it on
+
+1. **Sign in.** Install Grok CLI (`grok`) and sign in with your Grok subscription. The relay
+   never reads, copies, or writes your login.
+2. **Strip API billing keys.** Before starting `grok`, the worker launcher removes `XAI_API_KEY`,
+   `GROK_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` from the child
+   environment and restores them afterwards, so Grok uses your subscription (`billing: "grok-own-login"`)
+   and never bills a pay-per-use API key. When Pleni starts a relay from **Settings → Orchestrator**,
+   it also strips API billing keys (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`,
+   `ANTHROPIC_AUTH_TOKEN`, `XAI_API_KEY`, `GROK_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`) from
+   the relay's environment.
+3. **Turn it on.** Add `"grok"` to `worker_tools` in `bin\relay-settings.json`, for example
+   `"worker_tools": ["claude", "grok"]`.
+4. **Show the relay the program,** if it is not `%USERPROFILE%\.grok\bin\grok.exe` and not on
+   your PATH: set `grok_exe` to its full `.exe`, `.cmd`, or `.js` path (a `.ps1` script is
+   refused; tests use `.js` with `node`).
+5. **Check the daily limit.** Unless you change `worker_runs_per_day` in `bin\cost-limits.json`
+   (for example `{"grok": 4}`), 12 Grok workers may start in one day (`0` means no limit).
+
+### What it may do
+
+The launcher starts `grok` without a window:
+
+```
+grok --cwd <dir> -p <prompt> --output-format streaming-json --permission-mode <acceptEdits|plan> --disable-web-search
+```
+
+- **Files and modes:** an implementation worker starts in the task worktree with
+  `--permission-mode acceptEdits`. A reviewer starts in the task's `workers` folder with
+  `--permission-mode plan` and writes only its report.
+- **Commits:** the worker is told not to run `git add` or `git commit`. When an implementation run
+  succeeds, the launcher commits its changes safely with no Git hooks and no file monitor (the same
+  helper Codex and Antigravity use), unless the run altered `.git`.
+- **Model and effort:** leave `-Model` out to use Grok's default model (Claude model names are
+  refused). Supported effort levels are `low`, `medium`, and `high`: `xhigh` (the default) runs as
+  `high`, and `max` is refused.
+- **What the relay writes down:** `W<n>.run.json` gets `tool` (`"grok"`), `billing`
+  (`"grok-own-login"`), `session_id` (when Grok reports one), `model`, `effort`, `tokens`,
+  `commit` (for implementation changes), and `state` (`succeeded`, `failed`, or
+  `failed (not signed in)`). `runs.md` lists `grok` in the Tool column. Grok reports no dollar
+  cost, so `-MaxBudgetUsd` does not apply.
 
 ## Agent mail (optional)
 
@@ -1710,7 +1770,7 @@ base commit lines:
 For the AI tool order, put this under the model and effort line:
 
 ```markdown
-- **Tool:** claude | codex | gemini | antigravity   (only a tool that worker_tools in bin\relay-settings.json lists)
+- **Tool:** claude | codex | gemini | antigravity | grok   (only a tool that worker_tools in bin\relay-settings.json lists)
 ```
 
 The brief's template (`templates\worker-brief.md`) has new words for start requests. Copy them by
@@ -1732,10 +1792,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File bin\bridge-relay-check.ps1
 ```
 
 It takes about 16 minutes. It builds fake mailboxes in your temp folder, runs the relay, agent mail
-and the worker launcher against them with a fake Claude, a fake Codex, a fake Gemini CLI and a fake
-Antigravity CLI, and removes them at the end. It covers a coordinator in Codex and in Gemini CLI,
-start requests and the guard on the relay's own files too. It never touches a real mailbox or a real session, and it costs nothing.
-It needs Git, for a fake worktree. Each pull request to this repository runs it on Windows too.
+and the worker launcher against them with a fake Claude (`tests\stub-claude.js`), a fake Codex
+(`tests\stub-codex.js`), a fake Gemini CLI (`tests\stub-gemini.js`), a fake Antigravity CLI
+(`tests\stub-agy.js`), and a fake Grok (`tests\stub-grok.js`), and removes them at the end. It
+covers a coordinator in Codex and in Gemini CLI, start requests, Grok subscription workers (with
+API billing keys stripped), and the guard on the relay's own files too. It never touches a real
+mailbox or a real session, and it costs nothing. It needs Git, for a fake worktree. Each pull
+request to this repository runs it on Windows too.
 
 The test sets two variables that only the test uses: `RELAY_TEST_GEMINI_POLICY_DIR` and
 `RELAY_TEST_CHANGE_POLICY`. The worker launcher reads them, and so does the relay for a Gemini CLI
@@ -1774,9 +1837,9 @@ The relay:
 - gives each coordinator turn a fixed list of commands it may run, and a list it may not. The
   coordinator may not change the relay's own files, and a worker may not push or merge. These
   lists are a guard, not a sealed box, so keep an eye on what the sessions do;
-- starts a worker in Codex, Gemini or Antigravity only when `worker_tools` lists that tool, never
-  more of them in a day than `worker_runs_per_day` allows, and a Gemini worker only with the relay's
-  own policy;
+- starts a worker in Codex, Gemini, Antigravity, or Grok only when `worker_tools` lists that
+  tool, never more of them in a day than `worker_runs_per_day` allows, strips API billing keys
+  for Claude, Codex, and Grok runs, and starts a Gemini worker only with the relay's own policy;
 - wakes Claude Code agents only while they have not used `relay_max_agent_usd_per_day` for the day
   (and the turns that already run could not use the rest of it), and Gemini CLI agents only up to
   `agent_wakes_per_day` in all;
@@ -1805,8 +1868,8 @@ the dollar caps (`--max-budget-usd` and the daily dollar cap) apply only to Clau
 Every coordinator turn, in any tool, counts toward `relay_max_wakes_per_day`. A Gemini CLI turn also
 has a turn limit that Gemini CLI may skip: see
 [the turn limit](#the-turn-limit-of-a-gemini-cli-coordinator). Workers that start for start requests
-count toward `relay_max_worker_starts_per_day`, and Codex, Gemini and Antigravity workers toward
-`worker_runs_per_day` as well.
+count toward `relay_max_worker_starts_per_day`, and Codex, Gemini, Antigravity, and Grok workers
+toward `worker_runs_per_day` as well.
 
 Each planner turn and each Codex agent turn the relay starts uses your ChatGPT plan. It gets a
 line in `.relay\dispatches.md` too, without a cost, because Codex does not report one. A planner
@@ -1818,7 +1881,7 @@ Every agent turn, in any tool, counts toward `relay_max_agent_wakes_per_day` and
 `relay_max_agent_usd_per_day`, not toward the coordinator's daily dollar cap. The first turn of a new
 agent counts like any other, and each new agent counts toward `relay_max_new_agents_per_day`.
 
-A Codex worker uses your ChatGPT plan too. A Gemini worker costs money for every run. An Antigravity
-worker uses your Google plan (or your Gemini API key, if you set Antigravity CLI up with one). Their
-lines in `runs.md` show the tokens they used, without a cost, because none of these tools reports
-one.
+A Codex worker uses your ChatGPT plan too. A Grok worker uses your Grok subscription (API billing
+keys are removed). A Gemini worker costs money for every run. An Antigravity worker uses your
+Google plan (or your Gemini API key, if you set Antigravity CLI up with one). Their lines in
+`runs.md` show the tokens they used, without a cost, because none of these tools reports one.

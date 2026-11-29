@@ -31,15 +31,16 @@ body:
         - The map
         - The list
         - Activity
-        - Projects, Usage, Pull requests or Cloud
-        - Tasks, Mail and the mailbox relay
+        - Projects, Usage or Pull requests
+        - Tasks, the task window and the mailbox relay
+        - Settings, then Orchestrator (planner, coordinator and relay)
         - The Models page
         - The session side panel
         - Settings
-        - Buttons that act (Send, Answer questions, Roll over, Open in PowerShell)
+        - Buttons that act (Send, Answer questions, New agent, Open in PowerShell)
         - Reading Claude Code sessions
         - Reading Codex sessions
-        - Reading Grok, Kimi Code, Gemini CLI or Antigravity CLI sessions
+        - Reading Grok or Antigravity CLI sessions
         - Opening Pleni from another device
         - Something else
     validations:

@@ -9,30 +9,32 @@ result on GitHub.
 Description (under 350 characters):
 
 ```text
-Watch your Claude Code, Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI sessions and their hand-offs live in your browser. Send messages, answer questions, and open it from your phone. Local-first, zero dependencies, read-only until you turn on a button. Plenipo's browser edition, by 8 West Ventures, LLC.
+Local-first command center for your OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build sessions. See every agent and hand-off live, dispatch tasks, and steer them from your browser. Subscription-only: no API keys. Zero dependencies. Plenipo's browser edition, by 8 West Ventures, LLC.
 ```
 
 Website: <https://getplenipo.com>
 
-Topics (20, GitHub's limit):
+Topics (20, GitHub's limit). They match the `keywords` in `package.json`:
 
 ```text
-plenipo claude-code codex ai-agents multi-agent agent-orchestration local-first developer-tools dashboard observability nodejs zero-dependencies browser sub-agents openai-codex grok kimi-code gemini-cli antigravity-cli
+plenipo ai-agents multi-agent agent-orchestration agent-swarm coding-agents ai-coding claude-code openai-codex codex grok antigravity-cli gemini dashboard local-first zero-dependencies developer-tools observability sub-agents nodejs
 ```
 
 Topics should describe what Pleni really is and does. They help people find related
 repositories; they do not promise any ranking. See
 [GitHub's topic guidance](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/classifying-your-repository-with-topics).
 
-To apply the About section from a terminal:
+To apply the About section from a terminal, take the old topics off first. GitHub allows only 20
+topics, so adding the new ones first could go over that limit and fail.
 
 ```sh
 gh repo edit Seckcey/pleni \
-  --description "Watch your Claude Code, Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI sessions and their hand-offs live in your browser. Send messages, answer questions, and open it from your phone. Local-first, zero dependencies, read-only until you turn on a button. Plenipo's browser edition, by 8 West Ventures, LLC." \
+  --remove-topic kimi-code,gemini-cli,browser,anthropic,llm-tools,agent-monitoring
+gh repo edit Seckcey/pleni \
+  --description "Local-first command center for your OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build sessions. See every agent and hand-off live, dispatch tasks, and steer them from your browser. Subscription-only: no API keys. Zero dependencies. Plenipo's browser edition, by 8 West Ventures, LLC." \
   --homepage "https://getplenipo.com" \
-  --add-topic plenipo,claude-code,codex,ai-agents,multi-agent,agent-orchestration,local-first,developer-tools,dashboard,observability \
-  --add-topic nodejs,zero-dependencies,browser,sub-agents,openai-codex,grok,kimi-code,gemini-cli,antigravity-cli
-gh repo edit Seckcey/pleni --remove-topic anthropic,llm-tools,agent-monitoring
+  --add-topic plenipo,ai-agents,multi-agent,agent-orchestration,agent-swarm,coding-agents,ai-coding,claude-code,openai-codex,codex \
+  --add-topic grok,antigravity-cli,gemini,dashboard,local-first,zero-dependencies,developer-tools,observability,sub-agents,nodejs
 ```
 
 ## Features

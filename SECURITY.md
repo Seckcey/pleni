@@ -35,8 +35,8 @@ These are Pleni's promises, in plain words. A way around any of them is a vulner
   host name is `localhost`, `127.0.0.1`, or `[::1]`, or when the host name is on `remote.hosts`
   **and** the `Tailscale-User-Login` header is on `remote.tailscaleUsers`. Anything else gets
   `403`. With Wi-Fi access turned on and a password set, it also listens on the home-network
-  addresses of this computer (`10.x`, `172.16.x` to `172.31.x`, `192.168.x`) that were chosen on
-  this computer, and on nothing else, and answers there only when the host name is that same
+  addresses of this computer (`10.x`, `172.16.x` to `172.31.x`, `192.168.x`) that you chose in
+  Settings, and on nothing else, and answers there only when the host name is that same
   address. Pleni's key never works on those addresses; only a device's pass does. A way past these
   checks, including DNS rebinding, or a way to make Pleni listen on another address, is a
   vulnerability.
@@ -55,41 +55,41 @@ These are Pleni's promises, in plain words. A way around any of them is a vulner
   turned back on at the computer. The count and the wait are saved, so a restart resets neither,
   and two Plenis on one settings folder share them. A way to make more guesses than that, or to
   keep using a pass after its device was signed out and Pleni said so, is a vulnerability.
-- **It only reads.** Pleni writes nowhere on your computer except its own settings folder, and it
-  never stops a session. It sends a session nothing but Roll over's two fixed messages and, with
-  **Send messages** turned on, a message you type in a session's Chat tab on this computer: one
-  hidden `claude -p --resume` or `codex exec resume` turn, with your message on the program's
-  standard input, never on its command line, and only to an idle session that nothing else has
-  open. It starts programs only when asked: with **Open in PowerShell**, **Roll over**, **New
-  agent** or **Bring a cloud session here** turned on, a click on this computer opens a PowerShell
-  window that runs `claude` or `codex`. Before that, it may run a hidden PowerShell that only asks
-  Windows when a program started. With **Live GitHub status** turned on, it runs the GitHub CLI
-  (`gh`) to read pull requests, and with **Merge** on too, to merge one after you confirm on this
-  computer. With **Show my Codex cloud tasks** turned on, it runs the Codex program, only as
-  `codex cloud list --json --limit 20`, by its full path, with no shell, from a private folder of
-  Pleni's own (never `codex cloud diff`, `apply` or `exec`). With **Answer questions** connected, Claude Code's hooks ask Pleni first, at
-  `127.0.0.1` with a secret only Pleni and Claude Code's settings file hold; Pleni answers a
-  question, a plan or a permission prompt only with what you chose on this computer, and every
-  other call with no decision. With **Connect for plan limits**, Claude Code runs Pleni's status line
-  script after each reply. The script saves only the 5-hour and weekly limit numbers, and it runs
-  the status line command you had before, the way Claude Code did (in your shell, with the same
-  input, for at most 10 seconds). Pleni never reads a login key. A way to make it write, delete, merge, or run anything else (the
-  script may run only your own old status line), to
-  start a window, a hidden turn, gh or codex without the setting, from another device, to send to a
-  session that is busy or open elsewhere, to answer a hook call for you, or with a command line of
-  your choosing, is a vulnerability.
-- **It never phones home.** Pleni makes no network calls of its own and has no telemetry. Only
-  Live GitHub status (through gh) and Codex cloud tasks (through codex, with your own Codex
-  login, which Pleni never reads) reach the internet, and only when you turn them on.
+- **It only reads, unless you click.** Pleni writes nowhere on your computer except its own
+  settings folder and its own `mailboxes/` folder, and it never stops a session. It sends a session
+  nothing but, with **Send messages**, a message you type in a session's Chat tab: one hidden
+  `claude -p --resume` or `codex exec resume` turn, with your message on the program's standard
+  input, never on its command line, and only to an idle session that nothing else has open. It
+  starts programs only when you click: **Open in PowerShell** or **New agent** opens a PowerShell
+  window that runs `claude` or `codex` (before that, it may run a hidden PowerShell that only asks
+  Windows when a program started). **Start**, **Stop** and **Clear halt** in Settings, then
+  Orchestrator, run the relay's own `bridge-relay.ps1` in Windows PowerShell, with API billing keys
+  such as `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` taken out of what the relay gets. **Explorer…** on
+  the Projects page opens the Windows folder window, from this computer only. With **Live GitHub
+  status** turned on, it runs the GitHub CLI (`gh`) to read pull requests, and with **Merge** on too,
+  to merge one after you confirm; the Projects page runs `gh repo list` to list your repositories.
+  **Dispatch Task** and the task window write, edit or delete files only inside one
+  `tasks/<TASK-ID>/` folder of a mailbox Pleni reads. With **Answer questions** connected, Claude
+  Code's hooks ask Pleni first, at `127.0.0.1` with a secret only Pleni and Claude Code's settings
+  file hold; Pleni answers a question, a plan or a permission prompt only with what you chose, and
+  every other call with no decision. Pleni never reads a login key. A way to make it write, delete,
+  merge, or run anything else, to start a window, a hidden turn, the relay, gh or the folder window
+  without a click from a signed-in device, to write outside a task folder, to send to a session that
+  is busy or open elsewhere, to answer a hook call for you, or to run a command line of your
+  choosing, is a vulnerability.
+- **It never phones home.** Pleni makes no network calls of its own and has no telemetry. Only the
+  GitHub CLI (`gh`, with your own gh login) reaches the internet, and only for Live GitHub status,
+  Merge and the repository list.
 - **Session text stays text.** Text from session files is shown as plain text and never run as
   code in the page. The page allows only its own scripts and styles. A way to run a script
   through session content, a file name, or a setting is a vulnerability.
 - **Settings change only on purpose.** Saving settings needs the key or a pass, the `X-Pleni:
-  settings` header, a JSON body of at most 64 KB, and, when the browser sends one, an `Origin` that
+  settings` header, a JSON body of at most 256 KB, and, when the browser sends one, an `Origin` that
   matches the host. Who may open Pleni (the Tailscale lists, Wi-Fi access, the password, and the
-  signed-in devices) changes only from the computer that runs Pleni. A way for another web site or
-  another account to change Pleni's settings, or for another device to change who may open Pleni,
-  is a vulnerability.
+  signed-in devices) changes only from a signed-in device: this computer with the key or a pass, a
+  signed-in Tailscale device, or a device signed in with the password on your Wi-Fi. A way for
+  another web site, another account, or a device that is not signed in to change Pleni's settings
+  or who may open Pleni is a vulnerability.
 - **It serves only its own files.** Pictures under `/brand/` come only from Pleni's own `brand`
   folder. A way to read any other file through the server is a vulnerability.
 - **"None" means none.** With `content` set to `none`, no session text, tool details, or mailbox
@@ -98,8 +98,10 @@ These are Pleni's promises, in plain words. A way around any of them is a vulner
 
 ### The relay
 
-The mailbox relay in `relay/` is a separate Windows program. Pleni never runs it; you start it
-yourself. Its safety rules are in [relay/README.md](relay/README.md#safety). A way to make it wake
+The mailbox relay in `relay/` is a separate Windows PowerShell program. Pleni copies its files into
+its own `mailboxes/` folder and starts or stops it only when you click Start or Stop in Settings,
+then Orchestrator; you can also start it yourself. Its safety rules are in
+[relay/README.md](relay/README.md#safety). A way to make it wake
 a session other than the one you enrolled, or to start a worker outside its worktrees folder, is a
 vulnerability. Its lists of allowed and refused commands match the text of a command, so they are
 a guard, not a sealed box. A way around them is still worth reporting.

@@ -1,10 +1,10 @@
 # Contributing to Pleni
 
-Thanks for taking an interest. Pleni is a small local web app: a Node.js server that reads Claude
-Code, Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI session files, and a plain HTML, CSS,
-and JavaScript page that draws them. This page
-covers how to get it running, the checks your change has to pass, and the few house rules that keep
-the code simple and safe.
+Thanks for taking an interest. Pleni is a small local web app: a Node.js server that reads
+**Claude Code**, **Codex**, **Grok**, and **Antigravity CLI** session files (plus Claude desktop
+app session titles and `./mailboxes/`), and a plain HTML, CSS, and JavaScript page that draws them.
+This page covers how to get it running, the checks your change has to pass, and the house rules
+that keep the code simple and safe.
 
 ## Before you start
 
@@ -36,7 +36,7 @@ node bin/pleni.js --demo
 ```
 
 Then open the whole address it prints (it ends with `?t=` and a key). Demo mode needs no real
-sessions, so use it while you work.
+sessions and touches no `./mailboxes/` folder, so use it while you work.
 
 How Pleni works inside, file by file, is in [docs/architecture.md](docs/architecture.md). Read it
 before you change code. It is the spec.
@@ -61,8 +61,8 @@ npm test
 npm run typecheck
 ```
 
-If you change anything in `relay/`, also run the relay's own test on Windows. It takes a few
-minutes and costs nothing. GitHub runs it too, on Windows.
+If you change anything in `relay/`, also run the relay's own test on Windows. It costs nothing.
+GitHub runs it too, on Windows.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File relay\bin\bridge-relay-check.ps1
@@ -79,28 +79,54 @@ as passing.
 2. **Zero dependencies.** Use only Node.js and its built-in `node:` modules. Do not add npm
    packages, not even for development or tests. There is no build step: the files in `public/`
    are served as they are. The one exception is the website for getplenipo.com in `website/`,
-   which is separate from Pleni: it has its own packages, build and checks
+   which is separate from Pleni: it has its own packages, build, and checks
    ([website/README.md](website/README.md)).
 3. **Read-only by design.** Pleni never writes anywhere on your computer except its own settings
-   folder, and it never stops a session. The only exceptions are opt-in, and each makes a copy of
-   the file first: the Models page (model and effort lines in Codex's and Claude Code's settings,
-   and their worker type files), and Connect for Answer questions and for plan limits (Pleni's own
-   hooks and status line in Claude Code's settings, which Disconnect takes out again). It sends a
-   session nothing but Roll over's two fixed messages and, with the opt-in Send messages, a message
-   the person typed, as one hidden turn of an idle session that nothing else has open, with the
-   message on the program's standard input. It may start only the opt-in windows (Open in
-   PowerShell, Roll over, New agent, Bring a cloud session here), which the person types into,
-   Send's hidden turns, the status line script that Claude Code runs once plan limits are
-   connected, the GitHub CLI (`gh`) for opt-in Live GitHub status, and the Codex CLI
-   (`codex cloud list`) for opt-in Codex cloud tasks. It answers a Claude Code question, plan or
-   permission prompt only with what the person chose on this computer, through the hooks that the
-   opt-in Connect adds to Claude Code's settings.
-4. **Private by default.** No telemetry, and nothing loaded from the internet. Pleni makes no
-   network calls of its own; only opt-in Live GitHub status reaches GitHub, through `gh`, and
-   opt-in Codex cloud tasks reach OpenAI, through `codex`. Another device can open Pleni only
-   after the person turns on Wi-Fi access or sets up Tailscale on this computer, and signs in with
-   the password or key. Session text is shown only as text, and only when the `content` setting
-   allows it.
+   folder and its own `./mailboxes/` folder, and it never stops a session.
+   - **Workspace (`src/workspace.js`):** keeps `./mailboxes/` ready (`hq`, `codex`, `claude`,
+     `antigravity`, and `grok`), writes `bin/relay-settings.json` only while that mailbox's relay
+     is not running, and updates only `model` and `effort` in existing `.relay/coordinator.json`
+     and `.relay/codex.json` when saving **Settings → Orchestrator**. Every write uses a temporary
+     file and rename.
+   - **Opt-in writes outside Pleni's folders:**
+     - **Models (`src/models.js`):** changes model and effort lines in Codex's `config.toml` and
+       Claude Code's `settings.json`, and worker type files in their `agents/` folders, after saving
+       a backup copy first.
+     - **Answer questions (`src/answers.js`):** **Connect** adds Pleni's two hooks to Claude
+       Code's `settings.json` after saving a backup copy first, and **Disconnect** takes only those
+       hooks out.
+     - **Dispatch task and Task Inspector (`src/dispatch.js`):** work strictly inside
+       `tasks/<TASK-ID>/` of a mailbox Pleni reads (`hq` or a project mailbox): creating or editing
+       `assignment.md`, updating the `**Current state:**` line and log in `status.md`, or deleting
+       that one task folder after confirmation.
+   - **Programs Pleni may start (only by full path, with checked values, never through a shell, and
+     only after a click):**
+     - **Open in PowerShell** and **New agent** (Windows only): a window running `claude --resume`,
+       `codex resume`, `claude --name`, or `codex` for the person to type into (plus a hidden
+       PowerShell check for when Claude Code processes started).
+     - **Send messages** (Windows only): one hidden `claude -p --resume` or `codex exec resume`
+       turn per message typed in a session's **Chat** tab, with the message on standard input and
+       only for an idle main session not open elsewhere.
+     - **Subscription Relay** (`Settings → Orchestrator`, Windows only): runs each mailbox's
+       `bin/bridge-relay.ps1` (`-Start`, `-Stop`, `-StopAll`, or `-ClearHalt`) with API billing
+       keys stripped (`stripApiKeys`) so workers use the person's own subscriptions.
+     - **Explorer…** (`src/folders.js`, Windows only, host computer only): hidden PowerShell
+       opening Windows' `FolderBrowserDialog`, passing any starting path only in `PLENI_INITIAL_DIR`.
+     - **GitHub CLI (`gh`, `src/github.js`):** `gh pr list` (opt-in Live GitHub status),
+       `gh pr merge` (after confirm), and `gh repo list` (the Projects repository picker).
+4. **Private by default and `controlSession` access.** No telemetry, nothing loaded from the
+   internet, and no network calls of Pleni's own (only `gh` reaches GitHub when used). Pleni
+   listens on `127.0.0.1`, plus chosen private Wi-Fi addresses only while Wi-Fi access is on with
+   a password, or through verified Tailscale (`remote.hosts` and `remote.tailscaleUsers`).
+   - All buttons and API routes that change state or read local control lists require a signed-in
+     `controlSession`: `localhost` with Pleni's key or a device pass, verified Tailscale, or
+     password-signed-in home Wi-Fi.
+   - Pleni's master key cannot sign in over plain HTTP Wi-Fi and is hidden (`null`) in
+     `GET /api/devices` over Wi-Fi.
+   - `POST /api/hook` (Answer questions hook) and `POST /api/folders/pick` (native Windows folder
+     window) stay strictly localhost-only (`isLocalRequest`), and fake `X-Forwarded-For` or
+     `Tailscale-User-Login` headers on `Host: localhost` are rejected.
+   - Session text is shown only when `content` is `snippets`, and thinking text is never shown.
 5. **This repository is public.** Never commit personal names, e-mail addresses, user names,
    computer names, session ids, absolute paths from your computer, or real session content. Use
    made-up examples such as `/home/ada/project` or `C:\Users\ada\project`.
@@ -110,8 +136,10 @@ as passing.
 7. **Screenshots come from demo mode** (`node bin/pleni.js --demo`), never from real sessions.
 8. **Keep the spec true.** If you change a file layout, a setting, a route, or a data shape, update
    [docs/architecture.md](docs/architecture.md) in the same pull request.
-9. **Match the style.** ES modules, 2 spaces, single quotes, semicolons, LF line endings, small
-   focused functions, and short comments only where the reason is not obvious.
+9. **Relay rules.** Never add a file named `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` inside
+   `relay/`. Keep `relay/` PowerShell scripts ASCII-only and compatible with Windows PowerShell 5.1.
+10. **Match the style.** ES modules, 2 spaces, single quotes, semicolons, LF line endings, small
+    focused functions, and short comments only where the reason is not obvious.
 
 ## Commit messages and pull requests
 
