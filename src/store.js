@@ -124,6 +124,7 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
       teleport: current.actions.teleport && windows,
       send: current.actions.send && windows,
       answers: current.actions.answers,
+      dispatchTask: current.actions.dispatchTask === true && !demo,
     };
     const snap = buildSnapshot({ now: t, settings: demo ? demoSettings(current) : current, dismissed, actions, asks, demo, ...polled });
     // Not enumerable, so they never show up in the JSON itself.

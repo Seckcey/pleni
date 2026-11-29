@@ -34,10 +34,10 @@ export const DEFAULTS = deepFreeze({
   projectList: [],
   chain: [], // [{ match, reportsTo, role }] who reports to whom, by session name; first match wins
   remote: { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] },
-  // The window buttons and Send (Windows, this computer only), and whether Pleni's hooks are in
+  // The window buttons, Send, and Dispatch, and whether Pleni's hooks or status line are in
   // Claude Code's settings (answers: Connect and Disconnect in src/answers.js; limits: the status line of
   // src/statusline.js).
-  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false },
+  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false, dispatchTask: false },
   // What a message sent from Pleni may do: 'read' (read files and answer) or 'edit' (also change files in its folder).
   send: { mode: 'read' },
   // How long Pleni holds a question from Claude Code before the session asks in its own window.
@@ -393,6 +393,7 @@ function cleanActions(raw) {
     send: cleanBool(a.send, DEFAULTS.actions.send),
     answers: cleanBool(a.answers, DEFAULTS.actions.answers),
     limits: cleanBool(a.limits, DEFAULTS.actions.limits),
+    dispatchTask: cleanBool(a.dispatchTask, DEFAULTS.actions.dispatchTask),
   };
 }
 

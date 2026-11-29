@@ -39,10 +39,11 @@ import {
   loadOrCreateHookKey,
   readHookSetup,
 } from './answers.js';
-import { createLan } from './lan.js';
+import { createLan, isHomeAddress } from './lan.js';
 import { SIGNIN_MESSAGES, createSignin, deviceName } from './signin.js';
 import { createUsage, statusLineLimits } from './usage.js';
 import { STATUS_MESSAGES, createStatusSaver, readStatusSetup, statusFiles, upgradeScript } from './statusline.js';
+import { DISPATCH_MESSAGES, createTaskDispatcher, listMailboxes } from './dispatch.js';
 
 const BIND_HOST = '127.0.0.1';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -105,7 +106,7 @@ const BRAND_NAME = /^[a-z0-9][a-z0-9._-]*\.(png|svg|ico|webp)$/;
 // Names such as "nul.png" or "com1.svg" are devices, not files, on Windows.
 const WINDOWS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/;
 const BRAND_TYPES = { png: 'image/png', svg: 'image/svg+xml', ico: 'image/x-icon', webp: 'image/webp' };
-const API_GET = new Set(['/api/health', '/api/snapshot', '/api/session', '/api/devices', '/api/github', '/api/cloud', '/api/mail', '/api/models', '/api/usage']);
+const API_GET = new Set(['/api/health', '/api/snapshot', '/api/session', '/api/devices', '/api/github', '/api/cloud', '/api/mail', '/api/models', '/api/usage', '/api/dispatch']);
 // Only the health check answers without signing in: it says nothing but "Pleni is running". Signing
 // in itself (POST /api/signin) is how a browser gets in.
 const OPEN_API = new Set(['/api/health']);
@@ -250,7 +251,7 @@ export function loadOrCreateKey(file, { renew = false, tries, pause } = {}) {
 // no hook call is answered. `signin` keeps the password and the signed-in devices (src/signin.js;
 // in memory only when left out), and `lanAddresses` and `lanPort` let tests stand in for this
 // computer's Wi-Fi addresses and port (src/lan.js).
-export function createServer({ store, getSettings, saveSettings, publicDir = PUBLIC_DIR, version = readVersion(), build = readBuild(), key = newKey(), platform = process.platform, spawnProcess = null, github = null, modelSaver = null, sender = null, asks = null, hookSaver = null, hookKey = null, signin = null, lanAddresses = null, lanPort = null, usage = null, statusSaver = null, cloud = null }) {
+export function createServer({ store, getSettings, saveSettings, publicDir = PUBLIC_DIR, version = readVersion(), build = readBuild(), key = newKey(), platform = process.platform, spawnProcess = null, github = null, modelSaver = null, sender = null, asks = null, hookSaver = null, hookKey = null, signin = null, lanAddresses = null, lanPort = null, usage = null, statusSaver = null, cloud = null, dispatcher = null, now = undefined }) {
   if (typeof key !== 'string' || !KEY_RE.test(key)) {
     throw new Error('The server key must be at least 16 letters, digits, "-" or "_".');
   }
@@ -271,6 +272,7 @@ export function createServer({ store, getSettings, saveSettings, publicDir = PUB
     cloud: cloud ?? createCodexCloud({ folder: () => cloudFolder(app.readSettings().file) }),
     models: modelSaver ?? createModelSaver(),
     sender: sender ?? createSender(spawnProcess ? { spawn: spawnProcess } : {}),
+    dispatcher: dispatcher ?? createTaskDispatcher({ now, platform }),
     asks: null,
     hookSaver: hookSaver ?? createHookSaver(),
     hookKey: typeof hookKey === 'string' && hookKey ? hookKey : null,
@@ -385,25 +387,26 @@ async function handle(app, req, res) {
   }
   if (req.method === 'POST') {
     if (pathname === '/api/signout') return postSignOut(app, req, res, host, who);
-    if (pathname === '/api/password') return postPassword(app, req, res, host);
-    if (pathname === '/api/lan') return postLan(app, req, res, host);
-    if (pathname === '/api/devices') return postDevices(app, req, res, host);
+    if (pathname === '/api/password') return postPassword(app, req, res, host, who);
+    if (pathname === '/api/lan') return postLan(app, req, res, host, who);
+    if (pathname === '/api/devices') return postDevices(app, req, res, host, who);
     if (pathname === '/api/placement') return postPlacement(app, req, res, host);
     if (pathname === '/api/dismiss') return postDismiss(app, req, res, host);
     if (pathname === '/api/watch') return postWatch(app, req, res, host);
     if (pathname === '/api/hide') return postHide(app, req, res, host);
-    if (pathname === '/api/open') return postOpen(app, req, res, host);
-    if (pathname === '/api/rollover') return postRollover(app, req, res, host);
-    if (pathname === '/api/new') return postNewAgent(app, req, res, host);
-    if (pathname === '/api/teleport') return postTeleport(app, req, res, host);
-    if (pathname === '/api/send') return postSend(app, req, res, host);
-    if (pathname === '/api/answer') return postAnswer(app, req, res, host);
-    if (pathname === '/api/answering') return postAnswering(app, req, res, host);
-    if (pathname === '/api/hooks') return postHooks(app, req, res, host);
-    if (pathname === '/api/statusline') return postStatusline(app, req, res, host);
-    if (pathname === '/api/github/merge') return postMerge(app, req, res, host);
-    if (pathname === '/api/models') return postModels(app, req, res, host);
-    return postSettings(app, req, res, host);
+    if (pathname === '/api/open') return postOpen(app, req, res, host, who);
+    if (pathname === '/api/rollover') return postRollover(app, req, res, host, who);
+    if (pathname === '/api/new') return postNewAgent(app, req, res, host, who);
+    if (pathname === '/api/teleport') return postTeleport(app, req, res, host, who);
+    if (pathname === '/api/send') return postSend(app, req, res, host, who);
+    if (pathname === '/api/answer') return postAnswer(app, req, res, host, who);
+    if (pathname === '/api/answering') return postAnswering(app, req, res, host, who);
+    if (pathname === '/api/hooks') return postHooks(app, req, res, host, who);
+    if (pathname === '/api/statusline') return postStatusline(app, req, res, host, who);
+    if (pathname === '/api/github/merge') return postMerge(app, req, res, host, who);
+    if (pathname === '/api/models') return postModels(app, req, res, host, who);
+    if (pathname === '/api/dispatch') return postDispatch(app, req, res, host, who);
+    return postSettings(app, req, res, host, who);
   }
   if (pathname.startsWith('/brand/')) return sendBrand(app, req, res, pathname.slice('/brand/'.length));
   if (pathname === '/' && new URLSearchParams(query).has(KEY_PARAM)) return takeKey(app, req, res, query);
@@ -411,21 +414,22 @@ async function handle(app, req, res) {
   if (pathname === '/api/health') return sendJson(req, res, 200, { ok: true, version: app.version });
   if (pathname === '/api/snapshot') return sendSnapshot(app, req, res);
   if (pathname === '/api/session') return sendSession(app, req, res, new URLSearchParams(query));
-  if (pathname === '/api/rollover') return sendRollover(app, req, res, host, new URLSearchParams(query));
-  if (pathname === '/api/send') return sendSendInfo(app, req, res, host, new URLSearchParams(query));
-  if (pathname === '/api/hooks') return sendHooks(app, req, res, host);
-  if (pathname === '/api/statusline') return sendStatusline(app, req, res, host);
-  if (pathname === '/api/devices') return sendDevices(app, req, res, host);
-  if (pathname === '/api/github') return sendGithub(app, req, res, host, new URLSearchParams(query));
+  if (pathname === '/api/rollover') return sendRollover(app, req, res, host, who, new URLSearchParams(query));
+  if (pathname === '/api/send') return sendSendInfo(app, req, res, host, who, new URLSearchParams(query));
+  if (pathname === '/api/hooks') return sendHooks(app, req, res, host, who);
+  if (pathname === '/api/statusline') return sendStatusline(app, req, res, host, who);
+  if (pathname === '/api/devices') return sendDevices(app, req, res, host, who);
+  if (pathname === '/api/github') return sendGithub(app, req, res, host, who, new URLSearchParams(query));
   if (pathname === '/api/cloud') return sendCloud(app, req, res, new URLSearchParams(query));
   if (pathname === '/api/mail') return sendMail(app, req, res, new URLSearchParams(query));
-  if (pathname === '/api/models') return sendModels(app, req, res, host);
+  if (pathname === '/api/models') return sendModels(app, req, res, host, who);
   if (pathname === '/api/usage') return sendUsage(app, req, res, new URLSearchParams(query));
+  if (pathname === '/api/dispatch') return sendDispatch(app, req, res, host, who);
   return sendJson(req, res, 200, await settingsPayload(app, app.readSettings()));
 }
 
 function allowedMethods(pathname) {
-  if (['/api/settings', '/api/rollover', '/api/models', '/api/send', '/api/hooks', '/api/statusline', '/api/devices'].includes(pathname)) return ['GET', 'HEAD', 'POST'];
+  if (['/api/settings', '/api/rollover', '/api/models', '/api/send', '/api/hooks', '/api/statusline', '/api/devices', '/api/dispatch'].includes(pathname)) return ['GET', 'HEAD', 'POST'];
   if (['/api/placement', '/api/dismiss', '/api/watch', '/api/hide', '/api/open', '/api/new', '/api/teleport', '/api/github/merge', '/api/answer', '/api/answering', '/api/signin', '/api/signout', '/api/password', '/api/lan', HOOK_PATH].includes(pathname)) return ['POST'];
   if (PAGE_FILES.has(pathname) || API_GET.has(pathname)) return READ_ONLY;
   if (/^\/brand\/[^/]+$/.test(pathname)) return READ_ONLY;
@@ -681,17 +685,18 @@ async function settingsPayload(app, state) {
 // (POST /api/statusline).
 // The same goes for Codex cloud tasks (codexCloud): turning them on makes Pleni run codex on this
 // computer, so only this computer can change that switch, and the demo never changes the saved one.
-async function postSettings(app, req, res, host) {
+async function postSettings(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host, MAX_SETTINGS_BYTES);
   if (body === undefined) return undefined;
   const clean = cleanSettings(body);
-  const { remote, actions, projectList, codexCloud } = app.readSettings().settings;
-  const here = isLocalRequest(host, req);
+  const currentState = app.readSettings();
+  const { remote, actions, projectList, codexCloud } = currentState.settings;
+  const allowed = Boolean(controlSession(app, host, req, currentState, who));
   // Plan limits are switched only by Connect and Disconnect (POST /api/statusline), never by a save.
   clean.actions.limits = actions.limits === true;
-  clean.remote = here ? { ...clean.remote, lan: remote.lan, lanAddresses: remote.lanAddresses } : structuredClone(remote);
-  if (!here || app.store.demo) clean.projectList = structuredClone(projectList);
-  if (!here || app.store.demo) clean.codexCloud = structuredClone(codexCloud);
+  clean.remote = allowed ? { ...clean.remote, lan: remote.lan, lanAddresses: remote.lanAddresses } : structuredClone(remote);
+  if (!allowed || app.store.demo) clean.projectList = structuredClone(projectList);
+  if (!allowed || app.store.demo) clean.codexCloud = structuredClone(codexCloud);
   return saveAndReload(app, req, res, clean, (state) => settingsPayload(app, state));
 }
 
@@ -790,11 +795,11 @@ async function postDismiss(app, req, res, host) {
 // Open in PowerShell: { key: 'claude:<session id>' | 'codex:<thread id>' }. src/open.js makes the
 // other checks: the setting is on, Pleni runs on Windows, the session is on the map, and no other
 // window has it open.
-async function postOpen(app, req, res, host) {
+async function postOpen(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.openRemote);
   const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.openRemote);
   const result = await openSession({
     key: body.key,
     settings: state.settings,
@@ -810,20 +815,21 @@ async function postOpen(app, req, res, host) {
 
 // Roll over, one step at a time: GET /api/rollover?key=<key> answers what the page shows before
 // either step ({ name, problem, file, ask, start, rename, handoffAt }), and POST /api/rollover
-// { key, step: 'ask' | 'start', name } takes one step. Both work only on this computer, like Open in
-// PowerShell; src/rollover.js makes the other checks.
-function sendRollover(app, req, res, host, params) {
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.rollRemote);
-  const result = rolloverInfo({ key: params.get('key'), settings: app.readSettings().settings, store: app.store, platform: app.platform });
+// { key, step: 'ask' | 'start', name } takes one step. Both work only from an authorized control
+// session; src/rollover.js makes the other checks.
+function sendRollover(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.rollRemote);
+  const result = rolloverInfo({ key: params.get('key'), settings: state.settings, store: app.store, platform: app.platform });
   if (result.ok) return sendJson(req, res, 200, result.info);
   return sendError(req, res, result.status, result.error);
 }
 
-async function postRollover(app, req, res, host) {
+async function postRollover(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.rollRemote);
   const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.rollRemote);
   const result = await rollover({
     key: body.key,
     step: body.step,
@@ -839,13 +845,13 @@ async function postRollover(app, req, res, host) {
   return sendError(req, res, result.status, result.error);
 }
 
-// New agent: { from: '<session key>', tool: 'claude' | 'codex', name }. Only on this computer, like
-// Open in PowerShell; src/newagent.js makes the other checks.
-async function postNewAgent(app, req, res, host) {
+// New agent: { from: '<session key>', tool: 'claude' | 'codex', name }. Control sessions only;
+// src/newagent.js makes the other checks.
+async function postNewAgent(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.newRemote);
   const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.newRemote);
   const result = await newAgent({
     from: body.from,
     tool: body.tool,
@@ -861,13 +867,13 @@ async function postNewAgent(app, req, res, host) {
   return sendError(req, res, result.status, result.error);
 }
 
-// Bring a cloud session here: { from: '<Claude Code session key>' }. Only on this computer, like
-// Open in PowerShell; src/newagent.js makes the other checks.
-async function postTeleport(app, req, res, host) {
+// Bring a cloud session here: { from: '<Claude Code session key>' }. Control sessions only;
+// src/newagent.js makes the other checks.
+async function postTeleport(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.teleportRemote);
   const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.teleportRemote);
   const result = await teleport({
     from: body.from,
     settings: state.settings,
@@ -883,20 +889,21 @@ async function postTeleport(app, req, res, host) {
 
 // Send a message: GET /api/send?key=<key> answers what the page shows before a send ({ problem,
 // running, last, mode }), and POST /api/send { key, text, id } sends one message as a hidden turn of
-// that session. Both work only on this computer, like Open in PowerShell; src/send.js makes the other
-// checks. The message goes to the program's standard input and is not kept.
-function sendSendInfo(app, req, res, host, params) {
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.sendRemote);
-  const result = app.sender.info({ key: params.get('key'), settings: app.readSettings().settings, store: app.store, platform: app.platform });
+// that session. Control sessions only; src/send.js makes the other checks. The message goes to the
+// program's standard input and is not kept.
+function sendSendInfo(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.sendRemote);
+  const result = app.sender.info({ key: params.get('key'), settings: state.settings, store: app.store, platform: app.platform });
   if (result.ok) return sendJson(req, res, 200, result.info);
   return sendError(req, res, result.status, result.error);
 }
 
-async function postSend(app, req, res, host) {
+async function postSend(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.sendRemote);
   const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.sendRemote);
   const result = await app.sender.send({
     key: body.key,
     text: body.text,
@@ -960,29 +967,30 @@ function sendNoDecision(req, res) {
 }
 
 // The person's answer to a held question: { id, answer }, or { id, release: true } to let the
-// session ask in its own window instead. Only on this computer.
-async function postAnswer(app, req, res, host) {
+// session ask in its own window instead. Control sessions only.
+async function postAnswer(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, ANSWER_MESSAGES.remote);
+  if (!controlSession(app, host, req, app.readSettings(), who)) return sendError(req, res, 403, ANSWER_MESSAGES.remote);
   const result = body.release === true ? app.asks.release(body.id) : app.asks.answer(body.id, body.answer);
   if (result.ok) return sendJson(req, res, 200, { ok: true });
   return sendError(req, res, result.status, result.error);
 }
 
 // "Answer its questions in Pleni" for a main Claude Code session on the map: { key, on }. It is
-// saved with the person's other choices (people[key].answer). Only on this computer.
+// saved with the person's other choices (people[key].answer). Control sessions only.
 const ANSWER_KEY = /^claude:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-async function postAnswering(app, req, res, host) {
+async function postAnswering(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, ANSWER_MESSAGES.remote);
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, ANSWER_MESSAGES.remote);
   const key = typeof body.key === 'string' ? body.key : '';
   if (!ANSWER_KEY.test(key) || typeof body.on !== 'boolean') return sendError(req, res, 400, MESSAGES.badAnswering);
   const node = (app.store.snapshot()?.nodes ?? []).find((n) => n.key === key);
   if (!node) return sendError(req, res, 404, MESSAGES.goneAnswering);
   if (node.kind !== 'session') return sendError(req, res, 400, MESSAGES.badAnswering);
-  const next = structuredClone(app.readSettings().settings);
+  const next = structuredClone(state.settings);
   const own = { ...(next.people[key] ?? {}) };
   if (body.on) own.answer = true;
   else delete own.answer;
@@ -992,10 +1000,10 @@ async function postAnswering(app, req, res, host) {
 }
 
 // Settings: whether Pleni's hooks are in Claude Code's settings.json, and the lines Connect adds.
-// Only on this computer: it names a file on it.
-function sendHooks(app, req, res, host) {
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, ANSWER_MESSAGES.hooksRemote);
+// Control sessions only: it names a file on this computer.
+function sendHooks(app, req, res, host, who) {
   const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, ANSWER_MESSAGES.hooksRemote);
   const base = { on: state.settings.actions?.answers === true, demo: app.store.demo === true, port: req.socket.localPort };
   if (app.store.demo) return sendJson(req, res, 200, { ...base, ok: true, error: null, file: null, found: false, connected: false, stale: false, lines: null });
   const setup = readHookSetup({ root: state.roots?.claude ?? null, port: req.socket.localPort, secret: app.hookKey ?? '' });
@@ -1005,14 +1013,14 @@ function sendHooks(app, req, res, host) {
 // Connect ({ connect: true }) adds Pleni's hooks to Claude Code's settings.json, and Disconnect
 // ({ connect: false }) takes them out; each keeps a copy of the file in Pleni's backups folder first.
 // Answering is on only while connected.
-async function postHooks(app, req, res, host) {
+async function postHooks(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, ANSWER_MESSAGES.hooksRemote);
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, ANSWER_MESSAGES.hooksRemote);
   if (typeof body.connect !== 'boolean') return sendError(req, res, 400, MESSAGES.badBody);
   if (app.store.demo) return sendError(req, res, 409, ANSWER_MESSAGES.demo);
   if (body.connect && !app.hookKey) return sendError(req, res, 409, MESSAGES.hookRefused);
-  const state = app.readSettings();
   const where = { root: state.roots?.claude ?? null, backupDir: path.join(path.dirname(state.file ?? settingsFile()), 'backups') };
   const result = body.connect
     ? app.hookSaver.connect({ ...where, port: req.socket.localPort, secret: app.hookKey })
@@ -1025,11 +1033,11 @@ async function postHooks(app, req, res, host) {
 }
 
 // Settings: whether Pleni's status line is in Claude Code's settings.json (plan limits), and the lines
-// Connect writes (src/statusline.js). Only on this computer: it names a file on it. The demo
+// Connect writes (src/statusline.js). Control sessions only: it names a file on this computer. The demo
 // answers a fixed made-up state.
-function sendStatusline(app, req, res, host) {
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, STATUS_MESSAGES.remote);
+function sendStatusline(app, req, res, host, who) {
   const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, STATUS_MESSAGES.remote);
   const base = { on: state.settings.actions?.limits === true, demo: app.store.demo === true };
   if (app.store.demo) {
     const lines = JSON.stringify({ statusLine: { type: 'command', command: 'node "C:/Users/ada/.pleni/pleni-statusline.mjs"' } }, null, 2);
@@ -1042,13 +1050,13 @@ function sendStatusline(app, req, res, host) {
 // Connect ({ connect: true }) adds Pleni's status line to Claude Code's settings.json, and Disconnect
 // ({ connect: false }) puts the person's old one back; each keeps a copy of the file in Pleni's
 // backups folder first. Plan limits are on only while connected.
-async function postStatusline(app, req, res, host) {
+async function postStatusline(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, STATUS_MESSAGES.remote);
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, STATUS_MESSAGES.remote);
   if (typeof body.connect !== 'boolean') return sendError(req, res, 400, MESSAGES.badBody);
   if (app.store.demo) return sendError(req, res, 409, STATUS_MESSAGES.demo);
-  const state = app.readSettings();
   const dir = statusDir(state);
   const where = { root: state.roots?.claude ?? null, backupDir: path.join(dir, 'backups'), dir, platform: app.platform };
   const result = body.connect ? app.statusSaver.connect(where) : app.statusSaver.disconnect(where);
@@ -1064,11 +1072,12 @@ function statusDir(state) {
 }
 
 // Live pull request status for the GitHub repositories on the map, when settings.github.live is on.
-// `merge` says whether this page may offer Merge: the setting is on and the request is from this
-// computer. `?fresh=1` is the Look again button.
-async function sendGithub(app, req, res, host, params) {
-  const { github } = app.readSettings().settings;
-  const base = { on: github.live, merge: github.live && github.merge && isLocalRequest(host, req), method: github.mergeMethod };
+// `merge` says whether this page may offer Merge: the setting is on and the request is an
+// authorized control session. `?fresh=1` is the Look again button.
+async function sendGithub(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  const { github } = state.settings;
+  const base = { on: github.live, merge: github.live && github.merge && Boolean(controlSession(app, host, req, state, who)), method: github.mergeMethod };
   if (!github.live) return sendJson(req, res, 200, { ...base, error: null, repos: [] });
   const repos = reposOnMap(app);
   const answer = app.store.demo ? demoGithub(repos) : await app.github.status({ repos, fresh: params.get('fresh') === '1' });
@@ -1088,13 +1097,14 @@ async function sendCloud(app, req, res, params) {
   return sendJson(req, res, 200, { on: true, demo, at: answer.at, tasks: answer.tasks, error: answer.error });
 }
 
-// Merge: { repo: 'owner/name', number, head: '<commit id the page showed>' }. Only on this computer;
+// Merge: { repo: 'owner/name', number, head: '<commit id the page showed>' }. Control sessions only;
 // src/github.js looks again and makes the other checks.
-async function postMerge(app, req, res, host) {
+async function postMerge(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.mergeRemote);
-  const { github } = app.readSettings().settings;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.mergeRemote);
+  const { github } = state.settings;
   if (!github.live) return sendError(req, res, 403, GITHUB_MESSAGES.off);
   if (!github.merge) return sendError(req, res, 403, GITHUB_MESSAGES.mergeOff);
   if (app.store.demo) return sendError(req, res, 409, GITHUB_MESSAGES.demo);
@@ -1111,10 +1121,10 @@ async function postMerge(app, req, res, host) {
 
 // The Models page: { edit, here, demo, codex, claude }, what Codex's and Claude Code's settings say
 // about models and effort (src/models.js). `edit` is settings.models.edit; saving works only when
-// `here` (this computer) is true as well.
-function sendModels(app, req, res, host) {
+// `here` (control session) is true as well.
+function sendModels(app, req, res, host, who) {
   const state = app.readSettings();
-  const base = { edit: state.settings.models?.edit === true, here: isLocalRequest(host, req), demo: app.store.demo === true };
+  const base = { edit: state.settings.models?.edit === true, here: Boolean(controlSession(app, host, req, state, who)), demo: app.store.demo === true };
   if (app.store.demo) return sendJson(req, res, 200, { ...base, codex: demoModels(), claude: demoClaudeModels() });
   const codex = readCodexModels({ root: state.roots?.codex ?? null, seen: modelsOnMap(app.store, 'codex') });
   const claude = readClaudeModels({ root: state.roots?.claude ?? null, seen: modelsOnMap(app.store, 'claude') });
@@ -1132,13 +1142,13 @@ async function sendUsage(app, req, res, params) {
 }
 
 // Save to Codex or Save to Claude Code: { app: 'codex' | 'claude', tag, sergeant?, worker?, types?,
-// add? }. Only on this computer and with settings.models.edit on; src/models.js makes the other
+// add? }. Control sessions only and with settings.models.edit on; src/models.js makes the other
 // checks and keeps a copy of each file it changes, in a "backups" folder next to Pleni's settings.
-async function postModels(app, req, res, host) {
+async function postModels(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MODELS_MESSAGES.remote);
   const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MODELS_MESSAGES.remote);
   if (state.settings.models?.edit !== true) return sendError(req, res, 403, MODELS_MESSAGES.off);
   if (app.store.demo) return sendError(req, res, 409, MODELS_MESSAGES.demo);
   const which = body.app === 'claude' ? 'claude' : 'codex';
@@ -1179,18 +1189,20 @@ function reposOnMap(app) {
   return [...repos];
 }
 
-// What Settings shows under Devices, only on this computer: the Tailscale addresses, the key, the
-// devices turned away lately (newest first, each with whether it is allowed now), the password,
-// Wi-Fi access, and the signed-in devices.
-function sendDevices(app, req, res, host) {
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.devicesRemote);
-  const { settings } = app.readSettings();
+// What Settings shows under Devices, for control sessions: the Tailscale addresses, the key
+// (hidden on plain HTTP Wi-Fi), the devices turned away lately (newest first, each with whether
+// it is allowed now), the password, Wi-Fi access, and the signed-in devices.
+function sendDevices(app, req, res, host, who) {
+  const state = app.readSettings();
+  const session = controlSession(app, host, req, state, who);
+  if (!session) return sendError(req, res, 403, MESSAGES.devicesRemote);
+  const { settings } = state;
   const hosts = lowerList(settings?.remote?.hosts);
   const logins = lowerList(settings?.remote?.tailscaleUsers);
   const knocks = [...app.knocks.values()].reverse().map((k) => ({ ...k, allowed: hosts.includes(k.host) && logins.includes(k.login) }));
   return sendJson(req, res, 200, {
     addresses: hosts.map((h) => `https://${h}/`),
-    key: app.key,
+    key: session === 'lan' ? null : app.key,
     knocks,
     password: app.signin.passwordInfo(),
     lan: app.lan.state(),
@@ -1201,11 +1213,11 @@ function sendDevices(app, req, res, host) {
 }
 
 // Sign out a device from Settings: { remove: '<device id>' }, or { remove: 'all' } for every one.
-// Its pass stops working at once. Only on this computer.
-async function postDevices(app, req, res, host) {
+// Its pass stops working at once. Control sessions only.
+async function postDevices(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.devicesRemote);
+  if (!controlSession(app, host, req, app.readSettings(), who)) return sendError(req, res, 403, MESSAGES.devicesRemote);
   const all = body.remove === 'all';
   if (!all && (typeof body.remove !== 'string' || !DEVICE_ID.test(body.remove))) return sendError(req, res, 400, MESSAGES.badRemove);
   const { removed, saved } = all ? app.signin.removeAllDevices() : app.signin.removeDevice(body.remove);
@@ -1215,12 +1227,12 @@ async function postDevices(app, req, res, host) {
 }
 
 // Pleni's password: { password: '<new one>' } sets or changes it, { password: null } removes it, and
-// { unlock: true } turns it back on after too many wrong tries. Only on this computer. Wi-Fi access
+// { unlock: true } turns it back on after too many wrong tries. Control sessions only. Wi-Fi access
 // needs a password, so it starts or stops with it.
-async function postPassword(app, req, res, host) {
+async function postPassword(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.passwordRemote);
+  if (!controlSession(app, host, req, app.readSettings(), who)) return sendError(req, res, 403, MESSAGES.passwordRemote);
   let result;
   if (body.unlock === true) result = app.signin.unlock();
   else if (body.password === null) result = app.signin.removePassword();
@@ -1234,15 +1246,16 @@ async function postPassword(app, req, res, host) {
 // "Open Pleni on this Wi-Fi": { on: true, address } adds one of this computer's home-network
 // addresses (the likeliest one when left out) to remote.lanAddresses and turns remote.lan on;
 // { on: false } turns it off and forgets the addresses. The Wi-Fi listeners start or stop with it.
-// Only on this computer, never in the demo, and on only with a password.
-async function postLan(app, req, res, host) {
+// Control sessions only, never in the demo, and on only with a password.
+async function postLan(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
-  if (!isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.lanRemote);
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.lanRemote);
   if (typeof body.on !== 'boolean' || (body.address !== undefined && typeof body.address !== 'string')) return sendError(req, res, 400, MESSAGES.badBody);
   if (app.store.demo) return sendError(req, res, 409, MESSAGES.lanDemo);
   if (body.on && !app.signin.passwordInfo().set) return sendError(req, res, 409, MESSAGES.lanPassword);
-  const next = structuredClone(app.readSettings().settings);
+  const next = structuredClone(state.settings);
   next.remote.lan = body.on;
   if (!body.on) next.remote.lanAddresses = [];
   else {
@@ -1258,11 +1271,88 @@ async function postLan(app, req, res, host) {
   });
 }
 
-// A window opens on this computer, so only the person at it may ask: a request from another device
-// is refused, even when it is signed in. That is one passed on by a proxy such as tailscale serve
-// (from a phone, say), one that came in on a Wi-Fi address, or one from anywhere but this computer.
+// ---- task dispatch (src/dispatch.js) ----
+
+// Lists the mailboxes that can receive a new task, without exposing folder paths.
+function sendDispatch(app, req, res, host, who) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  const listed = listMailboxes({ settings: state.settings, roots: state.roots, platform: app.platform });
+  return sendJson(req, res, 200, {
+    on: state.settings.actions?.dispatchTask === true,
+    demo: app.store.demo === true,
+    hq: listed.hq,
+    boxes: (listed.boxes ?? []).map(({ id, name }) => ({ id, name })),
+    error: listed.ok ? null : listed.error,
+  });
+}
+
+// Writes one new task into the chosen mailbox when dispatch is turned on.
+async function postDispatch(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  if (state.settings.actions?.dispatchTask !== true) return sendError(req, res, 403, DISPATCH_MESSAGES.off);
+  if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
+  const result = await app.dispatcher.dispatch({
+    settings: state.settings,
+    roots: state.roots,
+    box: body.box,
+    tool: body.tool,
+    workerType: body.workerType,
+    model: body.model,
+    effort: body.effort,
+    priority: body.priority,
+    title: body.title,
+    instructions: body.instructions,
+  });
+  if (result.ok) {
+    await app.store.reload?.(state.settings, state.roots);
+    return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box, boxName: result.boxName, file: result.file });
+  }
+  return sendError(req, res, result.status, result.error);
+}
+
+// 'local', 'tailscale', 'lan', or null: whether a signed-in request may run control actions.
+// Wi-Fi visits need a password device pass (never Pleni's key) from a home or loopback peer.
+// Spoofed proxy headers on localhost return null.
+function controlSession(app, host, req, state, who) {
+  if (!who) return null;
+  const remoteAddress = req.socket?.remoteAddress ?? '';
+  if (homeSockets.has(req.socket)) {
+    const local = plainAddress(req.socket?.localAddress);
+    if (
+      host &&
+      host.name === local &&
+      app.lan.serving(host.name) &&
+      who !== 'key' &&
+      (isHomeAddress(plainAddress(remoteAddress)) || LOOPBACK.test(remoteAddress))
+    ) {
+      return 'lan';
+    }
+    return null;
+  }
+  if (isLocalRequest(host, req)) return 'local';
+  if (LOOPBACK.test(remoteAddress) && host && !LOCAL_HOSTS.has(host.name)) {
+    const remote = state?.settings?.remote ?? {};
+    const hosts = lowerList(remote.hosts);
+    const login = req.headers['tailscale-user-login'];
+    if (
+      (hosts.includes(host.name) || hosts.includes(host.host)) &&
+      typeof login === 'string' &&
+      lowerList(remote.tailscaleUsers).includes(login.trim().toLowerCase())
+    ) {
+      return 'tailscale';
+    }
+  }
+  return null;
+}
+
+// A hook call comes only from this computer: a request from another device or through a proxy is
+// refused.
 function isLocalRequest(host, req) {
-  return !homeSockets.has(req.socket) && LOOPBACK.test(req.socket?.remoteAddress ?? '') && LOCAL_HOSTS.has(host.name) &&
+  return !homeSockets.has(req.socket) && LOOPBACK.test(req.socket?.remoteAddress ?? '') && Boolean(host) && LOCAL_HOSTS.has(host.name) &&
     req.headers['tailscale-user-login'] === undefined && req.headers['x-forwarded-for'] === undefined;
 }
 

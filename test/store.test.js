@@ -297,20 +297,23 @@ test('dismissed notices hide until something newer happens, and are kept in the 
 // ---- Open in PowerShell ----
 
 test('the snapshot offers the window buttons only when turned on and Pleni runs on Windows', () => {
-  const make = (settings, platform) => createStore({ settings: cleanSettings(settings), roots: ROOTS, now: clock(), factories: fakes().factories, platform });
+  const make = (settings, platform, demo = false) => createStore({ settings: cleanSettings(settings), roots: ROOTS, demo, now: clock(), factories: fakes().factories, platform });
   const all = { actions: { openTerminal: true, rollover: true, newAgent: true, teleport: true, send: true } };
-  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false };
+  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, dispatchTask: false };
   assert.deepEqual(make({}, 'win32').snapshot().actions, off);
   assert.deepEqual(make({ actions: { openTerminal: true } }, 'win32').snapshot().actions, { ...off, openTerminal: true });
   assert.deepEqual(make({ actions: { rollover: true } }, 'win32').snapshot().actions, { ...off, rollover: true });
   assert.deepEqual(make({ actions: { newAgent: true } }, 'win32').snapshot().actions, { ...off, newAgent: true });
   assert.deepEqual(make({ actions: { teleport: true } }, 'win32').snapshot().actions, { ...off, teleport: true });
   assert.deepEqual(make({ actions: { send: true } }, 'win32').snapshot().actions, { ...off, send: true });
-  assert.deepEqual(make(all, 'win32').snapshot().actions, { ...all.actions, answers: false });
+  assert.deepEqual(make(all, 'win32').snapshot().actions, { ...all.actions, answers: false, dispatchTask: false });
   assert.deepEqual(make(all, 'linux').snapshot().actions, off);
   assert.deepEqual(make(all, 'darwin').snapshot().actions, off);
-  // Answering questions makes no window, so it is not only for Windows.
+  // Answering questions and Dispatch Task make no window, so they are not only for Windows.
   assert.deepEqual(make({ actions: { answers: true } }, 'linux').snapshot().actions, { ...off, answers: true });
+  assert.deepEqual(make({ actions: { dispatchTask: true } }, 'win32').snapshot().actions, { ...off, dispatchTask: true });
+  assert.deepEqual(make({ actions: { dispatchTask: true } }, 'linux').snapshot().actions, { ...off, dispatchTask: true });
+  assert.deepEqual(make({ actions: { dispatchTask: true } }, 'win32', true).snapshot().actions, off);
 });
 
 test('turning Open in PowerShell on keeps the sources and shows at once', () => {

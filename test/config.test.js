@@ -77,7 +77,7 @@ test('cleanSettings keeps good values', () => {
     projectList: [{ id: 'abcd1234ef56', name: 'App', folders: [{ path: '/home/ada/code/app', label: 'Web app' }], repos: [{ repo: 'example/app', label: null }] }],
     chain: [{ match: 'Sergeant', reportsTo: 'Colonel', role: 'coordinator' }, { match: 'Colonel', reportsTo: 'you', role: null }],
     remote: { hosts: ['box.example.ts.net'], tailscaleUsers: ['ada@example.com'], lan: true, lanAddresses: ['192.168.1.23'] },
-    actions: { openTerminal: true, rollover: true, newAgent: true, teleport: true, send: true, answers: true, limits: true },
+    actions: { openTerminal: true, rollover: true, newAgent: true, teleport: true, send: true, answers: true, limits: true, dispatchTask: false },
     send: { mode: 'edit' },
     answers: { waitMinutes: 25 },
     github: { live: true, merge: true, mergeMethod: 'rebase' },
@@ -127,10 +127,10 @@ test('alerts: the stopped time stays in range, and only a real true watches a ti
 });
 
 test('the window buttons stay off unless each is turned on with a real true', () => {
-  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false };
+  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false, dispatchTask: false };
   assert.deepEqual(cleanSettings({}).actions, off);
   for (const value of ['true', 1, null, {}, []]) {
-    assert.deepEqual(cleanSettings({ actions: { openTerminal: value, rollover: value, newAgent: value, teleport: value, send: value, answers: value, limits: value } }).actions, off, String(value));
+    assert.deepEqual(cleanSettings({ actions: { openTerminal: value, rollover: value, newAgent: value, teleport: value, send: value, answers: value, limits: value, dispatchTask: value } }).actions, off, String(value));
   }
   assert.deepEqual(cleanSettings({ actions: 'on' }).actions, off);
   assert.deepEqual(cleanSettings({ actions: { openTerminal: true, other: true } }).actions, { ...off, openTerminal: true });
@@ -138,6 +138,7 @@ test('the window buttons stay off unless each is turned on with a real true', ()
   assert.deepEqual(cleanSettings({ actions: { newAgent: true } }).actions, { ...off, newAgent: true });
   assert.deepEqual(cleanSettings({ actions: { teleport: true } }).actions, { ...off, teleport: true });
   assert.deepEqual(cleanSettings({ actions: { send: true } }).actions, { ...off, send: true });
+  assert.deepEqual(cleanSettings({ actions: { dispatchTask: true } }).actions, { ...off, dispatchTask: true });
 });
 
 test('Pleni holds a question 1 to 60 minutes, 10 by default, and only a real true answers for a session', () => {

@@ -160,6 +160,7 @@
         <h1 id="tasks-title" tabindex="-1">Tasks</h1>
         <p class="meta" id="tasks-meta"></p>
       </div>
+      <div class="view-actions" id="tasks-actions"></div>
     </div>
     <div id="tasks"></div>
   </section>
@@ -206,6 +207,19 @@
       <button type="button" class="icon-btn" data-usage-close aria-label="Close the usage window"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="usage-body" id="usage-body"><p class="empty">Reading your usage…</p></div>
+  </div>
+</dialog>
+
+<dialog class="usage dispatch-dialog" id="dispatch-dialog" aria-labelledby="dispatch-title">
+  <div class="usage-box">
+    <div class="usage-head">
+      <div>
+        <h2 id="dispatch-title">Dispatch task</h2>
+        <p class="meta">Send a new task to a relay mailbox</p>
+      </div>
+      <button type="button" class="icon-btn" data-dispatch-close aria-label="Close the dispatch task window"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="usage-body" id="dispatch-body"><p class="empty">Loading mailboxes…</p></div>
   </div>
 </dialog>
 

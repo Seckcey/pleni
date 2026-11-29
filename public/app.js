@@ -71,7 +71,7 @@ const DEFAULTS = {
   projectList: [],
   chain: [],
   remote: { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] },
-  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false },
+  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false, dispatchTask: false },
   send: { mode: 'read' },
   answers: { waitMinutes: 10 },
   github: { live: false, merge: false, mergeMethod: 'squash' },
@@ -214,12 +214,12 @@ function boxesOfTile(n) {
   return hqBoxes().filter((b) => b.id !== 'hq' && b.project === n.project);
 }
 const BOX_UNREAD = 'Mailbox not read';
-// Open in PowerShell opens a window on the computer that runs Pleni, so it is offered only on a page
-// opened there, not through a proxy from another device.
+// True when this page is open on the computer that runs Pleni (vs Tailscale or Wi-Fi).
 const LOCAL_PAGE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-// A page opened by any other address (Tailscale, Wi-Fi) counts as another device, even in a browser
-// on the computer that runs Pleni, so the notes about buttons that act say how to get there.
-const HERE_HOW = 'On that computer, open the address that starts with http://localhost (Pleni prints it when it starts; pleni --url shows it again).';
+// Live and signed in, whether on this computer, Tailscale, or Wi-Fi. (pollOnce sets 'live'; 'ok' kept as an alias.)
+function canControl() {
+  return S.conn === 'live' || S.conn === 'ok';
+}
 const svgIcon = (paths) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths}</svg>`;
 
 function serverNow() {
@@ -295,7 +295,7 @@ function setText(el, text) {
 // Repaint a region only when its markup changed, so clicks and focus are not lost to a refresh.
 // If something inside had focus, the matching new element gets it back.
 const painted = new WeakMap();
-const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-teleport', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-limits', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-cloud-again', 'data-roll', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model'];
+const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-teleport', 'data-dispatch-open', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-limits', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-cloud-again', 'data-roll', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model'];
 let restoringFocus = false;
 function setHtml(el, html) {
   if (!el) return false;
@@ -814,6 +814,7 @@ window.addEventListener('hashchange', () => {
   // A pop-out window shows one thing for its whole life.
   if (S.popout) return;
   closeUsage(false);
+  closeDispatch(false);
   const v = viewFromHash();
   if (!v) return;
   if (mapFull()) leaveFull();
@@ -942,9 +943,9 @@ function usageLimitsHtml(key, name, t, now, limitsOn = false) {
       `<p><a href="${USAGE_LIMIT_PAGES.claude}" id="usage-claude-site" target="_blank" rel="noopener noreferrer">See them on claude.ai</a><span class="sr-only"> (opens in a new tab)</span></p></div>`;
   }
   if (key === 'claude') {
-    const connect = LOCAL_PAGE
+    const connect = canControl()
       ? `Connect Claude Code to see your plan limits here. <a href="#/settings/buttons" id="usage-connect">Go to Connect in Settings</a>.`
-      : `Connect Claude Code to see your plan limits here. Connect it on the computer that runs Pleni. ${HERE_HOW}`;
+      : 'Sign in first to connect Claude Code and see your plan limits here.';
     return `<div class="u-limits"><p>${connect}</p><p class="u-src">Limits show up after your next reply in Claude Code. They are there for Pro, Max and Ultra plans.</p>` +
       `<p><a href="${USAGE_LIMIT_PAGES.claude}" id="usage-claude-site" target="_blank" rel="noopener noreferrer">See them on claude.ai</a><span class="sr-only"> (opens in a new tab)</span></p></div>`;
   }
@@ -1128,7 +1129,7 @@ document.addEventListener('fullscreenchange', () => {
 document.addEventListener('keydown', (ev) => {
   // The side panel's own Esc runs first and marks the event; only a second Esc leaves full screen.
   // Esc while carrying a tile only puts the tile back.
-  if (ev.key === 'Escape' && !ev.defaultPrevented && !S.drawer && !USAGE.open && mapFull() && !$('#map-canvas').classList.contains('moving')) {
+  if (ev.key === 'Escape' && !ev.defaultPrevented && !S.drawer && !USAGE.open && !DISPATCH.open && mapFull() && !$('#map-canvas').classList.contains('moving')) {
     ev.preventDefault();
     toggleFull();
   }
@@ -1157,10 +1158,18 @@ function render() {
   else if (S.view === 'pulls') renderPulls();
   else if (S.view === 'cloud') renderCloud();
   else if (S.view === 'settings') {
-    paintModels();
-    loadDevices(false);
-    loadHooks(false);
-    loadLimits(false);
+    if (S.set && S.set.info && S.set.control !== canControl()) {
+      renderSettingsForm();
+      loadDevices(true);
+      loadHooks(true);
+      loadLimits(true);
+      for (const app of Object.keys(MODEL_APPS)) paintAppModels(app);
+    } else {
+      paintModels();
+      loadDevices(false);
+      loadHooks(false);
+      loadLimits(false);
+    }
   }
   if (S.drawer) renderDrawerParts();
   announce();
@@ -2212,18 +2221,18 @@ const MAX_PROJECT_LIST = 50;
 const MAX_PROJECT_PARTS = 20; // folders, and repositories, in one project
 const MAX_ALL_PARTS = 100; // folders, and repositories, in all projects together
 const MAX_PART_LABEL = 40;
-const PROJECT_ONLY_HERE = `Projects can be added and changed only on the computer that runs Pleni. ${HERE_HOW}`;
+const PROJECT_ONLY_HERE = 'Sign in first to add or change projects.';
 const PROJECT_DEMO = 'In the demo, the projects are made up, so they cannot be changed.';
 
-// New, Edit and Delete: only on this computer, and never in the demo.
+// New, Edit and Delete: only when signed in, and never in the demo.
 function canChangeProjects() {
-  return LOCAL_PAGE && !(S.snap && S.snap.demo === true);
+  return canControl() && !(S.snap && S.snap.demo === true);
 }
 
 // Why New, Edit and Delete are missing, or '' when they are there.
 function projectsNoteHtml() {
   if (S.snap && S.snap.demo === true) return `<p class="note">${esc(PROJECT_DEMO)}</p>`;
-  return LOCAL_PAGE ? '' : `<p class="note">${esc(PROJECT_ONLY_HERE)}</p>`;
+  return canControl() ? '' : `<p class="note">${esc(PROJECT_ONLY_HERE)}</p>`;
 }
 // An input's id -> where its text lives in the form: pf-name, pf-folder-<i> and pf-flabel-<i> (a
 // folder's path and short name), pf-repo-<i> and pf-rlabel-<i> (a repository and its short name).
@@ -3006,7 +3015,16 @@ function taskHtml(t) {
   );
 }
 
+function canDispatchTask() {
+  return canControl() && !!(S.snap && S.snap.actions && S.snap.actions.dispatchTask === true) && Array.isArray(S.snap && S.snap.tasks) && !(S.snap && S.snap.demo === true);
+}
+
 function renderTasks() {
+  const showDispatch = canDispatchTask();
+  setHtml(
+    $('#tasks-actions'),
+    showDispatch ? '<button type="button" class="btn primary" id="tasks-dispatch-btn" data-dispatch-open="">Dispatch task</button>' : '',
+  );
   const tasks = S.snap && Array.isArray(S.snap.tasks) ? S.snap.tasks.filter((t) => t && t.id) : null;
   if (!tasks) {
     setText($('#tasks-meta'), '');
@@ -3026,14 +3044,19 @@ function renderTasks() {
     setHtml($('#tasks'), taskListHtml(groups[0], folds.get('') === true));
     return;
   }
+  const multi = hqBoxes().length > 0;
   setHtml(
     $('#tasks'),
     groups
       .map((g, i) => {
         const count = g.tasks.filter((t) => !taskState(t.state).closed).length;
         const bad = g.error ? `<p class="note src-bad">Pleni could not read this mailbox. ${esc(g.error)}</p>` : '';
+        const btn = showDispatch && multi
+          ? `<button type="button" class="btn" data-dispatch-open="${esc(g.id)}">Dispatch task</button>`
+          : '';
         return (
-          `<section class="task-group" aria-labelledby="tasks-g${i}"><h2 id="tasks-g${i}">${esc(g.name)} <span class="quiet">${esc(`${count} open`)}</span></h2>` +
+          `<section class="task-group" aria-labelledby="tasks-g${i}">` +
+          `<div class="task-group-head"><h2 id="tasks-g${i}">${esc(g.name)} <span class="quiet">${esc(`${count} open`)}</span></h2>${btn}</div>` +
           `${bad}${taskListHtml(g, folds.get(g.id) === true)}</section>`
         );
       })
@@ -3062,6 +3085,372 @@ function taskListHtml(group, wasOpen) {
     (closed.length ? `<details class="fold"${box}${wasOpen ? ' open' : ''}><summary>${esc(plural(closed.length, 'closed task', 'closed tasks'))}</summary><ul class="tasks">${closed.map(taskHtml).join('')}</ul></details>` : '')
   );
 }
+
+// ---------- Dispatch task modal ----------
+
+const DISPATCH_TOOLS = [
+  ['claude', 'Claude Code'],
+  ['codex', 'Codex'],
+  ['gemini', 'Gemini CLI'],
+  ['grok', 'Grok'],
+  ['kimi', 'Kimi Code'],
+];
+const DISPATCH_EFFORTS = [
+  ['', 'Default'],
+  ['minimal', 'Minimal'],
+  ['low', 'Low'],
+  ['medium', 'Medium'],
+  ['high', 'High'],
+  ['xhigh', 'Extra high'],
+  ['max', 'Max'],
+  ['ultra', 'Ultra'],
+];
+const DISPATCH_EFFORT_SET = new Set(DISPATCH_EFFORTS.map(([v]) => v).filter(Boolean));
+const DISPATCH_PRIORITIES = [
+  ['1', '1 (Urgent)'],
+  ['2', '2 (High)'],
+  ['3', '3 (Normal)'],
+  ['4', '4 (Low)'],
+  ['5', '5 (Backlog)'],
+];
+const DISPATCH_WORKER_OTHER = '__other';
+const DISPATCH = {
+  open: false,
+  busy: false,
+  sending: false,
+  run: 0,
+  opener: null,
+  leaving: false,
+  boxes: [],
+  hq: false,
+  modelsData: null,
+  loadError: '',
+  error: '',
+  draft: null,
+};
+
+function dispatchToolInfo(tool) {
+  const entry = DISPATCH.modelsData && DISPATCH.modelsData[tool];
+  if (!entry || typeof entry !== 'object' || !entry.ok) return { types: [], models: [] };
+  const types = (Array.isArray(entry.types) ? entry.types : []).filter((t) => t && !t.error);
+  const models = (Array.isArray(entry.models) ? entry.models : []).filter((m) => m && typeof m.id === 'string' && m.id);
+  return { types, models };
+}
+
+function dispatchWorkerName(t) {
+  return (typeof t.name === 'string' && t.name.trim()) || String(t.file || '').replace(/\.(toml|md)$/i, '');
+}
+
+function dispatchWorkerOptionsHtml(tool, selected, customMode) {
+  const { types } = dispatchToolInfo(tool);
+  const opts = [`<option value=""${!customMode && !selected ? ' selected' : ''}>Default (none)</option>`];
+  for (const t of types) {
+    const name = dispatchWorkerName(t);
+    if (!name) continue;
+    const descText = typeof t.description === 'string' && t.description.trim() ? ` — ${t.description.trim()}` : '';
+    const label = descText.length > 60 ? `${name}${descText.slice(0, 57)}…` : `${name}${descText}`;
+    opts.push(`<option value="${esc(name)}"${!customMode && selected === name ? ' selected' : ''}>${esc(label)}</option>`);
+  }
+  opts.push(`<option value="${DISPATCH_WORKER_OTHER}"${customMode ? ' selected' : ''}>Custom…</option>`);
+  return opts.join('');
+}
+
+function dispatchModelsListHtml(tool) {
+  const { models } = dispatchToolInfo(tool);
+  return models
+    .map((m) => `<option value="${esc(m.id)}">${esc(m.label && m.label !== m.id ? m.label : m.id)}</option>`)
+    .join('');
+}
+
+function dispatchFormHtml() {
+  if (DISPATCH.busy) return '<p class="empty">Loading mailboxes…</p>';
+  if (DISPATCH.loadError) {
+    return `<p class="note bad">${esc(DISPATCH.loadError)}</p>` +
+      '<p class="note"><a href="#/settings/sources">Go to Mailbox in Settings</a></p>';
+  }
+  const d = DISPATCH.draft;
+  const boxes = DISPATCH.boxes;
+  if (!boxes.length) {
+    return '<p class="note bad">Turn on a mailbox folder in Settings first.</p>' +
+      '<p class="note"><a href="#/settings/sources">Go to Mailbox in Settings</a></p>';
+  }
+  const boxRow = boxes.length > 1
+    ? `<div class="dp-row"><label for="dp-box">Target mailbox</label><select class="field" id="dp-box">${boxes.map((b) => `<option value="${esc(b.id)}"${b.id === d.box ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>`
+    : `<div class="dp-row"><span class="lbl">Target mailbox</span><p class="dp-static">${esc(boxes[0].name)}</p><input type="hidden" id="dp-box" value="${esc(boxes[0].id)}"></div>`;
+  const toolOpts = DISPATCH_TOOLS.map(([id, label]) => `<option value="${id}"${d.tool === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  const effortOpts = DISPATCH_EFFORTS.map(([id, label]) => `<option value="${id}"${d.effort === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  const priorityOpts = DISPATCH_PRIORITIES.map(([id, label]) => `<option value="${id}"${d.priority === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  const customMode = d.workerMode === 'other';
+  return (
+    '<form class="dp-form" id="dp-form" novalidate>' +
+    boxRow +
+    '<div class="dp-grid">' +
+    `<div class="dp-row"><label for="dp-tool">AI tool</label><select class="field" id="dp-tool">${toolOpts}</select></div>` +
+    `<div class="dp-row"><label for="dp-priority">Priority</label><select class="field" id="dp-priority">${priorityOpts}</select></div>` +
+    '</div>' +
+    '<div class="dp-grid">' +
+    `<div class="dp-row"><label for="dp-worker">Worker type</label><select class="field" id="dp-worker">${dispatchWorkerOptionsHtml(d.tool, d.workerType, customMode)}</select>` +
+    `<div id="dp-worker-other-wrap"${customMode ? '' : ' hidden'}><label class="sr-only" for="dp-worker-other">Custom worker type</label>` +
+    `<input class="field dp-worker-other" id="dp-worker-other" type="text" maxlength="80" placeholder="Worker type name" autocomplete="off" spellcheck="false" value="${esc(customMode ? d.workerType : '')}"></div></div>` +
+    `<div class="dp-row"><label for="dp-model">Model</label><input class="field" id="dp-model" type="text" list="dp-models" maxlength="80" placeholder="Default" autocomplete="off" spellcheck="false" value="${esc(d.model)}">` +
+    `<datalist id="dp-models">${dispatchModelsListHtml(d.tool)}</datalist></div>` +
+    '</div>' +
+    `<div class="dp-row"><label for="dp-effort">Effort</label><select class="field" id="dp-effort">${effortOpts}</select></div>` +
+    `<div class="dp-row"><label for="dp-title">Task title</label><input class="field" id="dp-title" type="text" maxlength="120" required autocomplete="off" placeholder="Short summary of the task" value="${esc(d.title)}"></div>` +
+    `<div class="dp-row"><label for="dp-instructions">Task instructions &amp; acceptance criteria</label><textarea class="field" id="dp-instructions" rows="6" maxlength="32768" required placeholder="Describe what the worker should do and how to check it.">${esc(d.instructions)}</textarea></div>` +
+    '<div class="dp-actions">' +
+    `<button type="submit" class="btn primary" id="dp-submit"${DISPATCH.sending ? ' disabled aria-busy="true"' : ''}>${DISPATCH.sending ? 'Dispatching…' : 'Dispatch task'}</button>` +
+    '<button type="button" class="btn" data-dispatch-cancel>Cancel</button>' +
+    `<p class="roll-msg${DISPATCH.error ? ' bad' : ''}" id="dp-msg" role="status">${DISPATCH.error ? esc(DISPATCH.error) : ''}</p>` +
+    '</div></form>'
+  );
+}
+
+function paintDispatch() {
+  const body = $('#dispatch-body');
+  if (!body) return;
+  const top = body.scrollTop;
+  painted.delete(body);
+  setHtml(body, dispatchFormHtml());
+  body.scrollTop = top;
+}
+
+function setDispatchError(text) {
+  DISPATCH.error = text || '';
+  const el = $('#dp-msg');
+  if (!el) return;
+  el.textContent = DISPATCH.error;
+  el.classList.toggle('bad', !!DISPATCH.error);
+}
+
+async function openDispatch(opener, presetBox = '') {
+  const dlg = $('#dispatch-dialog');
+  if (!dlg || dlg.open) return;
+  DISPATCH.open = true;
+  DISPATCH.run++;
+  const run = DISPATCH.run;
+  DISPATCH.busy = true;
+  DISPATCH.sending = false;
+  DISPATCH.opener = opener || null;
+  DISPATCH.leaving = false;
+  DISPATCH.boxes = [];
+  DISPATCH.hq = false;
+  DISPATCH.modelsData = null;
+  DISPATCH.loadError = '';
+  DISPATCH.error = '';
+  DISPATCH.draft = { box: presetBox || '', tool: 'claude', workerMode: '', workerType: '', model: '', effort: '', priority: '3', title: '', instructions: '' };
+  paintDispatch();
+  $('#dispatch-body').scrollTop = 0;
+  dlg.showModal();
+
+  const [dispRes, modelsRes] = await Promise.allSettled([getJson('/api/dispatch'), getJson('/api/models')]);
+  if (run !== DISPATCH.run || !DISPATCH.open) return;
+  DISPATCH.busy = false;
+  if (modelsRes.status === 'fulfilled' && modelsRes.value && typeof modelsRes.value === 'object') {
+    DISPATCH.modelsData = modelsRes.value;
+  }
+  if (dispRes.status === 'rejected') {
+    DISPATCH.loadError = plainError(dispRes.reason);
+  } else {
+    const d = dispRes.value;
+    if (d && typeof d.error === 'string' && d.error) {
+      DISPATCH.loadError = d.error;
+    } else if (d && d.demo) {
+      DISPATCH.loadError = 'Dispatch Task is off in the demo.';
+    } else if (d && d.on === false) {
+      DISPATCH.loadError = 'The Dispatch Task button is off in Settings.';
+    } else if (d && Array.isArray(d.boxes) && d.boxes.length && d.ok !== false) {
+      DISPATCH.boxes = d.boxes.filter((b) => b && typeof b.id === 'string' && typeof b.name === 'string');
+      DISPATCH.hq = !!d.hq;
+    }
+    if (!DISPATCH.loadError && !DISPATCH.boxes.length) {
+      DISPATCH.loadError = 'Turn on a mailbox folder in Settings first.';
+    } else if (DISPATCH.boxes.length === 1) {
+      DISPATCH.draft.box = DISPATCH.boxes[0].id;
+    } else if (DISPATCH.boxes.length > 1 && !DISPATCH.boxes.some((b) => b.id === DISPATCH.draft.box)) {
+      DISPATCH.draft.box = DISPATCH.boxes[0].id;
+    }
+  }
+  paintDispatch();
+  const titleEl = $('#dp-title');
+  if (titleEl && dlg.contains(document.activeElement)) titleEl.focus();
+}
+
+function closeDispatch(back = true) {
+  const dlg = $('#dispatch-dialog');
+  if (!dlg || !dlg.open) return;
+  DISPATCH.leaving = !back;
+  dlg.close();
+}
+
+function syncDispatchTool(tool) {
+  const d = DISPATCH.draft;
+  d.tool = tool;
+  d.workerMode = '';
+  d.workerType = '';
+  d.model = '';
+  d.effort = '';
+  const workerEl = $('#dp-worker');
+  if (workerEl) workerEl.innerHTML = dispatchWorkerOptionsHtml(tool, '', false);
+  const otherWrap = $('#dp-worker-other-wrap');
+  if (otherWrap) otherWrap.hidden = true;
+  const otherEl = $('#dp-worker-other');
+  if (otherEl) otherEl.value = '';
+  const listEl = $('#dp-models');
+  if (listEl) listEl.innerHTML = dispatchModelsListHtml(tool);
+  const modelEl = $('#dp-model');
+  if (modelEl) modelEl.value = '';
+  const effortEl = $('#dp-effort');
+  if (effortEl) effortEl.value = '';
+}
+
+function syncDispatchWorker(value) {
+  const d = DISPATCH.draft;
+  const otherWrap = $('#dp-worker-other-wrap');
+  const otherEl = $('#dp-worker-other');
+  if (value === DISPATCH_WORKER_OTHER) {
+    d.workerMode = 'other';
+    d.workerType = otherEl ? otherEl.value.trim() : '';
+    if (otherWrap) otherWrap.hidden = false;
+    if (otherEl) otherEl.focus();
+    return;
+  }
+  d.workerMode = value ? 'pick' : '';
+  d.workerType = value;
+  if (otherWrap) otherWrap.hidden = true;
+  if (!value) return;
+  const match = dispatchToolInfo(d.tool).types.find((t) => dispatchWorkerName(t) === value);
+  if (!match) return;
+  const m = match.model && typeof match.model.value === 'string' ? match.model.value.trim() : '';
+  const e = match.effort && typeof match.effort.value === 'string' ? match.effort.value.trim().toLowerCase() : '';
+  if (m) {
+    d.model = m;
+    const modelEl = $('#dp-model');
+    if (modelEl) modelEl.value = m;
+  }
+  if (e && DISPATCH_EFFORT_SET.has(e)) {
+    d.effort = e;
+    const effortEl = $('#dp-effort');
+    if (effortEl) effortEl.value = e;
+  }
+}
+
+async function submitDispatch() {
+  if (DISPATCH.sending || DISPATCH.busy) return;
+  const d = DISPATCH.draft;
+  if (!d) return;
+  const box = ($('#dp-box') ? $('#dp-box').value : d.box) || '';
+  const tool = ($('#dp-tool') ? $('#dp-tool').value : d.tool) || 'claude';
+  const workerPick = $('#dp-worker') ? $('#dp-worker').value : '';
+  const workerType = (workerPick === DISPATCH_WORKER_OTHER ? ($('#dp-worker-other')?.value || '') : workerPick).trim();
+  const model = ($('#dp-model') ? $('#dp-model').value : d.model).trim();
+  const effort = ($('#dp-effort') ? $('#dp-effort').value : d.effort) || '';
+  const priority = ($('#dp-priority') ? $('#dp-priority').value : d.priority) || '3';
+  const title = ($('#dp-title') ? $('#dp-title').value : d.title).trim();
+  const instructions = ($('#dp-instructions') ? $('#dp-instructions').value : d.instructions).trim();
+
+  if (!title) {
+    setDispatchError('Give the task a short title.');
+    say(DISPATCH.error);
+    $('#dp-title')?.focus();
+    return;
+  }
+  if (!instructions) {
+    setDispatchError('Add task instructions before dispatching.');
+    say(DISPATCH.error);
+    $('#dp-instructions')?.focus();
+    return;
+  }
+
+  DISPATCH.sending = true;
+  setDispatchError('');
+  const btn = $('#dp-submit');
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    btn.textContent = 'Dispatching…';
+  }
+  try {
+    const res = await postJson('/api/dispatch', { box, tool, workerType, model, effort, priority, title, instructions });
+    DISPATCH.sending = false;
+    closeDispatch(true);
+    const done = res && res.id
+      ? `Dispatched ${res.id}${res.boxName ? ` to ${res.boxName}` : ''}.`
+      : 'Task dispatched.';
+    toast(done);
+    say(done);
+    S.etag = null;
+    pollNow();
+  } catch (err) {
+    DISPATCH.sending = false;
+    const msg = plainError(err);
+    setDispatchError(msg);
+    say(msg);
+    if (btn) {
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+      btn.textContent = 'Dispatch task';
+    }
+  }
+}
+
+$('#dispatch-dialog').addEventListener('close', () => {
+  DISPATCH.open = false;
+  DISPATCH.run++;
+  DISPATCH.busy = false;
+  DISPATCH.sending = false;
+  const opener = DISPATCH.opener;
+  DISPATCH.opener = null;
+  if (opener && opener.isConnected && !DISPATCH.leaving) opener.focus({ preventScroll: true });
+});
+
+let dispatchDown = false;
+$('#dispatch-dialog').addEventListener('pointerdown', (ev) => {
+  dispatchDown = ev.target === ev.currentTarget;
+});
+
+$('#dispatch-dialog').addEventListener('click', (ev) => {
+  const dim = ev.target === ev.currentTarget && (dispatchDown || ev.detail === 0);
+  dispatchDown = false;
+  if (dim || ev.target.closest('[data-dispatch-close]') || ev.target.closest('[data-dispatch-cancel]')) return closeDispatch();
+  if (ev.target.closest('a[href^="#/"]')) closeDispatch(false);
+});
+
+const dispatchBody = $('#dispatch-body');
+dispatchBody.addEventListener('change', (ev) => {
+  const d = DISPATCH.draft;
+  if (!d) return;
+  const t = ev.target;
+  if (t.id === 'dp-box') d.box = t.value;
+  else if (t.id === 'dp-tool') syncDispatchTool(t.value);
+  else if (t.id === 'dp-worker') syncDispatchWorker(t.value);
+  else if (t.id === 'dp-effort') d.effort = t.value;
+  else if (t.id === 'dp-priority') d.priority = t.value;
+  setDispatchError('');
+});
+
+dispatchBody.addEventListener('input', (ev) => {
+  const d = DISPATCH.draft;
+  if (!d) return;
+  const t = ev.target;
+  if (t.id === 'dp-worker-other') d.workerType = t.value;
+  else if (t.id === 'dp-model') d.model = t.value;
+  else if (t.id === 'dp-title') d.title = t.value;
+  else if (t.id === 'dp-instructions') d.instructions = t.value;
+  if (DISPATCH.error) setDispatchError('');
+});
+
+dispatchBody.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  submitDispatch();
+});
+
+dispatchBody.addEventListener('keydown', (ev) => {
+  if (ev.target.id === 'dp-instructions' && ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+    ev.preventDefault();
+    submitDispatch();
+  }
+});
 
 // ---------------------------------------------------------------------------------------------
 // pull requests
@@ -3164,7 +3553,7 @@ function githubView() {
   }
   return {
     on,
-    merge: on && d.merge === true && LOCAL_PAGE,
+    merge: on && d.merge === true && canControl(),
     method: on && Object.hasOwn(METHOD_WORDS, d.method) ? d.method : 'squash',
     error: on && typeof d.error === 'string' ? d.error : '',
     repos,
@@ -3199,7 +3588,7 @@ function pullHtml(repo, p, gh) {
   );
 }
 
-// The Merge button, its confirm step, or why it cannot be merged yet. Only on this computer, when
+// The Merge button, its confirm step, or why it cannot be merged yet. Only when signed in and
 // the server allows it.
 function mergeHtml(repo, p, gh) {
   const id = `${repo}#${p.number}`;
@@ -3818,7 +4207,7 @@ function sessionNowHtml(n, d) {
 // (sub-agent) the session it works inside. A Codex helper is a thread of its own, so it opens
 // itself. Null when the button is off or cannot work.
 function openTarget(n) {
-  if (!n || !LOCAL_PAGE || !(S.snap && S.snap.actions && S.snap.actions.openTerminal) || !isSession(n)) return null;
+  if (!n || !canControl() || !(S.snap && S.snap.actions && S.snap.actions.openTerminal) || !isSession(n)) return null;
   const id = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
   if (new RegExp(`^codex:${id}$`).test(n.key)) return n.kind === 'reviewer' ? null : { key: n.key, title: titleOf(n), helper: false };
   const m = new RegExp(`^(claude:${id})(/|$)`).exec(n.key);
@@ -3842,9 +4231,9 @@ function openHtml(n) {
 const ROLL_KEY = /^(claude|codex):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ROLL_REFRESH_MS = 5000; // how often the open section asks again whether the handoff note is there
 
-// Roll over is for a main Claude Code session or Codex thread, on this computer, when it is on.
+// Roll over is for a main Claude Code session or Codex thread, when signed in and turned on.
 function canRoll(n) {
-  return !!n && LOCAL_PAGE && !!(S.snap && S.snap.actions && S.snap.actions.rollover) && n.kind === 'session' && ROLL_KEY.test(n.key);
+  return !!n && canControl() && !!(S.snap && S.snap.actions && S.snap.actions.rollover) && n.kind === 'session' && ROLL_KEY.test(n.key);
 }
 
 function rollHtml(n, d) {
@@ -3946,7 +4335,7 @@ const NEW_FROM = /^(claude|codex):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 const NEW_NAME = /^[A-Za-z0-9*][A-Za-z0-9 ._#+*,-]*$/;
 
 function canStartHere(n) {
-  return !!n && LOCAL_PAGE && !!(S.snap && S.snap.actions && S.snap.actions.newAgent) && isSession(n) && n.kind !== 'reviewer' && NEW_FROM.test(n.key);
+  return !!n && canControl() && !!(S.snap && S.snap.actions && S.snap.actions.newAgent) && isSession(n) && n.kind !== 'reviewer' && NEW_FROM.test(n.key);
 }
 
 function newAgentName(a) {
@@ -4062,7 +4451,7 @@ async function newCopy() {
 const TELEPORT_FROM = /^claude:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function teleportHtml(n) {
-  if (!n || !LOCAL_PAGE || !(S.snap && S.snap.actions && S.snap.actions.teleport) || n.kind !== 'session' || !TELEPORT_FROM.test(n.key)) return '';
+  if (!n || !canControl() || !(S.snap && S.snap.actions && S.snap.actions.teleport) || n.kind !== 'session' || !TELEPORT_FROM.test(n.key)) return '';
   return (
     `<div class="dnew"><button type="button" class="btn" data-teleport="${esc(n.key)}" aria-describedby="d-teleport-help">Bring a cloud session here</button>` +
     '<p class="help" id="d-teleport-help">Opens a PowerShell window in this folder that runs <code>claude --teleport</code>. Pick one of your claude.ai cloud sessions there, and it goes on on this computer, where Pleni shows it.</p></div>'
@@ -4097,7 +4486,7 @@ const SEND_COUNT_FROM = 7000; // the count shows from here on
 const drafts = new Map(); // session key -> a message typed but not sent yet, kept while the page is open
 
 function canSend(n) {
-  return !!n && LOCAL_PAGE && !!(S.snap && S.snap.actions && S.snap.actions.send) && n.kind === 'session' && ROLL_KEY.test(n.key);
+  return !!n && canControl() && !!(S.snap && S.snap.actions && S.snap.actions.send) && n.kind === 'session' && ROLL_KEY.test(n.key);
 }
 
 function newSendState(key) {
@@ -4289,6 +4678,7 @@ function askDraft(a) {
 }
 
 function asksHtml(on) {
+  if (!canControl()) return '';
   const list = heldAsks(on);
   // Drafts of questions that went away are forgotten.
   const live = new Set((S.snap && Array.isArray(S.snap.asks) ? S.snap.asks : []).map((a) => a && a.id));
@@ -4411,7 +4801,7 @@ const ANSWER_FROM = /^claude:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const answeringNow = new Set(); // sessions whose switch is on its way to Pleni
 
 function canAnswerHere(n) {
-  return !!n && LOCAL_PAGE && !!(S.snap && S.snap.actions && S.snap.actions.answers) && n.kind === 'session' && ANSWER_FROM.test(n.key);
+  return !!n && canControl() && !!(S.snap && S.snap.actions && S.snap.actions.answers) && n.kind === 'session' && ANSWER_FROM.test(n.key);
 }
 
 function paintAnswering(n) {
@@ -4449,7 +4839,7 @@ async function setAnswering(input) {
 // Settings, Buttons: whether Pleni's hooks are in Claude Code's settings, and Connect / Disconnect.
 async function loadHooks(force) {
   const st = S.set;
-  if (!LOCAL_PAGE || !st || !st.info) return;
+  if (!canControl() || !st || !st.info) return;
   const shown = S.view === 'settings' && (st.group === 'buttons' || !!st.find);
   if (!force && (!shown || st.hooksBusy || Date.now() - (st.hooksAt || 0) < DEVICES_REFRESH_MS)) return;
   st.hooksBusy = true;
@@ -4471,7 +4861,7 @@ function paintHooks() {
 
 function hooksHtml() {
   const st = S.set;
-  if (!LOCAL_PAGE) return `<p class="note">Pleni can be connected to Claude Code only on the computer that runs it. ${esc(HERE_HOW)}</p>`;
+  if (!canControl()) return '<p class="note">Sign in first to connect Pleni to Claude Code.</p>';
   if (st.hooksError) return `<p class="note bad">Pleni could not check Claude Code's settings. ${esc(st.hooksError)}</p>`;
   const h = st.hooks;
   if (!h) return '<p class="note">Checking Claude Code\'s settings…</p>';
@@ -4521,7 +4911,7 @@ async function setHooks(connect) {
 // settings file (src/statusline.js); it hands the 5-hour and weekly numbers to Pleni after each reply.
 async function loadLimits(force) {
   const st = S.set;
-  if (!LOCAL_PAGE || !st || !st.info) return;
+  if (!canControl() || !st || !st.info) return;
   const shown = S.view === 'settings' && (st.group === 'buttons' || !!st.find);
   if (!force && (!shown || st.limitsBusy || Date.now() - (st.limitsAt || 0) < DEVICES_REFRESH_MS)) return;
   st.limitsBusy = true;
@@ -4543,7 +4933,7 @@ function paintLimits() {
 
 function limitsHtml() {
   const st = S.set;
-  if (!LOCAL_PAGE) return `<p class="note">Only on the computer that runs Pleni. ${esc(HERE_HOW)}</p>`;
+  if (!canControl()) return '<p class="note">Sign in first to connect plan limits from Claude Code.</p>';
   if (st.limitsError) return `<p class="note bad">Pleni could not check Claude Code's settings. ${esc(st.limitsError)}</p>`;
   const l = st.limits;
   if (!l) return '<p class="note">Checking Claude Code\'s settings…</p>';
@@ -5302,6 +5692,10 @@ function say(text) {
   }, 60);
 }
 
+function toast(text, bad = false) {
+  showMoved({ key: null, text, bad });
+}
+
 // The notice for moves made on the map and for dismissed notices. index.html has no place for it,
 // so it is made here.
 (function makeToast() {
@@ -5600,7 +5994,7 @@ const PASSWORD_MIN = 8;
 
 async function loadDevices(force) {
   const st = S.set;
-  if (!LOCAL_PAGE || !st || !st.info) return;
+  if (!canControl() || !st || !st.info) return;
   const shown = S.view === 'settings' && (st.group === 'devices' || !!st.find);
   if (!force && (!shown || st.devicesBusy || Date.now() - (st.devicesAt || 0) < DEVICES_REFRESH_MS)) return;
   st.devicesBusy = true;
@@ -5765,7 +6159,7 @@ function wifiHtml() {
   return out.join('');
 }
 
-const WIFI_SAFETY = '<p class="help">The Wi-Fi address has no padlock (it is not HTTPS), so what Pleni shows travels over your Wi-Fi without the extra lock Tailscale adds. Use it on a network you trust, like your home Wi-Fi, not on public Wi-Fi. Sending messages, answering questions and other buttons that act still work only on this computer.</p>';
+const WIFI_SAFETY = '<p class="help">The Wi-Fi address has no padlock (it is not HTTPS), so what Pleni shows travels over your Wi-Fi without the extra lock Tailscale adds. Use it on a network you trust, like your home Wi-Fi, not on public Wi-Fi. Anyone signed in on this Wi-Fi can also use Pleni\'s buttons and settings.</p>';
 
 function wifiAddressHtml(a, i) {
   let qr = '';
@@ -5869,16 +6263,19 @@ async function signOutHere() {
 function devicesHtml() {
   const st = S.set;
   const here = `${location.origin}/`;
-  if (!LOCAL_PAGE) {
-    return `<p>You are using Pleni at <code>${esc(here)}</code>. Bookmark this page to come back.</p>` +
+  const signOut = !LOCAL_PAGE
+    ? `<p>You are using Pleni at <code>${esc(here)}</code>. Bookmark this page to come back.</p>` +
       `<div class="roll-btns"><button type="button" class="btn" id="s-signout">Sign out of this device</button></div>${boxMsgHtml(st && st.signOutMsg)}` +
-      '<p class="help">Sign out on a device other people use. You can sign in again with the password. The password, Wi-Fi access and the list of signed-in devices are set on the computer that runs Pleni.</p>';
+      '<p class="help">Sign out on a device other people use. You can sign in again with the password.</p>'
+    : '';
+  if (!canControl()) {
+    return signOut || devicesOrWait(st).wait;
   }
   const d = st && st.devices;
-  if (!d) return devicesOrWait(st).wait;
+  if (!d) return signOut + devicesOrWait(st).wait;
   const addresses = Array.isArray(d.addresses) ? d.addresses : [];
   const waiting = (Array.isArray(d.knocks) ? d.knocks : []).filter((k) => k && !k.allowed);
-  const out = [`<p>On this computer: <code>${esc(here)}</code></p>`];
+  const out = LOCAL_PAGE ? [`<p>On this computer: <code>${esc(here)}</code></p>`] : [signOut];
   if (addresses.length) {
     out.push(
       '<p>On your other devices, open this address and bookmark it:</p><ul class="addr-list">' +
@@ -5902,13 +6299,19 @@ function devicesHtml() {
         '</ul><p class="help">Allow only your own devices, or people you trust with your work: they see everything you see here.</p>',
     );
   }
-  out.push(
-    '<p>The first time, Pleni on the other device asks you to sign in. Type the password, or paste the key.</p>' +
-      '<div class="roll-btns"><button type="button" class="btn" id="s-key-copy">Copy the key</button>' +
-      (addresses.length ? '<button type="button" class="btn" id="s-link-copy">Copy a sign-in link</button>' : '') +
-      '</div><p class="help">A sign-in link holds the key: open it once on the other device and it signs in by itself. Keep the key and the link private, like a password.</p>' +
-      `<p class="roll-msg${st.devicesMsg && st.devicesMsg.bad ? ' bad' : ''}">${st.devicesMsg ? esc(st.devicesMsg.text) : ''}</p>`,
-  );
+  if (d.key) {
+    out.push(
+      '<p>The first time, Pleni on the other device asks you to sign in. Type the password, or paste the key.</p>' +
+        '<div class="roll-btns"><button type="button" class="btn" id="s-key-copy">Copy the key</button>' +
+        (addresses.length ? '<button type="button" class="btn" id="s-link-copy">Copy a sign-in link</button>' : '') +
+        '</div><p class="help">A sign-in link holds the key: open it once on the other device and it signs in by itself. Keep the key and the link private, like a password.</p>' +
+        `<p class="roll-msg${st.devicesMsg && st.devicesMsg.bad ? ' bad' : ''}">${st.devicesMsg ? esc(st.devicesMsg.text) : ''}</p>`,
+    );
+  } else {
+    out.push(
+      '<p class="note">Pleni hides the key and sign-in link over plain HTTP Wi-Fi. Use the password above, or open Pleni on the host computer or over Tailscale to copy the key.</p>',
+    );
+  }
   return out.join('');
 }
 
@@ -6029,7 +6432,7 @@ function paintAppModels(app) {
 
 function modelsCanChange(app) {
   const d = S.models.data;
-  return !!(d && d.edit && d.here && d[app] && d[app].ok);
+  return !!(canControl() && d && d.edit && d.here && d[app] && d[app].ok);
 }
 
 function appModelsHtml(app) {
@@ -6044,11 +6447,13 @@ function appModelsHtml(app) {
     return `<p class="note">${esc((c && c.error) || `Pleni could not read ${a.name}'s settings.`)}</p>${file}${again}`;
   }
   const claude = app === 'claude';
-  const why = !m.data.edit
-    ? 'To change these here, tick the box above, then choose Save settings at the bottom of the page.'
-    : !m.data.here
-      ? `Models can be changed only on the computer that runs Pleni. ${HERE_HOW}`
-      : '';
+  const why = !canControl()
+    ? 'Sign in first to change these.'
+    : !m.data.edit
+      ? 'To change these here, tick the box above, then choose Save settings at the bottom of the page.'
+      : !m.data.here
+        ? 'Models cannot be changed from this page right now.'
+        : '';
   const kept = c.found
     ? `${a.name} keeps these in <code>${esc(c.file)}</code>.`
     : `${a.name} has no settings file yet. Pleni makes <code>${esc(c.file)}</code> when you save.`;
@@ -6511,14 +6916,13 @@ function mailboxRows() {
   );
 }
 
-// The switch for the Cloud page. Only the computer that runs Pleni can change it; another device
-// sees whether it is on, as plain text.
+// The switch for the Cloud page. Signed-in users can change it; otherwise it shows plain text.
 function cloudRow() {
   const help = "Pleni runs codex cloud list about once a minute while the Cloud page is open. Codex, not Pleni, asks OpenAI, with your own Codex login. It needs a ChatGPT sign-in (codex login); an API key does not work. Codex keeps a small error.log in Pleni's folder.";
-  if (LOCAL_PAGE) return checkRow('s-cloud-live', 'Codex cloud tasks', 'codexCloud.live', 'Show my Codex cloud tasks', help);
+  if (canControl()) return checkRow('s-cloud-live', 'Codex cloud tasks', 'codexCloud.live', 'Show my Codex cloud tasks', help);
   const on = getPath(S.set.draft, 'codexCloud.live', false) === true;
   return (
-    `<div class="srow"><span class="lbl" id="s-cloud-live-lbl">Codex cloud tasks</span><div><p>Show my Codex cloud tasks: <strong>${on ? 'On' : 'Off'}</strong>. Only the computer that runs Pleni can change this. ${esc(HERE_HOW)}</p></div>` +
+    `<div class="srow"><span class="lbl" id="s-cloud-live-lbl">Codex cloud tasks</span><div><p>Show my Codex cloud tasks: <strong>${on ? 'On' : 'Off'}</strong>. Sign in first to change this.</p></div>` +
     `${helpHtml('s-cloud-live', help)}</div>`
   );
 }
@@ -6769,6 +7173,7 @@ function renderSettingsForm() {
     return;
   }
   if (!st.info || !st.draft) return;
+  st.control = canControl();
   const theme = storedTheme() || 'system';
   const group = (id, intro, body) =>
     `<div role="tabpanel" class="sgroup" id="spanel-${id}" aria-labelledby="stab-${id}" data-name="${groupName(id)}"><p class="sgroup-intro">${intro}</p>${body}</div>`;
@@ -6831,7 +7236,7 @@ function renderSettingsForm() {
     </section>`)}
     ${group('models', 'The model and effort your Codex and Claude Code agents start with.', `
     <section class="panel" aria-labelledby="s-h-models" data-find="models model effort change edit"><h2 id="s-h-models">Change models</h2>
-      ${checkRow('s-models-edit', 'Change models', 'models.edit', 'Let Pleni change the models Codex and Claude Code use', "Pleni then changes only the model and effort lines in their settings, after you choose Save in a section below, and keeps a copy of the old file first. Only on this computer.")}
+      ${checkRow('s-models-edit', 'Change models', 'models.edit', 'Let Pleni change the models Codex and Claude Code use', 'Pleni then changes only the model and effort lines in their settings, after you choose Save in a section below, and keeps a copy of the old file first.')}
     </section>
     <section class="panel" aria-labelledby="s-h-codex-models" data-find="models model effort reasoning codex sergeant sergeants worker workers types astra sol luna config"><h2 id="s-h-codex-models">Codex</h2>
       <div id="models-codex" data-models="codex">${appModelsHtml('codex')}</div>
@@ -6857,7 +7262,7 @@ function renderSettingsForm() {
     </section>
     <section class="panel" aria-labelledby="s-h-github" data-find="github gh pull requests checks reviews merge internet network live status"><h2 id="s-h-github">GitHub</h2>
       ${checkRow('s-gh-live', 'Live GitHub status', 'github.live', 'Ask GitHub about pull requests', 'Shows checks, reviews, and whether each pull request can be merged, on the Pull requests page. Pleni runs the GitHub CLI (gh) on this computer to ask GitHub, with your own gh sign-in, about once a minute while that page is open. It asks only about the repositories your sessions work in. Needs gh: install it from cli.github.com, then run gh auth login.')}
-      ${checkRow('s-gh-merge', 'Merge button', 'github.merge', 'Show the Merge button', 'Lets you merge a pull request from the Pull requests page, after you confirm. Only on this computer, and only when every check passes and GitHub says it is ready.')}
+      ${checkRow('s-gh-merge', 'Merge button', 'github.merge', 'Show the Merge button', 'Lets you merge a pull request from the Pull requests page, after you confirm, when every check passes and GitHub says it is ready.')}
       ${selectRow('s-gh-method', 'How to merge', 'github.mergeMethod', [['squash', 'Squash and merge'], ['merge', 'Create a merge commit'], ['rebase', 'Rebase and merge']], 'The same choices as the Merge button on GitHub. Your repository must allow the one you pick.')}
     </section>`)}
     ${group('alerts', 'What Pleni points out to you.', `
@@ -6872,19 +7277,22 @@ function renderSettingsForm() {
       ${numberRow('s-roll-squeezes', 'Squeezed at least', 'rollSoon.squeezes', 0, 100, 'Times its history was squeezed into a summary.')}
       ${numberRow('s-roll-days', 'Older than', 'rollSoon.days', 0, 365, 'Days since the session started.')}
     </section>`)}
-    ${group('buttons', 'Buttons that open and start sessions in PowerShell windows, and the message box. Off until you turn them on.', `
+    ${group('buttons', 'Buttons that open and start sessions in PowerShell windows, dispatch tasks, and the message box. Off until you turn them on.', `
     <section class="panel" aria-labelledby="s-h-open" data-find="buttons powershell terminal window resume roll over windows new agent start team cloud teleport web"><h2 id="s-h-open">Open sessions</h2>
-      ${checkRow('s-open', 'Open in PowerShell', 'actions.openTerminal', 'Show the Open in PowerShell button', 'Opens a session in a new PowerShell window, so you can see it and type to it. Pleni never types into it. Windows only, this computer only. It will not open a session that is already open in another window.')}
-      ${checkRow('s-new', 'New agent', 'actions.newAgent', 'Show the New agent button', 'Starts a new Claude Code or Codex session in the folder of a session you pick, in a new PowerShell window. You type its first message there. Windows only, this computer only.')}
-      ${checkRow('s-teleport', 'Bring a cloud session here', 'actions.teleport', 'Show the Bring a cloud session here button', 'Opens a PowerShell window in a Claude Code session\'s folder that runs claude --teleport, so you can pick one of your claude.ai cloud sessions and go on with it on this computer, where Pleni shows it. That folder must hold the same repository with no unsaved changes, and the cloud session\'s branch must be pushed. Windows only, this computer only.')}
-      ${checkRow('s-roll', 'Roll over', 'actions.rollover', 'Show the Roll over button', 'Starts a fresh session with the same name, from a handoff note the old one writes. Each step opens a window and sends one short message, which the side panel shows first. Windows only, this computer only, for sessions with a name of their own. It will not send to a session that is busy or open in another window.')}
+      ${checkRow('s-open', 'Open in PowerShell', 'actions.openTerminal', 'Show the Open in PowerShell button', 'Opens a session in a new PowerShell window, so you can see it and type to it. Pleni never types into it. Windows only. It will not open a session that is already open in another window.')}
+      ${checkRow('s-new', 'New agent', 'actions.newAgent', 'Show the New agent button', 'Starts a new Claude Code or Codex session in the folder of a session you pick, in a new PowerShell window. You type its first message there. Windows only.')}
+      ${checkRow('s-teleport', 'Bring a cloud session here', 'actions.teleport', 'Show the Bring a cloud session here button', 'Opens a PowerShell window in a Claude Code session\'s folder that runs claude --teleport, so you can pick one of your claude.ai cloud sessions and go on with it on this computer, where Pleni shows it. That folder must hold the same repository with no unsaved changes, and the cloud session\'s branch must be pushed. Windows only.')}
+      ${checkRow('s-roll', 'Roll over', 'actions.rollover', 'Show the Roll over button', 'Starts a fresh session with the same name, from a handoff note the old one writes. Each step opens a window and sends one short message, which the side panel shows first. Windows only, for sessions with a name of their own. It will not send to a session that is busy or open in another window.')}
       ${st.info.platform && st.info.platform !== 'win32' ? '<p class="note">This computer does not run Windows, so these buttons will not show here yet.</p>' : ''}
     </section>
     <section class="panel" aria-labelledby="s-h-send" data-find="send message prompt chat type talk answer turn hidden background"><h2 id="s-h-send">Send messages</h2>
       <p class="note">Type a message to a Claude Code session or Codex thread in its side panel, under Chat. Pleni sends it as one turn of that session, as if you typed it there, and shows the answer. Each message uses your Claude or ChatGPT plan, like typing it yourself.</p>
-      ${checkRow('s-send', 'Send messages', 'actions.send', 'Show the Chat tab with a message box', 'Pleni runs the session\'s own program in the background, once for each message, and hands it your message. It never sends to a session that is working, or open in a window or an app. Windows only, this computer only, for main sessions.')}
+      ${checkRow('s-send', 'Send messages', 'actions.send', 'Show the Chat tab with a message box', 'Pleni runs the session\'s own program in the background, once for each message, and hands it your message. It never sends to a session that is working, or open in a window or an app. Windows only, for main sessions.')}
       ${selectRow('s-send-mode', 'A sent message may', 'send.mode', [['read', 'Read files and answer'], ['edit', 'Also change files in its folder']], 'Read files and answer is the safest: anything else that would need your yes is turned down. Either way, what the session\'s own settings forbid stays forbidden. On Windows, Codex changes files only when its own Windows sandbox is set up.')}
       ${st.info.platform && st.info.platform !== 'win32' ? '<p class="note">This computer does not run Windows, so the message box will not show here yet.</p>' : ''}
+    </section>
+    <section class="panel" aria-labelledby="s-h-dispatch" data-find="dispatch task tasks mailbox relay queue assign"><h2 id="s-h-dispatch">Dispatch tasks</h2>
+      ${checkRow('s-dispatch', 'Dispatch task', 'actions.dispatchTask', 'Show the Dispatch Task button', 'Adds a Dispatch task button on the Tasks page to write a new task file in a mailbox for the relay.')}
     </section>
     <section class="panel" aria-labelledby="s-h-answers" data-find="answer answers question questions plan approve permission allow deny hooks connect claude code"><h2 id="s-h-answers">Answer questions</h2>
       <p class="note">Answer a Claude Code session's questions, approve its plans and allow or deny its tools here, instead of in its own window. Turn it on for a session in its side panel. A message you send with Pleni asks no questions, but with Also change files in its folder, its "may I run this?" prompts come here.</p>
@@ -6896,7 +7304,7 @@ function renderSettingsForm() {
       <div id="limits-box">${limitsHtml()}</div>
     </section>`)}
     ${group('devices', 'Opening Pleni on your phone or another computer, and where its settings are kept.', `
-    ${LOCAL_PAGE ? `<section class="panel" aria-labelledby="s-h-password" data-find="password sign in phone tablet laptop wrong tries lock"><h2 id="s-h-password">Password</h2>
+    ${canControl() ? `<section class="panel" aria-labelledby="s-h-password" data-find="password sign in phone tablet laptop wrong tries lock"><h2 id="s-h-password">Password</h2>
       <div id="password-box">${passwordHtml()}</div><p class="roll-msg" id="pw-msg" role="status"></p>
     </section>
     <section class="panel" aria-labelledby="s-h-wifi" data-find="wifi wi-fi home network lan phone tablet laptop qr code scan address"><h2 id="s-h-wifi">On this Wi-Fi</h2>
@@ -6908,7 +7316,7 @@ function renderSettingsForm() {
     <section class="panel" aria-labelledby="s-h-link" data-find="address url link bookmark key sign in out phone laptop chrome allow tailscale"><h2 id="s-h-link">${LOCAL_PAGE ? 'Through Tailscale' : 'This device'}</h2>
       <div id="devices-box">${devicesHtml()}</div>
     </section>
-    ${LOCAL_PAGE ? `<section class="panel" aria-labelledby="s-h-remote" data-find="phone tablet laptop remote tailscale proxy port host login"><h2 id="s-h-remote">Allowed through Tailscale</h2>
+    ${canControl() ? `<section class="panel" aria-labelledby="s-h-remote" data-find="phone tablet laptop remote tailscale proxy port host login"><h2 id="s-h-remote">Allowed through Tailscale</h2>
       <p class="note">Through Tailscale, Pleni only lets in the host names and Tailscale logins listed here. <b>Allow</b> above fills both in for you.</p>
       ${textRow('s-hosts', 'Allowed host names', 'remote.hosts', { kind: 'words', placeholder: 'pleni.example.ts.net', help: 'Separate names with commas. Up to 20.' })}
       ${textRow('s-users', 'Allowed Tailscale logins', 'remote.tailscaleUsers', { kind: 'words', placeholder: 'ada@example.com', help: 'Separate logins with commas. Up to 20.' })}
@@ -7369,6 +7777,7 @@ document.addEventListener('click', (ev) => {
   if (el.hasAttribute('data-close')) return popoutSession() ? closePopout() : closeDrawer();
   if (el.dataset.popout) return popOut(el.dataset.popout);
   if (el.hasAttribute('data-usage')) return openUsage(el);
+  if (el.hasAttribute('data-dispatch-open')) return canDispatchTask() ? openDispatch(el, el.dataset.dispatchOpen || '') : undefined;
   if (el.id === 'theme-toggle') return toggleTheme();
   if (el.dataset.zoom) return zoomButton(el.dataset.zoom);
   if (el.dataset.mapMode) return setMapMode(el.dataset.mapMode);

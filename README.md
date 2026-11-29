@@ -44,13 +44,14 @@ is handed down and when a report comes back up.
 
 - **It watches first.** Out of the box, Pleni only looks. It never stops a session, and it never
   changes the files it reads. Buttons that do more are each off until you turn them on in
-  **Settings → Buttons**, and they act only when you click, on the computer that runs Pleni:
+  **Settings → Buttons**, and they act only when you click from a signed-in browser:
   [send a session a message](#send-a-message-to-a-session),
   [answer its questions](#answer-questions-from-pleni),
   [open it in PowerShell](#open-a-session-in-powershell),
   [roll it over](#roll-over-a-session) to a fresh session,
-  [start a new agent](#start-a-new-agent), and
-  [bring a cloud session here](#bring-a-cloud-session-to-this-computer). The [Models](#models)
+  [start a new agent](#start-a-new-agent),
+  [bring a cloud session here](#bring-a-cloud-session-to-this-computer), and
+  [dispatch a task to a mailbox](#dispatch-a-task-to-a-mailbox). The [Models](#models)
   page changes the models Codex and Claude Code use, and [Merge](#live-github-status) merges a
   pull request, only when you ask.
 - **It stays on your computer.** It opens only on your own computer (`127.0.0.1`), unless you
@@ -73,9 +74,9 @@ npx pleni
 Pleni prints its address, such as `http://localhost:8790/?t=...`. Open that whole address in
 your browser. The part after `?t=` is a secret key that keeps other people who use this computer
 out. Each browser needs the key only once. After that, bookmark `http://localhost:8790/`.
-On the computer that runs Pleni, always use this `localhost` address, even if Tailscale gives it
-another name: Pleni counts any other address as another device, so the buttons that change
-things (New project, Connect, the switches in Settings) only show at `localhost`.
+On the computer that runs Pleni, use this `localhost` address. Once you sign in on another device
+over Tailscale or your home Wi-Fi, Pleni's buttons and settings work there too (see
+[Open it from your phone](#open-it-from-your-phone)).
 
 - **The address and the key stay the same.** Pleni saves the key and never changes it on its own.
   To see the address and the key again, run `npx pleni --url`.
@@ -134,8 +135,8 @@ In a copy of the source, `npm start` and `npm run demo` do the same as `npx plen
   Choose **New project** and type those. Pleni then shows, on one card, the sessions working in
   any of those folders or in a folder inside one, and how many are working, need you, or are
   idle. Live GitHub status covers every repository of every project. Click a project to see its sessions in a table. Pleni only remembers the project. It never
-  changes your files or your sessions. You can add, change and delete projects only on the computer
-  that runs Pleni.
+  changes your files or your sessions. You can add, change and delete projects from any signed-in
+  device (except in the demo).
 - **Usage** — the **Usage** button in the Map and List headers opens a window with a card for
   each AI tool that is turned on. Each card shows the tokens used today and in the last 7 days,
   counted from the session files on this computer. Pleni uses no login key and never asks the AI
@@ -155,7 +156,9 @@ In a copy of the source, `npm start` and `npm run demo` do the same as `npx plen
   and your agents in full, newest first, marks the new ones, and gives the command to answer each.
   **All mail** shows the mail between your agents too.
 - **Tasks** — shown only when you turn on a mailbox (see below). It lists each task, its state,
-  and which ones need you. With an HQ, it groups them by project.
+  and which ones need you. With an HQ, it groups them by project. With
+  [Dispatch task](#dispatch-a-task-to-a-mailbox) turned on, you can also send a new task straight
+  to a mailbox from here.
 - **Pull requests** — shown when your sessions work in GitHub repositories. For each repository it
   lists the branches your agents work on, who is on each, and links to its pull request on GitHub,
   or to open one. With [Live GitHub status](#live-github-status) on, it also shows each pull
@@ -170,7 +173,7 @@ In a copy of the source, `npm start` and `npm run demo` do the same as `npx plen
   **Team** (names, roles, who reports to whom), **Models** (the models and effort your Codex and
   Claude Code agents use, see [Models](#models)), **Sources** (which folders to read, and the
   mailbox, and GitHub), **Alerts**, **Buttons** (Open in PowerShell, New agent, Bring a cloud
-  session here, Roll over, Send messages and Answer questions), and **Devices**
+  session here, Roll over, Send messages, Answer questions, Plan limits, and Dispatch task), and **Devices**
   (opening Pleni from another device). Type in **Find a setting** to find one by name, such as
   "port" or "folder".
 
@@ -284,8 +287,8 @@ that session.
 - **Close the window when you are done.** While it is open, the session is yours. A script or a
   coordinator that sends that session work may clash with you, or be turned away, until you close
   it.
-- **Only on this computer.** The button works only in a browser on the computer that runs Pleni,
-  not from your phone.
+- **Works from any signed-in device.** The window opens on the Windows computer that runs Pleni,
+  and you can click the button from that computer or from your signed-in phone or laptop.
 - **It uses your plan.** Each message you send there uses your Claude plan, the same as in any
   Claude Code window.
 
@@ -354,8 +357,8 @@ message.
 - **Names are kept apart.** The name may have letters, digits, spaces and `. _ - # + * ,`. Pleni
   refuses a name that a session on the map already has, because the relay and your chain of
   command rules find agents by name. To replace a session, use [Roll over](#roll-over-a-session).
-- **Only on this computer,** like the other buttons, and it uses your plan like any Claude Code or
-  Codex window.
+- **Works from any signed-in device,** like the other buttons; the window opens on the Windows
+  computer that runs Pleni, and it uses your plan like any Claude Code or Codex window.
 
 ## Send a message to a session
 
@@ -383,7 +386,7 @@ shows in the Chat tab a moment later, like any other turn. Nothing opens on your
 - **Your message stays private.** It goes to the program on its standard input, never on a command
   line. Pleni keeps no copy: its record, `sent.jsonl`, says only when, to which session, and how
   the turn ended.
-- **Only on this computer,** like the other buttons, and only for main sessions, not helpers.
+- **Works from any signed-in device,** like the other buttons, and only for main sessions, not helpers.
 
 ## Answer questions from Pleni
 
@@ -412,7 +415,9 @@ browser instead of in the session's own window.
   no plans there. With **Read files and answer**, it turns down anything that would need your yes,
   without asking. With **Also change files in its folder**, its "may I run this?" prompts come to
   Pleni.
-- **Only on this computer,** and only while Pleni runs. If Pleni is closed, Claude Code shows a
+- **Works from any signed-in device,** while Pleni runs on your computer. Claude Code's hooks
+  still call Pleni only on `127.0.0.1` on that computer, and you can connect, switch sessions on,
+  and answer from any signed-in browser. If Pleni is closed, Claude Code shows a
   short "hook error" line, then asks in its own window as usual. To stop that, choose
   **Disconnect**: it takes Pleni's hooks out of Claude Code's settings again.
 - Checked with Claude Code 2.1.307. Codex threads cannot ask Pleni yet.
@@ -433,6 +438,23 @@ shows it like any other session. On Windows, Pleni gives you a button for that:
 Claude Code needs the folder to hold the same repository with no unsaved changes, and the cloud
 session's branch pushed to GitHub. If one of those is missing, the window says what to do. The copy
 on your computer goes on by itself: new work there does not go back to the cloud session.
+
+## Dispatch a task to a mailbox
+
+If you use a coordination mailbox (see [Where it looks](#where-it-looks)), Pleni can send a new
+task straight into that mailbox from your browser. This is off until you turn it on:
+
+1. Open **Settings**, then **Buttons**. Tick **Show the Dispatch Task button**, then choose **Save
+   settings**.
+2. Open **Tasks** and choose **Dispatch task**.
+3. Pick the target mailbox (HQ or one of its project mailboxes when HQ is on; your mailbox when
+   you use a single one), the AI tool (`Claude Code`, `Codex`, `Gemini CLI`, `Grok`, or `Kimi Code`),
+   worker type / model and effort, priority (`1` to `5`), a short task title, and the instructions
+   and acceptance criteria.
+
+Pleni writes only `tasks/<TASK-ID>/assignment.md` (`T-YYYYMMDD-NN-slug`) inside the mailbox you
+picked, using a safe temporary file and rename, and leaves `status.md` for the mailbox coordinator
+to write. It works from any signed-in device (not in the demo).
 
 ## Live GitHub status
 
@@ -455,9 +477,9 @@ Pleni asks about once a minute, and only while the Pull requests page is open. I
 the repositories your sessions work in and the GitHub repositories of your
 [projects](#what-you-see).
 
-**Merge** works only on the computer that runs Pleni, and only when every check passes and GitHub
-says the pull request is ready. Pleni asks you first, then checks once more that nobody pushed
-since you looked. A merge changes your repository on GitHub, so read the pull request first.
+**Merge** works from any signed-in device, only when every check passes and GitHub says the pull
+request is ready. Pleni asks you first, then checks once more that nobody pushed since you looked. A
+merge changes your repository on GitHub, so read the pull request first.
 
 ## Codex cloud tasks
 
@@ -467,7 +489,7 @@ this reaches the internet. Pleni does not talk to OpenAI itself: it asks Codex o
 
 1. Sign in to Codex with ChatGPT. In a terminal, run `codex login`. An API key does not work.
 2. In Pleni, open **Settings**, then **Sources**. Under **Codex cloud tasks**, tick **Show my Codex
-   cloud tasks**, then choose **Save settings**. Only the computer that runs Pleni can change this.
+   cloud tasks**, then choose **Save settings**. Any signed-in device can change this.
 3. Open **Cloud**. Each task shows its title and a status (**Working**, **Ready**, **Applied** or
    **Error**), its environment, when it changed, how many files and lines, and a link to open it
    on chatgpt.com. **Look again** asks right away.
@@ -512,7 +534,7 @@ To change them from Pleni:
 
 Pleni changes only those settings, and saves a copy of the old file first, in the `backups` folder
 next to Pleni's settings. If the file changed since you looked, Pleni changes nothing and shows you
-what it says now. It works only on the computer that runs Pleni. Threads and sessions that start
+what it says now. It works from any signed-in device. Threads and sessions that start
 after you save use the new settings, and so do the relay's wake-ups. One that is running keeps
 what it started with.
 
@@ -583,15 +605,19 @@ so, and the other projects still show.
 
 A project tile takes the name of the project on Pleni's Projects page with the same name, or whose
 name matches the project's id. So when you group sessions by project, that project's other sessions
-show under the same tile. Pleni only reads HQ and its project mailboxes. It never writes to them.
+show under the same tile. By default, Pleni only reads HQ and its project mailboxes. Only when you
+turn on [Dispatch task](#dispatch-a-task-to-a-mailbox) and send a task does Pleni write one new
+`tasks/<TASK-ID>/assignment.md` file in the mailbox you chose.
 
 ## Privacy and safety
 
 - Pleni reads files. It writes only its own settings folder, except when you choose **Save to
   Codex** or **Save to Claude Code** on the [Models](#models) page, which changes that tool's model
-  settings, or **Connect** for [Answer questions](#answer-questions-from-pleni) or for plan limits
+  settings, **Connect** for [Answer questions](#answer-questions-from-pleni) or for plan limits
   (see [Usage](#what-you-see)), which add Pleni's own hooks or status line to Claude Code's
-  settings. Each keeps a copy of the file first, and **Disconnect** takes Pleni's part out again.
+  settings (each keeps a copy of the file first, and **Disconnect** takes Pleni's part out again),
+  or **Dispatch task** (see [Dispatch a task to a mailbox](#dispatch-a-task-to-a-mailbox)), which
+  writes only `tasks/<TASK-ID>/assignment.md` inside the mailbox you pick.
 - It starts nothing unless you turn on **Open in PowerShell**, **Roll over**, **New agent**,
   **Bring a cloud session here** or **Send messages** and click a button. Then it opens one
   PowerShell window that runs `claude` or `codex`, or, for Send, runs the session's program once in
@@ -616,8 +642,10 @@ show under the same tile. Pleni only reads HQ and its project mailboxes. It neve
   states.
 - It never shows what a model was "thinking", only that it was thinking.
 - It opens only on your own computer, unless you turn on Wi-Fi access or set up Tailscale
-  yourself. Another device must sign in with Pleni's password or its key. The buttons that act
-  (send, answer, merge, save models, open windows) work only on the computer that runs Pleni.
+  yourself. Any other device must sign in with Pleni's password (or, over Tailscale, its key). Once
+  signed in, Pleni's buttons and controls (send, answer, merge, save models, dispatch tasks,
+  projects, devices, and open windows) work from that device too. Unauthenticated requests are
+  blocked, and Pleni's key never works or shows over plain Wi-Fi.
 
 Read [docs/privacy.md](docs/privacy.md) for exactly what Pleni reads, what it shows, and what it
 never does. To report a security problem, read [SECURITY.md](SECURITY.md) first.
@@ -652,16 +680,17 @@ network). Please keep these points in mind:
   password is set. Take your laptop to a café or a hotel, and it gets another address there, so
   Pleni does not answer until you choose **Open Pleni here** in Settings → Devices. If your
   computer's address at home changes, do the same.
-- Sign in with the password on the Wi-Fi address. Pleni's key does not work there, because the
-  address has no padlock.
+- Sign in with the password on the Wi-Fi address. Pleni's key does not work there, and the Devices
+  page hides the key there, because the address has no padlock.
 - Wrong passwords slow Pleni down: after 5 wrong tries it waits a minute, then longer each time,
   also after a restart. After 20 wrong tries in a row it stops taking the password until you turn
-  it back on in **Settings → Devices** on your computer.
+  it back on in **Settings → Devices** (from a signed-in device).
 - **Settings → Devices** lists every device that signed in. Choose **Sign out** next to one you
   lost or no longer use, and it has to sign in again.
-- A signed-in device sees what you see in Pleni and can change most of its settings. It cannot
-  send messages, answer questions, merge, change models, open windows, set the password, or let
-  in more devices: those work only on the computer that runs Pleni.
+- A signed-in device sees what you see in Pleni and can use all its buttons and settings too —
+  change settings, send messages, answer questions, dispatch tasks, merge pull requests, change
+  models, open windows on your computer, and manage projects, passwords, Wi-Fi access, or
+  signed-in devices.
 
 ### Anywhere, with Tailscale
 
@@ -706,8 +735,9 @@ lists, and the browser has signed in. **Allow** fills in both lists for you. Ple
 points in mind:
 
 - **Never use `tailscale funnel` for Pleni.** Funnel puts a page on the open internet.
-- Anyone you add can see everything you can see in Pleni, and can change most of its settings.
-  Add only yourself, or people you trust with your work.
+- Anyone you add can see everything you can see in Pleni, change settings, and use all of Pleni's
+  action buttons. Add only yourself, or people you trust with full control of your computer's Pleni
+  session.
 - To stop sharing, run `tailscale serve --https=443 off`.
 
 ## Pleni and Plenipo
@@ -726,9 +756,9 @@ Pleni watches six AI tools, groups their sessions by project, counts their token
 limits, and shows your pull requests and cloud work. When you turn them on, it can open a Claude
 Code or Codex session in PowerShell for you, roll a long session over to a fresh one, start a new
 agent next to one, send a session a message, answer a Claude Code session's questions, plans and
-permission prompts, change the models your agents use, and open on your phone with a password.
-Next: answering Codex threads, checking the Claude desktop app with Answer questions, and doing
-these from your phone with a second check. The design is in
+permission prompts, dispatch a task to a mailbox, change the models your agents use, and let you
+control all of it from your phone once signed in. Next: answering Codex threads and checking the
+Claude desktop app with Answer questions. The design is in
 [docs/proposals/reply-and-send.md](docs/proposals/reply-and-send.md).
 
 These are plans, not promises. Ideas are welcome in
