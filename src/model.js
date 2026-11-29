@@ -34,7 +34,7 @@ const RANKS = {
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 const gitCache = new Map();
 
-// `actions` says which actions the page may offer: { openTerminal, rollover, newAgent, teleport, send }, each true when that
+// `actions` says which actions the page may offer: { openTerminal, rollover, newAgent, teleport, send, answers, dispatchTask }, each true when that
 // button is turned on and can work on this computer.
 // `asks` are the questions Pleni holds for the person (src/answers.js), as createAsks().list() gives them.
 export function buildSnapshot({ now, settings, claude = null, codex = null, grok = null, kimi = null, gemini = null, antigravity = null, mailbox = null, dismissed = null, actions = null, asks = null, demo = false } = {}) {
@@ -112,6 +112,7 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
       teleport: actions?.teleport === true,
       send: actions?.send === true,
       answers: actions?.answers === true,
+      dispatchTask: actions?.dispatchTask === true,
     },
     // Whether the Cloud page is turned on, so the page knows to show its link.
     codexCloud: { live: s.codexCloud.live },

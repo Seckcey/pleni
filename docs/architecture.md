@@ -5,7 +5,7 @@ Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI already write on your com
 browser as an organization map with the hand-offs between agents drawn as moving lines.
 
 Version 0.1 mostly **watches**. It never stops or changes a session, and it never writes into
-Claude Code's, Codex's or a mailbox's folders, except for one opt-in change: with **Change models**
+Claude Code's, Codex's or a mailbox's folders, except for opt-in actions: with **Change models**
 turned on (off by default), the Models page changes the model and effort values in Codex's and
 Claude Code's settings after the person chooses Save (see `src/models.js` below). What it may start is a window the person asks for:
 with **Open in PowerShell** turned on (off by default, Windows only), a button opens a PowerShell
@@ -20,7 +20,7 @@ session here** turned on, a button opens a window in a Claude Code session's fol
 `claude --teleport`, where the person picks a claude.ai cloud session to go on with on this
 computer. With **Live GitHub status** turned on (also off by default), Pleni runs the GitHub CLI
 (`gh`) to read the pull requests of the repositories its sessions work in, and with **Merge** on as
-well, it merges one on this computer after the person confirms (see `src/github.js` below). With
+well, it merges one after the person confirms (see `src/github.js` below). With
 **Show my Codex cloud tasks** turned on (also off by default), Pleni runs the Codex program
 (`codex cloud list --json --limit 20`) to list the person's Codex cloud tasks on the Cloud page
 (see `src/cloud.js` below). With **Send messages** turned on
@@ -30,7 +30,9 @@ message on the program's standard input (see `src/send.js` below). With **Answer
 connected (Connect adds Pleni's hooks to Claude Code's `settings.json`, after a copy), a Claude Code
 session the person switched on, or a turn Pleni sent, asks Pleni first: its question, plan or "may
 I run this?" waits on the page until the person answers it there or in the session's own window
-(see `src/answers.js` below).
+(see `src/answers.js` below). With **Dispatch Task** turned on (off by default), the Tasks page
+lets the person fill in a task form and writes only `tasks/<TASK-ID>/assignment.md` atomically in
+the chosen HQ or project mailbox (see `src/dispatch.js` below).
 
 ## Ground rules
 
@@ -39,22 +41,28 @@ I run this?" waits on the page until the person answers it there or in the sessi
 - **Local by default.** The server binds `127.0.0.1`. Other devices can reach it only through a
   reverse proxy you configure (for example `tailscale serve`), for the host names and Tailscale
   logins you list in settings, or, when the person turns on Wi-Fi access and a password is set,
-  on the home-network addresses of this computer that the person chose (see Wi-Fi access). The
-  buttons that act work only from this computer.
+  on the home-network addresses of this computer that the person chose (see Wi-Fi access). All
+  mutating UI buttons and API endpoints work from any properly authenticated `controlSession`
+  (`localhost` with key/device cookie, verified Tailscale request, or private LAN/Wi-Fi with a
+  password-authenticated session). Unauthenticated requests are blocked (`401`/`403`), buttons are
+  hidden when not signed in, `POST /api/hook` stays strictly localhost-only (`isLocalRequest`), and
+  spoofed `x-forwarded-for` or `tailscale-user-login` headers on `Host: localhost` are rejected.
 - **Only the person who started it.** Every account on the computer can reach `127.0.0.1`, so the
   API also needs Pleni's key, kept in its settings folder and printed in its address, or the pass a
   device got by signing in with Pleni's password (see Signing in and Server).
 - **Read-only.** Pleni reads; it does not write anywhere on this computer except its own settings
   file, and, with the opt-in Models page, the model and effort values in Codex's `config.toml` and
   Claude Code's `settings.json`, and the worker type files in their `agents` folders (see Models),
-  and, with the opt-in Connect of Answer questions, Pleni's own two hooks in Claude Code's
-  `settings.json` (see Answer questions). It starts no program except the opt-in Open in PowerShell, Roll over, New agent and Bring a
-  cloud session here windows, only when the person clicks for one, the GitHub CLI (`gh`) for
-  the opt-in Live GitHub status, the Codex CLI (`codex cloud list`, never `diff`, `apply` or
-  `exec`) for the opt-in Codex cloud tasks, and, with the opt-in Send messages, one hidden `claude -p` or
-  `codex exec` turn per message the person sends. The only messages it sends are Roll over's two
-  fixed ones and the ones the person types for Send, and the only change it makes elsewhere is a
-  merge on GitHub that the person confirms.
+  with the opt-in Connect of Answer questions and Plan limits, Pleni's own two hooks or status line
+  in Claude Code's `settings.json` (see Answer questions and Plan limits), and with the opt-in
+  Dispatch Task, only `tasks/<TASK-ID>/assignment.md` in the chosen HQ or project mailbox (see
+  Dispatch Task). It starts no program except the opt-in Open in PowerShell, Roll over, New agent
+  and Bring a cloud session here windows, only when the person clicks for one, the GitHub CLI
+  (`gh`) for the opt-in Live GitHub status, the Codex CLI (`codex cloud list`, never `diff`,
+  `apply` or `exec`) for the opt-in Codex cloud tasks, and, with the opt-in Send messages, one
+  hidden `claude -p` or `codex exec` turn per message the person sends. The only messages it sends
+  are Roll over's two fixed ones and the ones the person types for Send, and the only change it
+  makes elsewhere is a merge on GitHub that the person confirms.
 - **Private by default.** Nothing leaves the computer, except what the opt-in Live GitHub status
   asks GitHub through `gh`, what the opt-in Codex cloud tasks ask OpenAI through `codex` (with the
   person's own Codex login, which Pleni never reads), and the page itself for your own signed-in devices (through Tailscale,
@@ -87,6 +95,7 @@ src/rollover.js         Roll over: a handoff note from a long session, then a ne
 src/newagent.js         New agent: a new named session in the folder of one on the map (opt-in, Windows)
 src/send.js             Send: one message to an idle session, as a hidden turn of it (opt-in, Windows)
 src/answers.js          Answer questions: Claude Code's hooks ask Pleni first; Connect and Disconnect (opt-in)
+src/dispatch.js         Dispatch Task: write tasks/<TASK-ID>/assignment.md in a chosen HQ or project mailbox (opt-in)
 src/github.js           Live GitHub status and Merge, through the GitHub CLI, gh (opt-in)
 src/cloud.js            Codex cloud tasks for the Cloud page, through the Codex CLI, codex (opt-in)
 src/models.js           the Models page: Codex's and Claude Code's models and effort, read always, changed on request (opt-in)
@@ -138,15 +147,15 @@ export const DEFAULTS = {
   },
   people: {},      // { [nodeKey]: { label?: string (≤80), role?: Role, reportsTo?: nodeKey | 'you', watch?: true, answer?: true } }  max 500
   projects: {},    // { [projectName]: { label?: string (≤80), hidden?: boolean } }  max 200 (renames and hides a folder name on the map; not the Projects page)
-  projectList: [], // the Projects page: [{ id, name, folders: [{ path, label }], repos: [{ repo, label }] }]  max 50, only this computer can change it
+  projectList: [], // the Projects page: [{ id, name, folders: [{ path, label }], repos: [{ repo, label }] }]  max 50
   chain: [],       // [{ match, reportsTo: 'you' | name, role: Role | null }]  max 50, first match wins
   remote: { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] }, // hosts and logins: each max 20 entries, lower-cased; lan: Wi-Fi access, true only when set to true; lanAddresses: the chosen Wi-Fi addresses, IPv4 only, the newest 10
-  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false }, // the window buttons, Send, Answer questions and plan limits (the last two set by Connect and Disconnect); each true only when set to true
+  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false, dispatchTask: false }, // the window buttons, Send, Answer questions, plan limits (the last two set by Connect and Disconnect), and Dispatch Task; each true only when set to true
   send: { mode: 'read' },                              // what a sent message may do: 'read' | 'edit'
   answers: { waitMinutes: 10 },                        // how long Pleni holds a question (1-60) before the session asks in its own window
   github: { live: false, merge: false, mergeMethod: 'squash' }, // Live GitHub status, the Merge button, 'squash' | 'merge' | 'rebase'
   codexCloud: { live: false },                         // the Cloud page lists the Codex cloud tasks (codex cloud list); true only when set to true
-  models: { edit: false },                             // the Models page may change Codex's and Claude Code's model settings (this computer only)
+  models: { edit: false },                             // the Models page may change Codex's and Claude Code's model settings
   alerts: { stoppedMinutes: 15 },                      // a watched tile counts as stopped after this long without work
   rollSoon: { memoryPercent: 70, squeezes: 2, days: 7 }, // "Roll over soon" limits (0-100, 0-100, 0-365); 0 turns one off
 }
@@ -857,7 +866,7 @@ Snapshot = {
   mail: null | { name, unread, lastAt },  // agent mail: the person's mail name, their new mail, the newest message's time
   hiddenSessions: [{ key, title, platform, kind }],  // recent sessions with Role "Hide it": off the map, named in Settings
   projects: [{ id, name, folders: [{ label }], repos: [{ repo, label }] }],  // the Projects page, in projectList order; each folder's short name only, never a folder path (the paths stay in settings)
-  actions: { openTerminal: boolean, rollover: boolean, newAgent: boolean, teleport: boolean, send: boolean, answers: boolean },  // the page may show each button (setting on, Pleni on Windows; answers on any system)
+  actions: { openTerminal: boolean, rollover: boolean, newAgent: boolean, teleport: boolean, send: boolean, answers: boolean, dispatchTask: boolean },  // the page may show each button (window buttons and Send: setting on, Pleni on Windows; answers: on any system; dispatchTask: setting on, false in demo)
   asks: Ask[],  // the questions Pleni holds for the person (src/answers.js), oldest first
   codexCloud: { live: boolean },  // settings.codexCloud.live: the Cloud page lists Codex cloud tasks only while it is true
   toolTiles: boolean,  // settings.toolTiles: the Map's AI tools button is pressed, and the tree has tool tiles
@@ -1087,10 +1096,10 @@ export function createStore({ settings, roots, demo = false, now = Date.now, sta
 Creates the enabled sources (or the demo source), polls at most every 2 s on demand, caches the
 snapshot with its JSON and its ETag, and rebuilds when settings change. Its `mailbox` source is
 `createMailboxesSource` (a lone mailbox or an HQ). `detail` answers `{ events: [], next: null }` for
-a relay (`relay`, `relay:<box>`) and a worker run (`mailbox:` keys): they keep no session file. `snapshot().actions.openTerminal`
-is `settings.actions.openTerminal` and `platform === 'win32'`, and `actions.rollover`,
-`actions.newAgent`, `actions.teleport` and `actions.send` the same for their settings, and
-`actions.answers` is `settings.actions.answers` on any system. `setAsks(list)` takes the questions the
+a relay (`relay`, `relay:<box>`) and a worker run (`mailbox:` keys): they keep no session file. `snapshot().actions.openTerminal` is `settings.actions.openTerminal` and `platform === 'win32'`, and `actions.rollover`,
+`actions.newAgent`, `actions.teleport` and `actions.send` the same for their settings,
+`actions.answers` is `settings.actions.answers` on any system, and `actions.dispatchTask` is
+`settings.actions.dispatchTask && !demo` on any system. `setAsks(list)` takes the questions the
 server holds (`createAsks().list()`) and drops the cached snapshot, so the next one shows them. `session(key)` gives what the newest poll knows
 about a top-level Claude Code session or a Codex thread (`{ id, cwd, status, entrypoint, kind,
 title, titleSource, model, effort, mode }`) for Open in PowerShell, Roll over, New agent and Send, and
@@ -1102,8 +1111,8 @@ that changed only its time keeps its ETag and the page's poll gets `304`.
 ## Open in PowerShell (`src/open.js`)
 
 The one action Pleni takes. It is off until the person turns it on (`actions.openTerminal`), works
-only on Windows for now, and the server allows it only for a request made on the computer that runs
-Pleni. Pleni starts the window and nothing else: whatever is typed there comes from the person.
+only on Windows for now, and the server allows it for any authenticated `controlSession`. Pleni
+starts the window on this computer and nothing else: whatever is typed there comes from the person.
 
 ```js
 export async function openSession({ key, settings, roots, store, limits, platform, env, home, spawn, now, isAlive, isLocked, processStarts })
@@ -1176,7 +1185,7 @@ export function openLimits()                              // -> { take(key, now)
 
 Starts a fresh session that takes over from a long one, so the work stays quick and costs less. It
 is off until the person turns it on (`actions.rollover`), works only on Windows for now, and the
-server allows it only for a request made on this computer. It has two steps, each a PowerShell
+server allows it for any authenticated `controlSession`. It has two steps, each a PowerShell
 window the person sees. Unlike Open in PowerShell, each window sends one message, but only a fixed
 one that Pleni builds from the session's own name and that the page shows before the click.
 
@@ -1246,8 +1255,8 @@ export function rollCommand(tool, step, { id, name, text }, systemRoot) // -> { 
 
 Starts a new Claude Code session or Codex thread in a PowerShell window, in the folder of a session
 on the map, so a team can grow from Pleni. It is off until the person turns it on
-(`actions.newAgent`), works only on Windows for now, and the server allows it only for a request
-made on this computer. Pleni sends nothing: the person types the first message in the window.
+(`actions.newAgent`), works only on Windows for now, and the server allows it for any
+authenticated `controlSession`. Pleni sends nothing: the person types the first message in the window.
 
 ```js
 export async function newAgent({ from, tool, name, settings, roots, store, limits, platform, env, home, spawn, now })
@@ -1284,8 +1293,8 @@ export function newAgentCommand(tool, name, systemRoot) // -> { file, args }
 
 The person types a message to a Claude Code session or Codex thread in its side panel, and Pleni
 sends it as if the person typed it in the session. It is off until the person turns it on
-(`actions.send`), works only on Windows for now, and the server allows it only for a request made on
-this computer. For each message Pleni starts the session's own program once, hidden, in the
+(`actions.send`), works only on Windows for now, and the server allows it for any authenticated
+`controlSession`. For each message Pleni starts the session's own program once, hidden, in the
 session's folder, and hands it the message on its standard input. The answer is written to the
 session's own file, where Pleni reads it like any other turn.
 
@@ -1446,6 +1455,35 @@ export const QUESTION_TOOL /* 'AskUserQuestion' */, PLAN_TOOL /* 'ExitPlanMode' 
 - **If Pleni is not running**, Claude Code cannot reach the hook: it shows a short "hook error"
   line (connection refused) and asks in its own window as usual. Disconnect stops that.
 
+## Dispatch Task (`src/dispatch.js`)
+
+Writes a new task assignment directly to a configured HQ or project mailbox when the person
+submits the Dispatch Task modal on the Tasks page. Off until `settings.actions.dispatchTask` is
+true (always `false` in demo), and allowed for any authenticated `controlSession`.
+
+```js
+export function listMailboxes({ settings, roots, platform })
+// -> { ok, hq, boxes: [{ id, name, root }], error? } (uses readHqProjects when HQ is active, or the single mailbox)
+export function createTaskDispatcher({ now, platform })
+// -> { dispatch({ settings, roots, box, tool, workerType, model, effort, priority, title, instructions }) }
+export const DISPATCH_TOOLS       // ['claude', 'codex', 'gemini', 'grok', 'kimi']
+export const DISPATCH_PRIORITIES  // ['1', '2', '3', '4', '5']
+export const DISPATCH_EFFORTS     // ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+export const DISPATCH_MESSAGES
+```
+
+- **Target mailboxes (`listMailboxes`):** when `sources.mailbox.root` is an HQ (`readHqProjects`),
+  lists HQ (`hq`) and each valid project mailbox by id and display name; otherwise lists the single
+  configured mailbox (`default`). `GET /api/dispatch` strips `root` and never sends raw filesystem
+  folder paths to the page.
+- **Assignment file only:** validates the target mailbox, AI tool/lab (`DISPATCH_TOOLS`), worker
+  type / model & effort (`DISPATCH_EFFORTS`), priority (`DISPATCH_PRIORITIES`, `'1'..'5'`), task
+  title, and task instructions & acceptance criteria (rate-limited to 20 dispatches per minute and
+  99 tasks per day). Creates task id `T-YYYYMMDD-NN-slug` and writes ONLY
+  `tasks/<TASK-ID>/assignment.md` (Markdown headings and bold bullets, no YAML frontmatter)
+  atomically via a temporary file (`fs.fsyncSync`) and `rename` inside the chosen mailbox.
+- **Golden rule:** leaves `status.md` to the mailbox coordinator per `relay/PROTOCOL.md`.
+
 ## Live GitHub status (`src/github.js`)
 
 Off until `settings.github.live`. Pleni never talks to GitHub itself: it runs the GitHub CLI (`gh`)
@@ -1512,7 +1550,7 @@ export const GITHUB_MESSAGES, MAX_REPOS /* 30 */, MERGE_METHODS /* ['squash', 'm
 
 ## Codex cloud tasks (`src/cloud.js`)
 
-Off until `settings.codexCloud.live`, which only this computer can change. Pleni never talks to
+Off until `settings.codexCloud.live`, which any authenticated `controlSession` can change. Pleni never talks to
 OpenAI itself: it runs the Codex program (`codex`) on the computer that runs Pleni, which asks
 OpenAI with the person's own Codex login. Pleni never reads `auth.json` or any key. The command is
 experimental in Codex; this is the one Pleni runs, and no other (never `cloud diff`, `cloud apply`,
@@ -1561,7 +1599,7 @@ Task = {
 ## Models (`src/models.js`, `src/toml.js`, `src/frontmatter.js`)
 
 The Models page shows the model and effort Codex and Claude Code agents start with, and with
-`settings.models.edit` on, changes them on this computer when the person chooses Save to Codex or
+`settings.models.edit` on, changes them from any authenticated `controlSession` when the person chooses Save to Codex or
 Save to Claude Code. The Codex part: Codex reads its settings
 when a thread starts, so new threads and the relay's wake-ups (`codex exec resume`, which runs on
 `config.toml`'s model, not the thread's) use a change at once; a running thread keeps what it
@@ -1779,8 +1817,9 @@ read at a time runs; a read asked for meanwhile gets the running one's answer.
 ## Plan limits for Claude Code (`src/statusline.js`, `src/statusline-script.mjs`)
 
 Claude Code gives its 5-hour and weekly limits to a status line after each reply, and saves them
-nowhere. With the opt-in **Connect** (Settings, Buttons, this computer only), Pleni adds a small
-status line to Claude Code's `settings.json`. Pleni reads no login key and calls no server.
+nowhere. With the opt-in **Connect** (Settings, Buttons, from any authenticated `controlSession`),
+Pleni adds a small status line to Claude Code's `settings.json`. Pleni reads no login key and calls
+no server.
 
 ```js
 export const SCRIPT_NAME = 'pleni-statusline.mjs', PREVIOUS_NAME = 'statusline.json', LIMITS_NAME = 'claude-limits.json'
@@ -1925,7 +1964,7 @@ export function createLan({ makeServer, isOn, allowed, port, addresses, every })
 
 ```js
 export function newKey()  // -> 43 random base64url characters (32 bytes)
-export function createServer({ store, getSettings, saveSettings, publicDir, version, key, platform, spawnProcess, github, modelSaver, sender, asks, hookSaver, hookKey, signin, lanAddresses, lanPort, usage, statusSaver, cloud })  // -> http.Server
+export function createServer({ store, getSettings, saveSettings, publicDir, version, key, platform, spawnProcess, github, modelSaver, sender, asks, hookSaver, hookKey, signin, lanAddresses, lanPort, usage, statusSaver, cloud, dispatcher, now })  // -> http.Server
 export function keyFile(settingsPath)  // -> the "key" file next to the settings file
 export function readKeyFile(file, { tries, pause, read })  // -> { key } | { missing: true } | { problem: 'damaged' | <error code> }
 export function keyFileError(file, problem)  // -> Error with code 'PLENI_KEY_FILE' and a plain message
@@ -1997,15 +2036,31 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   `[a-z0-9._-]+`, extensions png, svg, ico, webp; resolved inside `public/brand` only),
   `GET /favicon.ico`, `GET /api/health`, `GET /api/snapshot` (weak ETag, `304` on match),
   `GET /api/session?key=<nodeKey>&since=<offset>`, `GET /api/settings`, `POST /api/settings`,
-  `POST /api/placement`, `POST /api/dismiss`, `POST /api/watch`, `POST /api/open`,
+  `POST /api/placement`, `POST /api/dismiss`, `POST /api/watch`, `POST /api/hide`, `POST /api/open`,
   `GET /api/rollover?key=<nodeKey>`, `POST /api/rollover`, `POST /api/new`, `POST /api/teleport`,
   `GET /api/send?key=<nodeKey>`, `POST /api/send`, `POST /api/hook`, `POST /api/answer`,
-  `POST /api/answering`, `GET /api/hooks`, `POST /api/hooks`, `POST /api/signin`,
-  `POST /api/signout`, `POST /api/password`, `POST /api/lan`, `GET /api/devices`,
-  `POST /api/devices`, `GET /api/github`, `POST /api/github/merge`, `GET /api/cloud`, `GET /api/mail`,
-  `GET /api/models`, `POST /api/models`, `GET /api/usage`, `GET /api/statusline`,
-  `POST /api/statusline`.
+  `POST /api/answering`, `GET /api/hooks`, `POST /api/hooks`, `GET /api/dispatch`,
+  `POST /api/dispatch`, `POST /api/signin`, `POST /api/signout`, `POST /api/password`,
+  `POST /api/lan`, `GET /api/devices`, `POST /api/devices`, `GET /api/github`,
+  `POST /api/github/merge`, `GET /api/cloud`, `GET /api/mail`, `GET /api/models`,
+  `POST /api/models`, `GET /api/usage`, `GET /api/statusline`, `POST /api/statusline`.
   `HEAD` mirrors `GET`. Other methods get `405`; unknown paths `404`.
+- **Control gate (`controlSession` helper):** all mutating UI buttons and API endpoints (Settings,
+  placement, dismiss, watch, hide, Send message, Answer questions, New agent, Roll over, Bring a
+  cloud session here, Open in PowerShell, Merge, Save models, Plan limits, New/Edit/Delete projects,
+  Codex cloud toggle, Device/Password/Wi-Fi management, and Dispatch Task) work from any properly
+  authenticated `controlSession`:
+  1. `localhost` (`127.0.0.1` / `::1`) via a loopback socket (`isLocalRequest`) with a valid key
+     or device cookie, and no `homeSockets`, `Tailscale-User-Login`, or `X-Forwarded-For` headers
+     (spoofed `x-forwarded-for` or `tailscale-user-login` headers on `Host: localhost` are rejected
+     with `403`).
+  2. A verified Tailscale request (matching `remote.hosts` and `remote.tailscaleUsers`, and signed
+     in with the key or a device cookie).
+  3. A private LAN/Wi-Fi request (`10.x`, `172.16–31.x`, `192.168.x` on a served `homeSockets`
+     socket) with a valid password-authenticated device session (master key cookies/logins are never
+     accepted on Wi-Fi).
+  Unauthenticated requests or invalid/expired cookies/keys are blocked (`401`/`403`).
+  `POST /api/hook` remains strictly localhost-only (`isLocalRequest`).
 - `GET /api/snapshot` first lets go of held calls answered in a session's own window
   (`asks.settle(snap.nodes)`, see Answer questions), then sends the JSON and ETag the store made
   (`snap.json`, `snap.etag`), or makes
@@ -2014,16 +2069,15 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   short commit id from `readBuild()`, which reads only `.git/HEAD` and the branch it names (its file
   under `refs/`, else its line in `packed-refs`) in Pleni's own folder. A branch name with a part
   that starts with a dot is not read. `createServer({ version, build })` can set both for tests.
-- **POST /api/settings** requires the key cookie, `X-Pleni: settings`, `Content-Type:
-  application/json`, a body of at most 256 KB (room for the longest project list; every other
-  `POST` below takes at most 64 KB), and an `Origin` (when present) whose host equals the
-  request host. The body is cleaned with `cleanSettings`, saved, and the store reloaded. Who may
-  open Pleni changes only on this computer: `remote.lan` and `remote.lanAddresses` always keep
-  their saved values (only `POST /api/lan` changes them), and a request that is not from this
-  computer keeps all of `remote`. The project list (names, folders on this computer and repositories) changes only
-  on this computer too: a request that is not from this computer keeps the saved `projectList`, and
-  so does every save in the demo, whose projects are made up. `actions.limits` always keeps its saved
-  value too (only `POST /api/statusline` changes it), from any device.
+- **POST /api/settings** requires an authenticated `controlSession` (with key or device cookie),
+  `X-Pleni: settings`, `Content-Type: application/json`, a body of at most 256 KB (room for the
+  longest project list; every other `POST` below takes at most 64 KB), and an `Origin` (when
+  present) whose host equals the request host. The body is cleaned with `cleanSettings`, saved,
+  and the store reloaded. `remote.lan` and `remote.lanAddresses` always keep their saved values
+  (only `POST /api/lan` changes them), `actions.limits` always keeps its saved value (only
+  `POST /api/statusline` changes it), and in the demo `projectList` and `codexCloud` keep their
+  saved values. Otherwise `remote`, `projectList` and `codexCloud` can be saved from any
+  authenticated `controlSession`.
 - **POST /api/signin** `{ secret }` needs no cookie, but the host gate and the same checks as
   `POST /api/settings`. When `secret` is the key, or a sign-in link that holds it (`?t=<key>` or
   `&t=<key>`), or else the password (`signin.checkPassword`), Pleni adds a device
@@ -2055,16 +2109,13 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   `{ ok: true, role }` with the role it had before (null for none). `{ key, hide: false, role }` puts
   that role back (one of `superintendent`, `coordinator`, `lead`, `worker`, or null to remove it),
   only when the session is hidden now; the session need not be on the map.
-- **POST /api/open** `{ key }` passes the same checks, then refuses (`403`) a request that is not
-  from this computer: one that came in on a Wi-Fi address, one whose connection is not from a
-  loopback address (`127.0.0.0/8` or `::1`), a host other than the loopback names, or one carrying
-  `Tailscale-User-Login` or `X-Forwarded-For` (a proxy such as `tailscale serve` passed it on). `openSession` in
-  `src/open.js` makes the rest of the checks and opens the window; it answers `{ ok: true }` or
-  `{ error }` with the status it gives. `platform` and `spawnProcess` (a stand-in for
-  `child_process.spawn`) let tests run this without opening anything.
-- **GET /api/rollover?key=<nodeKey>** needs the key cookie and, like `/api/open`, a request from this
-  computer (`403` otherwise). It answers `rolloverInfo`'s `{ name, problem, file, ask, start, rename,
-  handoffAt }`, or `{ error }` with its status. It starts nothing.
+- **POST /api/open** `{ key }` passes the `controlSession` and `readJsonPost` checks. `openSession`
+  in `src/open.js` makes the rest of the checks and opens the window on this computer; it answers
+  `{ ok: true }` or `{ error }` with the status it gives. `platform` and `spawnProcess` (a stand-in
+  for `child_process.spawn`) let tests run this without opening anything.
+- **GET /api/rollover?key=<nodeKey>** needs an authenticated `controlSession`. It answers
+  `rolloverInfo`'s `{ name, problem, file, ask, start, rename, handoffAt }`, or `{ error }` with
+  its status. It starts nothing.
 - **POST /api/rollover** `{ key, step: 'ask' | 'start', name }` passes the same checks as
   `/api/open`, then `rollover` in `src/rollover.js` makes the rest and opens the window. It answers
   `{ ok: true }` or `{ error }` with the status it gives. Both share the server's `openLimits`.
@@ -2073,16 +2124,18 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   `{ ok: true }` or `{ error }` with the status it gives, and shares the server's `openLimits`.
 - **POST /api/teleport** `{ from: nodeKey }` passes the same checks as `/api/open`, then `teleport`
   in `src/newagent.js` makes the rest and opens the window.
-- **GET /api/send?key=<nodeKey>** needs the key cookie and, like `/api/open`, a request from this
-  computer (`403` otherwise). It answers `sender.info`'s `{ problem, running, last, mode }`, or
-  `{ error }` with its status. It starts nothing.
+- **GET /api/send?key=<nodeKey>** needs an authenticated `controlSession`. It answers
+  `sender.info`'s `{ problem, running, last, mode }`, or `{ error }` with its status. It starts
+  nothing.
 - **POST /api/send** `{ key, text, id }` passes the same checks as `/api/open`, then `sender.send`
   in `src/send.js` makes the rest and starts the hidden turn, with `logFile` the `sent.jsonl` next to
   the settings file. It answers `{ ok: true }` (or `{ ok: true, repeat: true }` for an `id` it has
   sent already) once the program has started, or `{ error }` with the status it gives.
   `createServer({ sender })` lets tests replace `createSender()`.
 - **POST /api/hook** is the one API route that needs no key cookie: Claude Code's hooks cannot send
-  it. Instead it needs a request from this computer (like `/api/open`), the secret in
+  it. Instead it strictly requires a local request (`isLocalRequest`: loopback socket, no
+  `homeSockets`, `localhost`/`127.0.0.1`/`[::1]` host, and no `Tailscale-User-Login` or
+  `X-Forwarded-For` headers), the secret in
   `X-Pleni-Hook`, `Content-Type: application/json` and a body of at most 4 MB; otherwise `403`, `415`
   or `413`. A browser cannot send that header to another site without asking first, and the host
   gate stops DNS rebinding. Its answer is the hook's: an empty body at once for a call Pleni does not
@@ -2095,30 +2148,34 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
 - **POST /api/answering** `{ key, on }` passes the same checks as `/api/open` and saves
   `people[key].answer` for a main Claude Code session on the map (other keys `400`, a session not
   on the map `404`).
-- **GET /api/hooks** needs the key cookie and a request from this computer. It answers `{ on, demo,
+- **GET /api/hooks** needs an authenticated `controlSession`. It answers `{ on, demo,
   port, ok, error, file, found, connected, stale, lines }`: `on` is `actions.answers`, the rest is
   `readHookSetup` for this port. It never holds the secret.
 - **POST /api/hooks** `{ connect: boolean }` passes the same checks as `/api/open`, is refused in
   the demo (`409`), connects or disconnects with `backupDir` the `backups` folder next to the
   settings, gives back every held question on Disconnect, and saves `actions.answers`. It answers
   `{ ok: true, backup }`, or `{ error }` with the status it gives.
-- **GET /api/github** (`?fresh=1` for Look again) needs the key cookie. It answers `{ on, merge,
+- **GET /api/dispatch** needs an authenticated `controlSession`. It answers
+  `{ on, demo, hq, boxes: [{ id, name }], error }` from `listMailboxes` (`actions.dispatchTask`),
+  never exposing raw folder paths.
+- **POST /api/dispatch** passes the same checks as `/api/open`, is refused when
+  `actions.dispatchTask` is off (`403`) or in the demo (`409`), and calls `app.dispatcher.dispatch`
+  in `src/dispatch.js` to write `tasks/<TASK-ID>/assignment.md` atomically in the chosen HQ or
+  project mailbox, reloading the store and returning `{ ok: true, id, box, boxName, file }`.
+- **GET /api/github** (`?fresh=1` for Look again) needs the key or device cookie. It answers `{ on, merge,
   method, error, repos }`. `on` is `settings.github.live`; `merge` is true when `live` and `merge`
-  are both on and the request is from this computer (like `/api/open`); `method` is
+  are both on and the request is an authenticated `controlSession`; `method` is
   `settings.github.mergeMethod`. When `on` is false, `repos` is empty and nothing runs. Otherwise
   `error` and `repos` come from `github.status` for the repositories on the map (`node.github`,
   reviewers left out), then every repository of each of the person's projects
   (`settings.projectList[].repos[].repo`, in list order, each once), or from `demoGithub` in the
-  demo. The same list is the `known` set a merge must be in. Another device gets the same status, with
-  `merge: false`. `createServer({ github })` lets tests replace `createGithub()`.
-- **GET /api/cloud** (`?fresh=1` for Look again) needs the key cookie and answers any signed-in
+  demo. The same list is the `known` set a merge must be in. `createServer({ github })` lets tests replace `createGithub()`.
+- **GET /api/cloud** (`?fresh=1` for Look again) needs the key or device cookie and answers any signed-in
   device `{ on, demo, at, tasks, error }`. `on` is `settings.codexCloud.live` (always true in the
   demo). When it is false, the answer is `{ on: false, demo, at: null, tasks: [], error: null }`
   and codex is never run. Otherwise `at`, `tasks` and `error` come from `cloud.status({ fresh })`
   (see `src/cloud.js`), or from `demoCloud(now)` in the demo, which runs nothing. `POST
-  /api/settings` from a request that is not from this computer keeps the saved `codexCloud` (like
-  `remote`), so only this computer can turn the Cloud page on or off, and so does every save in the
-  demo. `createServer({ cloud })` lets tests replace
+  /api/settings` keeps the saved `codexCloud` only in the demo. `createServer({ cloud })` lets tests replace
   `createCodexCloud()`, which runs codex from `codex-cloud` next to the settings file.
 - **GET /api/mail** (`?all=1` for every message) needs the key cookie. It answers `{ on: false, name:
   null, readAt: null, messages: [] }` without agent mail, else `{ on: true, name, readAt, messages }`
@@ -2129,53 +2186,54 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   relay's `owner_name`, `owner`, the name in Settings). `text` is the whole message (at most 64 KB),
   null when `content` is `none`. The mailbox source reads these files only for this request
   (`source.mail({ keys, all })`), never on a poll; the demo makes them from its own mail.
-- **GET /api/models** needs the key cookie. It answers `{ edit, here, demo, codex, claude }`:
-  `edit` is `settings.models.edit`, `here` whether the request is from this computer (like
-  `/api/open`), `codex` is `readCodexModels` for `roots.codex` and `claude` is `readClaudeModels`
+- **GET /api/models** needs the key or device cookie. It answers `{ edit, here, demo, codex, claude }`:
+  `edit` is `settings.models.edit`, `here` whether the request is an authenticated `controlSession`,
+  `codex` is `readCodexModels` for `roots.codex` and `claude` is `readClaudeModels`
   for `roots.claude`, each with the models of that tool's sessions on the map (reviewers left out),
   or `demoModels()` and `demoClaudeModels()` in the demo. It only reads.
-- **GET /api/usage** needs the key cookie, and any signed-in device may read it (it only reads,
+- **GET /api/usage** needs the key or device cookie, and any signed-in device may read it (it only reads,
   like the snapshot). It answers `{ demo, limitsOn, at, tools }`, the shape `createUsage().read()` gives (see
   Usage) plus `limitsOn` (`settings.actions.limits`, false in the demo), with `?fresh=1` to skip the 30-second reuse. In the demo it answers `demoUsage(now)`:
   made-up numbers, limits for Claude Code (`from: 'statusLine'`) and Codex (`from: 'files'`) and
   none for Grok, Kimi Code, Gemini CLI and Antigravity CLI (which also has `counted: false`); it reads no folder. `createServer({ usage })` lets tests replace it.
-- **GET /api/statusline** needs the key cookie and a request from this computer. It answers `{ on,
+- **GET /api/statusline** needs an authenticated `controlSession`. It answers `{ on,
   demo, ok, error, file, found, connected, stale, previous, lines }`: `on` is `settings.actions.limits`
   and the rest is `readStatusSetup`. In the demo it answers a fixed made-up state (`on: false`,
   not connected, made-up `lines`) and reads no file.
-- **POST /api/statusline** `{ connect: boolean }` passes the same checks as `/api/hooks` (this
-  computer only, `400` for a body that is not a boolean `connect`, refused in the demo) and calls
+- **POST /api/statusline** `{ connect: boolean }` passes the same checks as `/api/hooks` (authenticated
+  `controlSession`, `400` for a body that is not a boolean `connect`, refused in the demo) and calls
   `statusSaver.connect` or `.disconnect` with the root of Claude Code and Pleni's own folder, then
   sets `actions.limits` to `connect`. It answers `{ ok, backup, note }`. `createServer({ statusSaver })`
   lets tests replace it.
 - **POST /api/models** `{ app: 'codex' | 'claude', tag, sergeant?, worker?, types?, add? }` (`app`
   is `codex` unless it is `claude`; the root is that tool's) passes the same checks as
-  `/api/open` (this computer only), needs `settings.models.edit` (`403` otherwise), and is refused in
+  `/api/open`, needs `settings.models.edit` (`403` otherwise), and is refused in
   the demo (`409`). `createModelSaver().save` makes the rest, with `backupDir` the `backups` folder
   next to the settings file, and its answer is sent with the status it gives.
   `createServer({ modelSaver })` lets tests replace it.
-- **POST /api/github/merge** `{ repo, number, head }` passes the same checks as `/api/open` (this
-  computer only), needs `github.live` and `github.merge` (`403` otherwise), and is refused in the
+- **POST /api/github/merge** `{ repo, number, head }` passes the same checks as `/api/open`, needs
+  `github.live` and `github.merge` (`403` otherwise), and is refused in the
   demo (`409`). `github.merge` makes the rest, with `settings.github.mergeMethod` and the
   repositories on the map, and its answer is sent with the status it gives.
-- **GET /api/devices** needs the key cookie and a request from this computer (like `/api/open`;
-  `403` otherwise). It answers `{ addresses: ['https://<host>/' for each remote.hosts], key,
+- **GET /api/devices** needs an authenticated `controlSession`. It answers `{ addresses: ['https://<host>/' for each remote.hosts], key,
   knocks: [{ host, login, at, allowed }], password: { set, at, locked, problem }, lan: { on,
   addresses: [{ address, name, url, ok, error }] }, devices: [{ id, name, via, at, seen }],
   devicesProblem, demo }`: the turned-away devices newest first, where `allowed` is whether both
   are on the lists now; `signin.passwordInfo()`; `lan.state()`; and the signed-in devices, last
-  used first (`signin.devices()`), with `signin.devicesProblem()`.
+  used first (`signin.devices()`), with `signin.devicesProblem()`. Over plain HTTP Wi-Fi
+  (`homeSockets`), `key` is `null` so the non-revocable master key never travels over unencrypted
+  Wi-Fi.
 - **POST /api/devices** `{ remove: '<device id>' | 'all' }` passes the same checks as `/api/open`
-  (this computer only) and signs out one device (`400` for an id that is not 12 base64url
+  and signs out one device (`400` for an id that is not 12 base64url
   characters, `404` when it is gone) or every one. It answers `{ ok: true, removed }`, or `500` when
   the sign-out could not be saved.
-- **POST /api/password** passes the same checks as `/api/open` (this computer only):
+- **POST /api/password** passes the same checks as `/api/open`:
   `{ password: '<new>' }` sets or changes it (`signin.setPassword`; `400` when it does not fit),
   `{ password: null }` removes it, and `{ unlock: true }` turns password sign-in back on. Signed-in
   devices stay signed in. Wi-Fi access starts or stops with the password; the answer is
   `{ ok: true, password, lan }` once it has.
 - **POST /api/lan** `{ on: true, address? }` or `{ on: false }` passes the same checks as
-  `/api/open` (this computer only), and is refused in the demo (`409`) and, to turn on, without a
+  `/api/open`, and is refused in the demo (`409`) and, to turn on, without a
   password (`409`). On adds `address` (or, when left out, the likeliest of `lan.present()`) to the
   end of `remote.lanAddresses`; it must be one of this computer's home-network addresses now
   (`409` otherwise, or when there is none). Off empties the list. It saves `remote.lan` and answers
@@ -2232,8 +2290,7 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   - **No limits.** Claude Code, when `limitsOn` is true: "Connected. Your limits show here after
     Claude Code's next reply in a trusted folder (Pro, Max and Ultra plans only)." and the claude.ai
     link. Otherwise: "Connect Claude Code to see your plan limits here." with a link to
-    `#/settings/buttons` on this computer (`LOCAL_PAGE`), or "Connect it on the computer that runs
-    Pleni." on another device, and "See them on claude.ai" (`https://claude.ai/settings/usage`,
+    `#/settings/buttons`, and "See them on claude.ai" (`https://claude.ai/settings/usage`,
     `target="_blank" rel="noopener noreferrer"`). Codex: "Codex saves its limits after each reply. None
     in the last 7 days." and a link to `https://chatgpt.com/codex/settings/usage`. Grok, Kimi Code and
     Gemini CLI: "<Tool> does not save plan limits on this computer. In <Tool>, type /usage." (`/stats`
@@ -2315,9 +2372,8 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   lives in page state, not in the markup that the 4-second poll repaints, so a poll never resets
   what the person is typing; adding or removing a row draws the form again from that state.
   **Delete** asks first, in place ("Delete this project? Pleni only forgets it. No files or sessions
-  change.", **Delete**, **Keep it**). On another device (not `localhost`) there is no New, Edit or
-  Delete, only "Projects can be added and changed only on the computer that runs Pleni." The
-  Settings page's **Restore defaults** keeps the project list.
+  change.", **Delete**, **Keep it**). New, Edit and Delete are offered on any signed-in device (not
+  in the demo). The Settings page's **Restore defaults** keeps the project list.
 - **Activity:** the event feed, newest first.
 - **Mail:** shown when the mailbox has agent mail (`snapshot.mail`), with the number of new
   messages beside its name. It asks `GET /api/mail` when it shows and again when `snapshot.mail`
@@ -2339,7 +2395,13 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   that project's mailbox folder, which the page is never told. A relay's side panel names its
   project (HQ's says it wakes the orchestrator), an HQ project's tile and side panel show when its
   mailbox cannot be read, the notices at the top say so too, and Settings, under Sources, lists the
-  HQ's projects. A session's rank line names its folder unless a project tile is above it.
+  HQ's projects. A session's rank line names its folder unless a project tile is above it. When
+  `snapshot.actions.dispatchTask` is true (and a mailbox is configured, not in demo, signed in),
+  the Tasks page shows **Dispatch task**, which opens a modal asking `GET /api/dispatch` (and
+  `GET /api/models` for worker types and models) for mailboxes and options: target mailbox (HQ or
+  project when HQ is active, default when single mailbox), AI Tool/Lab (`claude`, `codex`,
+  `gemini`, `grok`, `kimi`), Worker type / Model & Effort, Priority (`1..5`), Task title, and Task
+  instructions & acceptance criteria, posting to `/api/dispatch`.
 - **Pull requests:** one card per GitHub repository (`node.github`) of the sessions on the map, with
   links to its Pull requests, Branches and Checks (Actions) pages on github.com. Under it, each
   branch (the session's `subtitle`), main branches (`main`, `master`, `trunk`, `develop`) first,
@@ -2355,7 +2417,7 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   state, checks, review and merge state, and up to three failing checks. An open one takes the place
   of the branch's two links. Open pull requests on other branches show under **Other open pull
   requests**. An error shows once at the top when every repository has the same one, else on each
-  card. When `merge` is true, on this computer, an open pull request that `canMerge` has **Merge**,
+  card. When `merge` is true, an open pull request that `canMerge` has **Merge**,
   which asks first ("Merge #17 into main with “Squash and merge”? This changes main on GitHub.",
   **Merge now**, **Cancel**) and posts `/api/github/merge` with the commit id the page showed. The
   answer shows in the row, takes the focus, and is read out. One that cannot be merged yet says why.
@@ -2381,60 +2443,57 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   While the setting is off, this part says so (the Cloud link stays, for the Claude part). Saving
   Settings drops the last answer.
 - **Drawer:** clicking a tile opens the session's details and live recent events from
-  `/api/session`. Esc closes it; focus is trapped while open and returned afterwards. When
-  `snapshot.actions.openTerminal` is true and the page itself was opened on this computer
-  (`localhost`, `127.0.0.1` or `[::1]`), the Now tab of a Claude Code session, a Codex thread or a
-  Codex helper has an **Open in PowerShell** button that posts `/api/open`; a Claude Code helper's
-  has **Open its session in PowerShell**, which opens the session it works inside. The answer shows
-  in the status line under the tabs; a refusal fades after 20 seconds, so the button does not look
-  stuck once its reason has passed. When `snapshot.actions.rollover` is true, on this computer, the
-  Now tab of a main Claude Code session or Codex thread has **Roll over…**. It opens a section that
-  asks `GET /api/rollover` (again every 5 seconds while open) and shows the four steps: the exact
-  ask message with **Ask in PowerShell** and **Copy the message**, closing the old session (`/exit`,
-  or `/quit` for Codex), the exact start message with **Start in PowerShell** and **Copy the
-  message** (plus `/rename <name>` and its copy button for Codex), and a check. Each button posts
-  `/api/rollover`; its answer shows under that step and is read out through the page's live region.
-  The check finds the newest other session of the same tool whose title is the name and that
-  started later, links to it, and says when the relay now wakes it (its parent is the relay
-  tile). It says whether the handoff note is there, and when it was written. A session without a
-  usable name shows the reason instead of the steps. When `snapshot.actions.newAgent` is true, on
-  this computer, the Now tab of a main Claude Code session or a Codex thread (not a reviewer) has
-  **New agent here…**. It opens a section with Tool (Claude Code or Codex, the session's own tool
-  first), Name, and **Start in PowerShell**, which posts `/api/new` (Enter in the name box does the
-  same). The page checks the name with the server's rule first and marks the box when it is bad.
-  For Codex it shows `/rename <name>` with a copy button. The answer shows under the button and is
-  read out through the page's live region. A repaint keeps a text box's caret where it was, so
-  typing goes on while the panel updates. When `snapshot.actions.teleport` is true, on this
-  computer, a main Claude Code session's Now tab has **Bring a cloud session here**, which posts
-  `/api/teleport`; its answer shows in the status line under the tabs, like Open in PowerShell.
-  When `snapshot.actions.send` is true, on this computer, the side panel of a main Claude Code
-  session or Codex thread has a **Chat** tab after Now: the messages to the session and its answers
-  from the recent events (`user`, `assistant` and `error` events with text, the newest 60, newest at
-  the bottom, kept scrolled to the bottom while the person is there), a **Message** box (at most
-  8,000 characters; the count shows from 7,000) and **Send** (Ctrl+Enter does the same). The tab is
-  built once and only its parts change, so a repaint never touches what the person types; a message
-  not sent yet is kept while the page is open, also when the panel closes. While the tab shows, the
-  page asks `GET /api/send` every 4 seconds, and the line under the box says why a message cannot go
-  out now (the button then has `aria-disabled="true"` and says why when pressed). Send posts
-  `/api/send` with a new one-time `id` for each message (the same `id` again when the person retries
-  the same text), and the line says "Sent. Pleni is waiting for the answer…", then "Answered" or
-  that the turn ended with an error, read out through the page's live region. The help under the
-  box says what a sent message may do (`mode`) and that it uses the person's plan.
-  When `snapshot.actions.answers` is true, on this computer, a main Claude Code session has **Answer
-  its questions in Pleni** under Tell me if this stops working, a box that posts `/api/answering`
-  (Settings' own copy is updated too) and says how long Pleni holds a question. Each held question
-  of the session (`snapshot.asks` whose `on` is its key; the person's own side panel shows those on
-  `you`) is a section at the top of the Now tab: for a question, each question as a group of radio
-  buttons (check boxes when `multiSelect`) with **Other** and a box for the person's own words
-  (typing there picks Other), then **Send answer**; for a plan, the plan (line breaks kept, scrolls
-  by itself), a box for what should change, **Approve the plan** and **Keep planning**; for a
-  permission prompt, the tool and its detail, a box for why not, **Allow once** and **Deny**. Every
-  kind has **Answer in the session instead** (`release`) and says until when Pleni holds it. Picks
-  and typed words are kept per question while it waits, so a repaint never loses them. The answer
-  posts `/api/answer`; its result shows under the tabs and is read out.
-  Sessions and the relay have a **Tell me if this stops working**
-  box that posts `/api/watch`; Settings' own copy of the settings is updated too, so saving Settings
-  later keeps it.
+  `/api/session`. Esc closes it; focus is trapped while open and returned afterwards. Control
+  buttons are shown only when signed in. When `snapshot.actions.openTerminal` is true, the Now tab
+  of a Claude Code session, a Codex thread or a Codex helper has an **Open in PowerShell** button
+  that posts `/api/open`; a Claude Code helper's has **Open its session in PowerShell**, which opens
+  the session it works inside. The answer shows in the status line under the tabs; a refusal fades
+  after 20 seconds, so the button does not look stuck once its reason has passed. When
+  `snapshot.actions.rollover` is true, the Now tab of a main Claude Code session or Codex thread has
+  **Roll over…**. It opens a section that asks `GET /api/rollover` (again every 5 seconds while
+  open) and shows the four steps: the exact ask message with **Ask in PowerShell** and **Copy the
+  message**, closing the old session (`/exit`, or `/quit` for Codex), the exact start message with
+  **Start in PowerShell** and **Copy the message** (plus `/rename <name>` and its copy button for
+  Codex), and a check. Each button posts `/api/rollover`; its answer shows under that step and is
+  read out through the page's live region. The check finds the newest other session of the same tool
+  whose title is the name and that started later, links to it, and says when the relay now wakes it
+  (its parent is the relay tile). It says whether the handoff note is there, and when it was
+  written. A session without a usable name shows the reason instead of the steps. When
+  `snapshot.actions.newAgent` is true, the Now tab of a main Claude Code session or a Codex thread
+  (not a reviewer) has **New agent here…**. It opens a section with Tool (Claude Code or Codex, the
+  session's own tool first), Name, and **Start in PowerShell**, which posts `/api/new` (Enter in the
+  name box does the same). The page checks the name with the server's rule first and marks the box
+  when it is bad. For Codex it shows `/rename <name>` with a copy button. The answer shows under the
+  button and is read out through the page's live region. A repaint keeps a text box's caret where it
+  was, so typing goes on while the panel updates. When `snapshot.actions.teleport` is true, a main
+  Claude Code session's Now tab has **Bring a cloud session here**, which posts `/api/teleport`; its
+  answer shows in the status line under the tabs, like Open in PowerShell. When
+  `snapshot.actions.send` is true, the side panel of a main Claude Code session or Codex thread has
+  a **Chat** tab after Now: the messages to the session and its answers from the recent events
+  (`user`, `assistant` and `error` events with text, the newest 60, newest at the bottom, kept
+  scrolled to the bottom while the person is there), a **Message** box (at most 8,000 characters;
+  the count shows from 7,000) and **Send** (Ctrl+Enter does the same). The tab is built once and
+  only its parts change, so a repaint never touches what the person types; a message not sent yet is
+  kept while the page is open, also when the panel closes. While the tab shows, the page asks
+  `GET /api/send` every 4 seconds, and the line under the box says why a message cannot go out now
+  (the button then has `aria-disabled="true"` and says why when pressed). Send posts `/api/send`
+  with a new one-time `id` for each message (the same `id` again when the person retries the same
+  text), and the line says "Sent. Pleni is waiting for the answer…", then "Answered" or that the
+  turn ended with an error, read out through the page's live region. The help under the box says what
+  a sent message may do (`mode`) and that it uses the person's plan. When `snapshot.actions.answers`
+  is true, a main Claude Code session has **Answer its questions in Pleni** under Tell me if this
+  stops working, a box that posts `/api/answering` (Settings' own copy is updated too) and says how
+  long Pleni holds a question. Each held question of the session (`snapshot.asks` whose `on` is its
+  key; the person's own side panel shows those on `you`) is a section at the top of the Now tab: for
+  a question, each question as a group of radio buttons (check boxes when `multiSelect`) with
+  **Other** and a box for the person's own words (typing there picks Other), then **Send answer**; for
+  a plan, the plan (line breaks kept, scrolls by itself), a box for what should change, **Approve the
+  plan** and **Keep planning**; for a permission prompt, the tool and its detail, a box for why not,
+  **Allow once** and **Deny**. Every kind has **Answer in the session instead** (`release`) and says
+  until when Pleni holds it. Picks and typed words are kept per question while it waits, so a
+  repaint never loses them. The answer posts `/api/answer`; its result shows under the tabs and is
+  read out. Sessions and the relay have a **Tell me if this stops working** box that posts
+  `/api/watch`; Settings' own copy of the settings is updated too, so saving Settings later keeps it.
 - **Settings:** every field in `DEFAULTS`, saved with `POST /api/settings`. Under the Settings
   title, the page says which version runs ("This is Pleni 0.2.0 (commit 0c5808a)."). The form is
   split into seven groups, shown as tabs (`role="tablist"`; arrow keys, Home and End move between
@@ -2442,10 +2501,11 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   after and Reviewers folded under **More choices**), **Team** (Names and roles, Chain of command,
   Projects, Ranks by model with its words folded), **Models** (Codex models, see below), **Sources** (Where Pleni looks, Mailbox,
   GitHub: Live GitHub status, Merge button, How to merge; Codex cloud tasks: **Show my Codex cloud
-  tasks**, `codexCloud.live`, a checkbox on this computer and read-only text on another device),
+  tasks**, `codexCloud.live`),
   **Alerts** (Needs you, with `alerts.stoppedMinutes` and the Pop-ups box; Roll over soon, with
   the three `rollSoon` limits), **Buttons** (Open sessions: Open in PowerShell, New agent, Bring a
-  cloud session here and Roll over, and a line when the computer does not run Windows; Send
+  cloud session here and Roll over, and a line when the computer does not run Windows; Dispatch
+  task: **Show the Dispatch Task button**, `actions.dispatchTask`; Send
   messages: the `actions.send` box and **A sent message may**, `send.mode`: "Read files and answer"
   or "Also change files in its folder"; Answer questions: what `GET /api/hooks` says, asked when the
   group opens, with **Connect Pleni to Claude Code**, **Connect again** or **Disconnect** posting
@@ -2459,12 +2519,12 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   copy of `actions.limits` follows; a Disconnect that left the file alone shows the reason, not
   "Pleni took its status line out"; keyboard focus moves to the box's first button when the one
   pressed is gone), a line that says the person's own status line keeps showing
-  when there is one, Claude Code's settings file, and the lines Connect adds in a fold; on another
-  device only "Only on the computer that runs Pleni.", and in the demo "The demo has no Claude Code
-  to connect.") and **Devices**
+  when there is one, Claude Code's settings file, and the lines Connect adds in a fold; in the demo
+  "The demo has no Claude Code to connect.") and **Devices**
   (Password; On this Wi-Fi; Signed-in devices; Through Tailscale; Allowed through Tailscale, with
-  the port; and where the settings file is). On this computer the group asks `GET /api/devices`
-  when it opens and every 5 seconds while it shows.
+  the port; and where the settings file is). When signed in, the group asks `GET /api/devices`
+  when it opens and every 5 seconds while it shows (and hides the master key on plain HTTP Wi-Fi,
+  where `key` is `null`).
   - **Password:** with none, two `new-password` fields and **Set the password**; with one, when it
     was set, **Change the password** (the same fields, **Save the new password**, **Cancel**) and
     **Remove the password** (which asks first). After too many wrong tries it says password
@@ -2485,13 +2545,13 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
     used, with **Sign out**, and **Sign out every device**; each posts `/api/devices`.
   - **Through Tailscale:** this computer's address, the address for other devices with **Copy the
     address** (or the three setup steps, `tailscale serve --bg <port>`, open it on the other
-    device, Allow, when none is set), the devices turned away lately with **Allow**, and **Copy
-    the key** and **Copy a sign-in link** (`https://<host>/?t=<key>`). Allow adds the host and the
-    login to the lists and saves when no other change waits to be saved; otherwise it fills them
-    in and asks to save.
-  - On another device the group shows only **This device**: which address the page is using, to
-    bookmark it, and **Sign out of this device** (`POST /api/signout`, then the page starts again).
-    The other sections and the Tailscale lists are not shown there.
+    device, Allow, when none is set), the devices turned away lately with **Allow**, and (when
+    `key` is present, not `null` over plain Wi-Fi) **Copy the key** and **Copy a sign-in link**
+    (`https://<host>/?t=<key>`). Allow adds the host and the login to the lists and saves when no
+    other change waits to be saved; otherwise it fills them in and asks to save.
+  - On another device, **This device** also shows which address the page is using, to bookmark it,
+    and **Sign out of this device** (`POST /api/signout`, then the page starts again), alongside the
+    Password, Wi-Fi, Signed-in devices, and Tailscale controls.
 
   `#/settings/<group>` opens a group, and choosing a tab puts its group in the address. **Find a setting** shows, from every group, the sections whose group
   name, heading, notes, rows, or a few extra words (`data-find`) have each typed word at the start

@@ -1327,7 +1327,7 @@ test('a model picked by its exact name beats the words', () => {
 
 test('the snapshot says which window buttons the page may offer', () => {
   const build = (actions) => buildSnapshot({ now: NOW, settings: cleanSettings({}), actions }).actions;
-  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false };
+  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, dispatchTask: false };
   assert.deepEqual(build(undefined), off);
   assert.deepEqual(build({ openTerminal: true }), { ...off, openTerminal: true });
   assert.deepEqual(build({ rollover: true }), { ...off, rollover: true });
@@ -1335,7 +1335,8 @@ test('the snapshot says which window buttons the page may offer', () => {
   assert.deepEqual(build({ teleport: true }), { ...off, teleport: true });
   assert.deepEqual(build({ send: true }), { ...off, send: true });
   assert.deepEqual(build({ answers: true }), { ...off, answers: true });
-  assert.deepEqual(build({ openTerminal: 'yes', rollover: 1, newAgent: {}, teleport: 'on', send: 'yes' }), off);
+  assert.deepEqual(build({ dispatchTask: true }), { ...off, dispatchTask: true });
+  assert.deepEqual(build({ openTerminal: 'yes', rollover: 1, newAgent: {}, teleport: 'on', send: 'yes', dispatchTask: 'yes' }), off);
 });
 
 test('hiddenSessions names the recent sessions the person hid, which are not on the map', () => {
