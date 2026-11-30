@@ -1,13 +1,13 @@
 // "Open in PowerShell": opens one Claude Code session or Codex thread in a new PowerShell window, so
-// the person can watch it and type to it. It is off until the person turns it on
-// (settings.actions.openTerminal), works on Windows only for now, and the server allows it only for
-// a request made on this computer. Pleni starts the window and nothing else; whatever is typed
-// there comes from the person.
+// the person can watch it and type to it. Works on Windows only for now, and the server allows it
+// only for an authorized control session. Pleni starts the window and nothing else; whatever is
+// typed there comes from the person.
 import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readJsonFile } from './jsonl.js';
+import { stripApiKeys } from './workspace.js';
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const SESSION_ID = new RegExp(`^${UUID}$`);
@@ -76,7 +76,6 @@ export async function openSession({
   isLocked = codexThreadLocked,
   processStarts = (pids) => windowsProcessStarts(pids, { systemRoot: env.SystemRoot ?? env.SYSTEMROOT }),
 }) {
-  if (settings?.actions?.openTerminal !== true) return refuse(403, OPEN_MESSAGES.off);
   if (platform !== 'win32') return refuse(409, OPEN_MESSAGES.windowsOnly);
   const text = typeof key === 'string' ? key : '';
   const match = OPEN_KEY.exec(text);
@@ -258,11 +257,12 @@ export function powershellCommand(tool, id, systemRoot) {
 export function toolEnv(tool, env, root, home, platform = process.platform) {
   const how = TOOLS[tool];
   const p = platform === 'win32' ? path.win32 : path.posix;
-  const set = typeof env[how.homeVar] === 'string' && env[how.homeVar].trim();
+  const clean = stripApiKeys(env);
+  const set = typeof clean[how.homeVar] === 'string' && clean[how.homeVar].trim();
   const usual = set ? p.resolve(set) : p.join(home, how.homeDir);
   const same = (a, b) => (platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-  if (!root || same(p.resolve(root), usual)) return { ...env };
-  return { ...env, [how.homeVar]: root };
+  if (!root || same(p.resolve(root), usual)) return clean;
+  return { ...clean, [how.homeVar]: root };
 }
 
 // One window per session every few seconds, and a few a minute in all, so a double click or a

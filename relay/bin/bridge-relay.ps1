@@ -341,6 +341,7 @@ $HqDirSetting = ''    # "hq_dir" in a project mailbox: its HQ folder (-NewProjec
 $StartRequestsSetting = $null    # "start_requests": a real true or false wins (judged with -is [bool]); else the coordinator's tool decides
 $WorktreesSetting = ''           # "worktrees_dir", read the way bin\spawn-worker.ps1 reads it
 $WorkerToolsSetting = @('claude') # "worker_tools", read the way bin\spawn-worker.ps1 reads it
+$GrokExe = ''                     # "grok_exe", read the way bin\spawn-worker.ps1 reads it
 $AgentToolsSetting = @('codex', 'claude')   # "agent_tools": the AI tools whose mail agents the relay wakes and makes (Phase 7)
 $AllowNewAgentsSetting = $null              # "allow_new_agents": only a real JSON true turns new agents on (judged with -is [bool])
 $rsFile = Join-Path ([IO.Path]::GetFullPath($MailboxRoot).TrimEnd('\')) 'bin\relay-settings.json'
@@ -362,6 +363,7 @@ if (Test-Path -LiteralPath $rsFile -PathType Leaf) {
         if ($null -ne $rs.start_requests) { $StartRequestsSetting = $rs.start_requests }
         if ($rs.worktrees_dir) { $WorktreesSetting = ([string]$rs.worktrees_dir).Trim() }
         if ($null -ne $rs.worker_tools) { $WorkerToolsSetting = @(@($rs.worker_tools) | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() }) }
+        if ($rs.grok_exe) { $GrokExe = ([string]$rs.grok_exe).Trim() }
         if ($null -ne $rs.agent_tools) { $AgentToolsSetting = @(@($rs.agent_tools) | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() } | Where-Object { $_ }) }
         if ($null -ne $rs.allow_new_agents) { $AllowNewAgentsSetting = $rs.allow_new_agents }
     } catch { Write-Host "WARNING: could not read $rsFile; using the defaults" }
@@ -381,12 +383,12 @@ function Get-CheckPrefixError([string]$Prefix) {
     if ($p.Contains('*')) { return "it contains '*' (the relay appends the only wildcard)" }
     if ($p -match '[\x00-\x1f;&|<>()`]|\$\(') { return 'it contains a shell operator, parenthesis, backtick or control character' }
     if ($p.Contains(',')) { return "it contains ',' (powershell -File passes a list as one string; for several checks run -Enroll from a PowerShell prompt with -AllowCheck 'a','b')" }
-    if ($p -match '^(git|claude|codex|gemini|agy|npm|npx|rm|del)') { return "it starts with '$($Matches[1])', which is never granted to the coordinator" }
+    if ($p -match '^(git|claude|codex|gemini|agy|grok|npm|npx|rm|del)') { return "it starts with '$($Matches[1])', which is never granted to the coordinator" }
     $t = @($p -split '\s+')
     $exe = $t[0]
     if ($p -match '^"([^"]*)"') { $exe = $Matches[1] } elseif ($p -match "^'([^']*)'") { $exe = $Matches[1] }
     $leaf = (($exe -replace '^.*[\\/]', '') -replace '\.(exe|cmd|bat|com|ps1)$', '').ToLowerInvariant()
-    if (@('git', 'claude', 'codex', 'gemini', 'agy', 'npm', 'npx', 'rm', 'del') -contains $leaf) { return "it runs '$leaf', which is never granted to the coordinator" }
+    if (@('git', 'claude', 'codex', 'gemini', 'agy', 'grok', 'npm', 'npx', 'rm', 'del') -contains $leaf) { return "it runs '$leaf', which is never granted to the coordinator" }
     if (@('pwsh', 'cmd') -contains $leaf) { return "'$leaf' is on the coordinator's deny list; enroll powershell -NoProfile -File <script> instead" }
     if ($leaf -eq 'powershell') {
         $i = 1
@@ -863,7 +865,7 @@ function Get-DispatchTool([hashtable]$D) {
 }
 
 function Get-ToolName([string]$Name) {
-    switch ($Name) { 'codex' { return 'Codex' } 'gemini' { return 'Gemini CLI' } 'antigravity' { return 'Antigravity CLI' } default { return 'Claude Code' } }
+    switch ($Name) { 'codex' { return 'Codex' } 'gemini' { return 'Gemini CLI' } 'antigravity' { return 'Antigravity CLI' } 'grok' { return 'Grok' } default { return 'Claude Code' } }
 }
 
 function Test-SameFolder([string]$A, [string]$B) {
@@ -1219,7 +1221,7 @@ function Get-RelayRules($Coord) {
         "The protocol is unchanged: README.md and CLAUDE.md in $Root (read them now if they are not in your context). " +
         'Act only within current authorization. Write only Claude-owned files; never edit Codex-owned files, worker reports or anything under .relay, bin or tests. ' +
         'You can read application repositories but write only Claude-owned files in the mailbox; workers make all code changes. ' +
-        "Start workers only with: powershell -NoProfile -ExecutionPolicy Bypass -File $spawn -TaskId <TASK-ID> -Worker W<n> [-Type review] [-Tool claude|codex|gemini|antigravity] [-MaxBudgetUsd <n>] . " +
+        "Start workers only with: powershell -NoProfile -ExecutionPolicy Bypass -File $spawn -TaskId <TASK-ID> -Worker W<n> [-Type review] [-Tool claude|codex|gemini|antigravity|grok] [-MaxBudgetUsd <n>] . " +
         'Workers run detached: do not wait for, poll or interrupt them; the relay notifies you once when a worker ends. ' +
         "Checks you may run yourself: the relay harness, powershell -NoProfile -ExecutionPolicy Bypass -File $r/bin/bridge-relay-check.ps1 (no arguments); node --test <test path>; and these operator-enrolled check prefixes: $enrolled. " +
         "Any other command needs $OwnerName. Never ask for approval mid-turn (nobody can answer; the request is refused) and never work around a refusal (other shells, node -e, a new script, edits under bin, tests or .relay). " +
@@ -1285,7 +1287,7 @@ function Get-CoordinatorDeny {
         'Bash(git -C * merge*)', 'Bash(git -C * rebase*)', 'Bash(git -C * reset*)', 'Bash(git -C * checkout*)',
         'Bash(git -C * switch*)', 'Bash(git -C * commit*)', 'Bash(git -C * tag*)', 'Bash(git -C * stash*)', 'Bash(git -C * config*)',
         'Bash(git -C * fetch*)', 'Bash(git -C * pull*)', 'Bash(git -C * worktree remove*)', 'Bash(git -C * branch -d*)', 'Bash(git -C * branch -D*)',
-        'Bash(claude*)', 'Bash(codex*)', 'Bash(gemini*)', 'Bash(agy*)', 'Bash(npm *)', 'Bash(npx *)', 'Bash(rm *)')
+        'Bash(claude*)', 'Bash(codex*)', 'Bash(gemini*)', 'Bash(agy*)', 'Bash(grok*)', 'Bash(npm *)', 'Bash(npx *)', 'Bash(rm *)')
     # HQ: a project mailbox inside HQ (such as projects\<id>) falls under the Edit rule above, so its relay files are
     # denied the same way.
     foreach ($p in @($script:HqProjects)) {
@@ -4698,7 +4700,7 @@ function Get-StartRequestFields([hashtable]$R) {
         switch ($label.ToLowerInvariant()) {
             'tool' {
                 $q.tool = $vl
-                if (@('claude', 'codex', 'gemini', 'antigravity') -notcontains $vl) { $q.problem = "Tool must be claude, codex, gemini or antigravity (got '$v')" }
+                if (@('claude', 'codex', 'gemini', 'antigravity', 'grok') -notcontains $vl) { $q.problem = "Tool must be claude, codex, gemini, antigravity or grok (got '$v')" }
             }
             'type' {
                 $q.type = $vl
@@ -4735,9 +4737,17 @@ function Get-StartRequestFields([hashtable]$R) {
         if ($q.problem) { return $q }
     }
     # No default tool or type: a request that does not name them is refused, never run as a Claude Code implementation.
-    if (-not $seen.ContainsKey('tool')) { $q.problem = 'the Tool line is missing; write it as - **Tool:** and then claude, codex, gemini or antigravity' }
+    if (-not $seen.ContainsKey('tool')) { $q.problem = 'the Tool line is missing; write it as - **Tool:** and then claude, codex, gemini, antigravity or grok' }
     elseif (-not $seen.ContainsKey('type')) { $q.problem = 'the Type line is missing; write it as - **Type:** and then implementation or review' }
     return $q
+}
+
+function Get-GrokExeError([string]$Path) {
+    if (-not $Path) { return '' }
+    if (-not [IO.Path]::IsPathRooted($Path)) { return "grok_exe in $rsFile must be a full path (got $Path)" }
+    if ($Path -match '\.ps1$') { return "grok_exe in $rsFile must name a .exe, .cmd or .js program, not a PowerShell script (got $Path)" }
+    if ($Path -notmatch '\.(exe|cmd|js)$') { return "grok_exe in $rsFile must name a .exe, .cmd or .js program (got $Path)" }
+    return ''
 }
 
 function Get-StartRequestProblem([hashtable]$State, [hashtable]$R, [hashtable]$Q) {
@@ -4747,6 +4757,10 @@ function Get-StartRequestProblem([hashtable]$State, [hashtable]$R, [hashtable]$Q
         $on = (@($WorkerToolsSetting) -join ', ')
         if (-not $on) { $on = 'none' }
         return "$(Get-ToolName $Q.tool) workers are off: worker_tools in bin\relay-settings.json lists the AI tools that may run workers (now: $on)"
+    }
+    if ($Q.tool -eq 'grok' -and $GrokExe) {
+        $grokWhy = Get-GrokExeError $GrokExe
+        if ($grokWhy) { return $grokWhy }
     }
     if (-not (Test-Path -LiteralPath (Join-Path $Root "tasks\$($R.task)\workers\$($R.worker)-brief.md") -PathType Leaf)) { return "its brief $($R.worker)-brief.md is not there; write the brief first" }
     if (-not (Test-Path -LiteralPath (Join-Path $Root 'bin\spawn-worker.ps1') -PathType Leaf)) { return 'bin\spawn-worker.ps1 is not in the mailbox' }
@@ -7365,7 +7379,7 @@ function Get-AgentClaudeLists([hashtable]$Ag) {
     foreach ($t in @('Edit', 'Write')) { $deny.Add("$t($own/.claude/**)"); $deny.Add("$t($own/.git/**)") }
     foreach ($x in @('Bash(powershell * -MailboxRoot*)', 'Bash(powershell -Command*)', 'Bash(powershell -c *)', 'Bash(pwsh*)', 'Bash(cmd *)',
             'Bash(node *)', 'Bash(git *)', 'Bash(gh *)', 'Bash(npm *)', 'Bash(npx *)', 'Bash(claude*)', 'Bash(codex*)', 'Bash(gemini*)',
-            'Bash(agy*)', 'Bash(rm *)', 'Bash(rmdir *)', 'Bash(mkdir *)', 'Bash(touch *)', 'Bash(mv *)', 'Bash(cp *)', 'Bash(sed *)',
+            'Bash(agy*)', 'Bash(grok*)', 'Bash(rm *)', 'Bash(rmdir *)', 'Bash(mkdir *)', 'Bash(touch *)', 'Bash(mv *)', 'Bash(cp *)', 'Bash(sed *)',
             'Bash(curl*)', 'Bash(wget*)')) { $deny.Add($x) }
     return @{ allow = $allow.ToArray(); deny = $deny.ToArray() }
 }
@@ -7407,7 +7421,7 @@ function New-AgentGeminiPolicy([hashtable]$Ag) {
         $allow += "$ps$s -Read -Me '$name'"
         $allow += "$ps$s -Send -From '$name'"
     }
-    $deny = @('powershell -Command', 'powershell -c', 'pwsh', 'cmd', 'node', 'npm', 'npx', 'gh', 'git', 'claude', 'codex', 'gemini', 'agy', 'curl', 'wget')
+    $deny = @('powershell -Command', 'powershell -c', 'pwsh', 'cmd', 'node', 'npm', 'npx', 'gh', 'git', 'claude', 'codex', 'gemini', 'agy', 'grok', 'curl', 'wget')
     $file = '\x00"file_path":"'   # each top-level argument is wrapped in NUL characters in the text Gemini CLI matches
     $sep = '(?:\\\\|/)'
     $own = $file + $ownPath + $sep + '[^":]*"\x00'   # a file in its own folder; no : after the drive, so never a stream

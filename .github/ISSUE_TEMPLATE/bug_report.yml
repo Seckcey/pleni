@@ -87,11 +87,9 @@ body:
         - Claude Code in an editor (such as VS Code)
         - Codex
         - Grok
-        - Kimi Code
-        - Gemini CLI
         - Antigravity CLI
         - A coordination mailbox
-        - The mailbox relay (the relay folder)
+        - The mailbox relay (the relay folder, or Pleni's mailboxes folder)
         - Pleni opened from my phone or another device
         - Demo mode only
     validations:

@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-  Claude coordinator tooling: launch one worker session in Claude Code (the default), Codex, Gemini CLI or Antigravity CLI.
+  Claude coordinator tooling: launch one worker session in Claude Code (the default), Codex, Gemini CLI, Antigravity CLI or Grok.
 
 .DESCRIPTION
   - Claude (-Tool claude, the default): runs `claude -p` with the saved claude.ai subscription login, never --bare or
     an injected API key. Funding overrides are removed only in the runner process and restored after the child exits.
     No API fallback.
-  - Codex (-Tool codex), Gemini (-Tool gemini) and Antigravity (-Tool antigravity) stay off until worker_tools in
-    bin\relay-settings.json lists them.
+  - Codex (-Tool codex), Gemini (-Tool gemini), Antigravity (-Tool antigravity) and Grok (-Tool grok) stay off until
+    worker_tools in bin\relay-settings.json lists them.
     Codex: `codex exec` in a new thread, signed in with ChatGPT (codex login status). OPENAI_API_KEY and the other
     OpenAI overrides are removed for the child, so it never bills an API account. It starts with --ignore-user-config and
     --ignore-rules, so none of the owner's config.toml (extra folders, MCP servers, hooks) or command rules apply, with
@@ -23,11 +23,16 @@
     permission file for one run: its commands follow the owner's own Antigravity settings, and with no rule there it
     runs none, so the launcher commits its changes, as for Codex: with no Git hooks, and only when the run left the
     worktree's .git alone. It works only in a Git worktree (git worktree add). antigravity_sandbox: true adds --sandbox.
-  - Programs: claude_exe, codex_exe, gemini_exe and antigravity_exe in bin\relay-settings.json (full paths; a .js path
-    runs through node, which the test uses). Without them: %APPDATA%\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe,
-    codex or gemini from PATH, and %LOCALAPPDATA%\agy\bin\agy.exe (else agy from PATH).
-  - Daily limits for Codex, Gemini and Antigravity: worker_runs_per_day in bin\cost-limits.json (12, 4 and 4 unless
-    set; 0 means no limit), counted from today's rows in tasks\*\workers\runs.md and the runs that are running now.
+    Grok: `grok --cwd <dir> -p <prompt> --output-format streaming-json --permission-mode acceptEdits|plan --disable-web-search`
+    with the owner's own Grok subscription login. XAI_API_KEY, GROK_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY and
+    GEMINI_API_KEY are removed for the child and restored afterwards, so Grok never bills an API key. The launcher
+    commits implementation changes using the same safe Git helper as Codex and Antigravity.
+  - Programs: claude_exe, codex_exe, gemini_exe, antigravity_exe and grok_exe in bin\relay-settings.json (full paths;
+    a .js path runs through node, which the test uses). Without them: %APPDATA%\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe,
+    codex or gemini from PATH, %LOCALAPPDATA%\agy\bin\agy.exe (else agy from PATH), and %USERPROFILE%\.grok\bin\grok.exe
+    (else grok from PATH).
+  - Daily limits for Codex, Gemini, Antigravity and Grok: worker_runs_per_day in bin\cost-limits.json (12, 4, 4 and 12
+    unless set; 0 means no limit), counted from today's rows in tasks\*\workers\runs.md and the runs that are running now.
   - The worker's working directory is read from its brief (line "- **Worktree ...:** <path>"). It must be inside the
     worktrees folder from bin\relay-settings.json: worktrees_dir, or <projects_dir>\_worktrees\claude. A Codex or
     Antigravity reviewer works in the task's workers folder instead, so it can write only there; a Codex reviewer can
@@ -70,13 +75,13 @@ param(
     [Parameter(Mandatory = $true)][ValidatePattern('^T-\d{8}-\d{2}-[a-z0-9-]+$')][string]$TaskId,
     [ValidatePattern('^W\d+$')][string]$Worker,
     [ValidateSet('implementation', 'review')][string]$Type = 'implementation',
-    # The AI tool that runs the worker. Codex, Gemini and Antigravity stay off until worker_tools in
+    # The AI tool that runs the worker. Codex, Gemini, Antigravity and Grok stay off until worker_tools in
     # bin\relay-settings.json lists them.
-    [ValidateSet('claude', 'codex', 'gemini', 'antigravity')][string]$Tool = 'claude',
+    [ValidateSet('claude', 'codex', 'gemini', 'antigravity', 'grok')][string]$Tool = 'claude',
     [ValidateRange(0.05, 25)][double]$MaxBudgetUsd = 3,
     # Default Opus 5.5 with 1M context. Workers run with --setting-sources '', so without this
     # the CLI falls back to its own default model (Sonnet). Override per run with -Model.
-    # For Codex, Gemini and Antigravity, this default means the tool's own default model.
+    # For Codex, Gemini, Antigravity and Grok, this default means the tool's own default model.
     [string]$Model = 'claude-opus-5-5[1m]',
     [ValidateSet('low', 'medium', 'high', 'xhigh', 'max')][string]$Effort = 'xhigh',
     [switch]$Status,
@@ -93,7 +98,7 @@ $Bridge    = Split-Path -Parent $PSScriptRoot
 $TaskDir   = Join-Path $Bridge "tasks\$TaskId"
 $WorkerDir = Join-Path $TaskDir 'workers'
 $Tool      = $Tool.ToLowerInvariant()
-$ToolName  = @{ claude = 'Claude'; codex = 'Codex'; gemini = 'Gemini'; antigravity = 'Antigravity' }[$Tool]
+$ToolName  = @{ claude = 'Claude'; codex = 'Codex'; gemini = 'Gemini'; antigravity = 'Antigravity'; grok = 'Grok' }[$Tool]
 $ToolArticle = 'a'   # "an Antigravity worker"
 if ($Tool -eq 'antigravity') { $ToolArticle = 'an' }
 # The risk the owner accepted by turning Antigravity workers on. Every Antigravity run writes the warning in its log.
@@ -215,9 +220,27 @@ function Get-ClaudeTokens($R) {
     return [ordered]@{ input = $in; output = $out; cached = $cached; total = $in + $out }
 }
 
+function ConvertTo-UsageTokens($U) {
+    if ($null -eq $U) { return $null }
+    $in = [int64]0; $out = [int64]0; $cached = [int64]0; $total = [int64]0
+    if ($null -ne $U.input_tokens) { $in = [int64]$U.input_tokens }
+    elseif ($null -ne $U.inputTokens) { $in = [int64]$U.inputTokens }
+    if ($null -ne $U.output_tokens) { $out = [int64]$U.output_tokens }
+    elseif ($null -ne $U.outputTokens) { $out = [int64]$U.outputTokens }
+    if ($null -ne $U.cache_read_input_tokens) { $cached = [int64]$U.cache_read_input_tokens }
+    elseif ($null -ne $U.cached_input_tokens) { $cached = [int64]$U.cached_input_tokens }
+    elseif ($null -ne $U.cache_read_tokens) { $cached = [int64]$U.cache_read_tokens }
+    elseif ($null -ne $U.cachedReadTokens) { $cached = [int64]$U.cachedReadTokens }
+    elseif ($null -ne $U.cached) { $cached = [int64]$U.cached }
+    if ($null -ne $U.total_tokens) { $total = [int64]$U.total_tokens }
+    elseif ($null -ne $U.totalTokens) { $total = [int64]$U.totalTokens }
+    else { $total = $in + $out }
+    return [ordered]@{ input = $in; output = $out; cached = $cached; total = $total }
+}
+
 function Read-ToolEvents([string]$Path, [int]$MaxBytes) {
-    # Codex (codex exec --json), Gemini (-o stream-json) and Antigravity (--output-format stream-json) write one JSON
-    # event per line. Other lines are skipped.
+    # Codex (codex exec --json), Gemini (-o stream-json), Antigravity (--output-format stream-json) and Grok
+    # (--output-format streaming-json) write one JSON event per line. Other lines are skipped.
     # Codex: thread.started, turn.completed (usage), turn.failed, item.completed, error.
     # Gemini: init (session_id, model), result (status, stats), error (severity, message).
     # Antigravity names each event in "event", not "type", and keeps its fields under that name: init
@@ -236,6 +259,7 @@ function Read-ToolEvents([string]$Path, [int]$MaxBytes) {
             $k = [string]$e.event
             if ($k -eq 'init') {
                 if ($e.conversation_id) { $r.session = [string]$e.conversation_id }
+                elseif (-not $r.session -and $e.session_id) { $r.session = [string]$e.session_id }
                 if ($e.init -and $e.init.model) { $r.model = [string]$e.init.model }
             } elseif ($k -eq 'result' -and $e.result) {
                 $x = $e.result
@@ -256,6 +280,11 @@ function Read-ToolEvents([string]$Path, [int]$MaxBytes) {
             continue
         }
         $t = [string]$e.type
+        if (-not $r.session) {
+            if ($e.session_id) { $r.session = [string]$e.session_id }
+            elseif ($e.sessionId) { $r.session = [string]$e.sessionId }
+        }
+        if (-not $r.model -and ($e.model -is [string]) -and $e.model) { $r.model = [string]$e.model }
         if ($t -eq 'thread.started') {
             $r.session = ([string]$e.thread_id).ToLowerInvariant()
         } elseif ($t -eq 'init') {
@@ -276,10 +305,16 @@ function Read-ToolEvents([string]$Path, [int]$MaxBytes) {
             $r.failed = $m
         } elseif ($t -eq 'result') {
             $r.status = [string]$e.status
-            if ($e.error -and $e.error.message) { $r.error = [string]$e.error.message }
+            if (-not $r.status -and $e.subtype) { $r.status = [string]$e.subtype }
+            if ($e.is_error -eq $true) { $r.status = 'error' }
+            if ($e.error -and ($e.error -is [string])) { $r.error = [string]$e.error }
+            elseif ($e.error -and $e.error.message) { $r.error = [string]$e.error.message }
+            if ($e.result -is [string] -and $e.result) { $r.message = [string]$e.result }
             if ($e.stats) {
                 $s = $e.stats
                 $r.tokens = [ordered]@{ input = [int64]$s.input_tokens; output = [int64]$s.output_tokens; cached = [int64]$s.cached; total = [int64]$s.total_tokens }
+            } elseif ($e.usage) {
+                $r.tokens = ConvertTo-UsageTokens $e.usage
             }
         } elseif ($t -eq 'error') {
             if ([string]$e.severity -ne 'warning') { $r.error = [string]$e.message }
@@ -287,6 +322,9 @@ function Read-ToolEvents([string]$Path, [int]$MaxBytes) {
             $kind = [string]$e.item.type
             if (-not $kind) { $kind = [string]$e.item.item_type }
             if ($kind -eq 'agent_message' -and $e.item.text) { $r.message = [string]$e.item.text }
+        } elseif (-not $r.tokens) {
+            if ($e.usage) { $r.tokens = ConvertTo-UsageTokens $e.usage }
+            elseif ($e.message -and $e.message.usage) { $r.tokens = ConvertTo-UsageTokens $e.message.usage }
         }
     }
     if ($usage) { $r.tokens = [ordered]@{ input = $in; output = $out; cached = $cached; total = $in + $out } }
@@ -345,6 +383,9 @@ function Get-ToolProgram([string]$Name) {
     if ($set) {
         if (-not [IO.Path]::IsPathRooted($set)) { throw "Refusing: $key in $rsFile must be a full path (got $set)" }
         if ($set -match '\.ps1$') { throw "Refusing: $key in $rsFile must name a .exe, .cmd or .js program, not a PowerShell script (got $set)" }
+        if ($Name -eq 'grok' -and $set -notmatch '\.(exe|cmd|js)$') {
+            throw "Refusing: $key in $rsFile must name a .exe, .cmd or .js program (got $set)"
+        }
         return $set
     }
     if ($Name -eq 'claude') { return (Join-Path $env:APPDATA 'npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe') }
@@ -356,6 +397,11 @@ function Get-ToolProgram([string]$Name) {
             if (Test-Path -LiteralPath $agy -PathType Leaf) { return $agy }
         }
         $command = 'agy'
+    } elseif ($Name -eq 'grok') {
+        if ($env:USERPROFILE) {
+            $grok = [IO.Path]::Combine($env:USERPROFILE, '.grok', 'bin', 'grok.exe')
+            if (Test-Path -LiteralPath $grok -PathType Leaf) { return $grok }
+        }
     }
     foreach ($n in @("$command.exe", "$command.cmd")) {
         $c = Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -485,7 +531,7 @@ function Get-ModelError([string]$Name) {
 }
 
 function Get-RunLimit([string]$Name) {
-    # worker_runs_per_day in bin\cost-limits.json, for example {"codex": 12, "gemini": 4, "antigravity": 4}. 0 means
+    # worker_runs_per_day in bin\cost-limits.json, for example {"codex": 12, "gemini": 4, "antigravity": 4, "grok": 12}. 0 means
     # no limit.
     $limit = 12
     if ($Name -eq 'gemini' -or $Name -eq 'antigravity') { $limit = 4 }
@@ -616,10 +662,12 @@ function Get-AgyFolders([string]$Start) {
     return $out.ToArray()
 }
 
-$ToolModel = ''      # Codex, Gemini and Antigravity: the value for -m (--model); '' means the tool's own default model
+$ToolModel = ''      # Codex, Gemini, Antigravity and Grok: the value for -m (--model); '' means the tool's own default model
 # Antigravity CLI's efforts in a headless run are low, medium and high. xhigh, the usual -Effort, runs as high.
 $AgyEffort = $Effort.ToLowerInvariant()
 if ($AgyEffort -eq 'xhigh') { $AgyEffort = 'high' }
+$GrokEffort = $Effort.ToLowerInvariant()
+if ($GrokEffort -eq 'xhigh') { $GrokEffort = 'high' }
 $AgySandbox = $false
 if ($rs -and $rs.antigravity_sandbox -eq $true) { $AgySandbox = $true }
 if ($Tool -ne 'claude') {
@@ -631,6 +679,9 @@ if ($Tool -ne 'claude') {
     if ($Tool -eq 'codex' -and $Effort -eq 'max') { throw 'Refusing: Codex has no max effort. Use -Effort xhigh or lower for a Codex worker. Nothing was started.' }
     if ($Tool -eq 'antigravity' -and $Effort -eq 'max') {
         throw 'Refusing: Antigravity CLI has no max effort. Use -Effort high or lower for an Antigravity worker (xhigh runs as high). Nothing was started.'
+    }
+    if ($Tool -eq 'grok' -and $Effort -eq 'max') {
+        throw 'Refusing: Grok has no max effort. Use -Effort high or lower for a Grok worker (xhigh runs as high). Nothing was started.'
     }
     $limit = Get-RunLimit $Tool
     if ($limit -gt 0) {
@@ -715,6 +766,7 @@ function Get-ModelText {
         return "Codex's own default model (its config.toml names none)"
     }
     if ($Tool -eq 'antigravity') { return "Antigravity CLI's default model" }
+    if ($Tool -eq 'grok') { return "Grok's default model" }
     return "Gemini CLI's default model"
 }
 
@@ -723,6 +775,10 @@ function Get-EffortText {
     if ($Tool -eq 'antigravity') {
         if ($Effort -eq 'xhigh') { return "effort $AgyEffort (Antigravity CLI has low, medium and high, so xhigh runs as high)" }
         return "effort $AgyEffort"
+    }
+    if ($Tool -eq 'grok') {
+        if ($Effort -eq 'xhigh') { return "effort $GrokEffort (Grok has low, medium and high, so xhigh runs as high)" }
+        return "effort $GrokEffort"
     }
     return "effort $Effort"
 }
@@ -774,6 +830,13 @@ if ($Tool -eq 'codex') {
     $state.effort = $AgyEffort
     $state.model = $ToolModel
     if (-not $ToolModel) { $state.model = 'antigravity default' }
+} elseif ($Tool -eq 'grok') {
+    $state.session_id = $null          # the session id comes from Grok's NDJSON stream if present
+    $state.billing = 'grok-own-login'
+    $state.budget_usd = $null          # Grok reports no cost; worker_runs_per_day limits the runs
+    $state.effort = $GrokEffort
+    $state.model = $ToolModel
+    if (-not $ToolModel) { $state.model = 'grok default' }
 }
 Write-RunState $RunFile $state
 
@@ -950,6 +1013,8 @@ if ($Tool -eq 'claude') {
             $p += "Your working directory is the task's workers folder $WorkerDir. "
         } elseif ($Tool -eq 'antigravity') {
             $p += "Your brief and your report are in the task's workers folder $WorkerDir. Do not run git add or git commit: when you finish, the launcher commits your changes. "
+        } elseif ($Tool -eq 'grok') {
+            $p += "Your brief and your report are in the task's workers folder $WorkerDir. Do not run git add or git commit: when you finish, the launcher commits your changes. "
         } else {
             $p += "Do not run git add or git commit: Git's own folder is outside your sandbox. When you finish, the launcher commits your changes. "
         }
@@ -1004,6 +1069,13 @@ if ($Tool -eq 'claude') {
             $state.commit = $sha
             Add-Note "Committed the $ToolName worker's changes as $sha."
         } finally { $ErrorActionPreference = $previous }
+    }
+
+    function Get-ShortText([string]$Text) {
+        # One line of at most 300 characters, for run.json and the log.
+        $t = ([string]$Text -replace '\s+', ' ').Trim()
+        if ($t.Length -gt 300) { $t = $t.Substring(0, 300) + '...' }
+        return $t
     }
 
     if ($Tool -eq 'codex') {
@@ -1075,13 +1147,6 @@ if ($Tool -eq 'claude') {
             }
         }
     } elseif ($Tool -eq 'antigravity') {
-        function Get-ShortText([string]$Text) {
-            # One line of at most 300 characters, for run.json and the log.
-            $t = ([string]$Text -replace '\s+', ' ').Trim()
-            if ($t.Length -gt 300) { $t = $t.Substring(0, 300) + '...' }
-            return $t
-        }
-
         function Get-AgyErrorText([string]$ErrText) {
             # The plain message in Antigravity CLI's 'AGY_ERROR: {...}' line on stderr, or ''. Its fields are not
             # written down, so: message, else error, else status, else the whole line.
@@ -1201,6 +1266,73 @@ if ($Tool -eq 'claude') {
                 if ($x[0]) { $state.state = "failed ($($x[0]))" }
                 $state.note = $x[1]
                 Add-Note $x[1]
+            }
+        }
+    } elseif ($Tool -eq 'grok') {
+        $StartDir = $Worktree
+        $permMode = 'acceptEdits'
+        if ($Type -eq 'review') {
+            $StartDir = $WorkerDir
+            $permMode = 'plan'
+        }
+        $prompt = Get-ToolPrompt
+        $cliArgs = @('--cwd', $StartDir, '-p', $prompt, '--output-format', 'streaming-json', '--permission-mode', $permMode, '--disable-web-search')
+        if ($ToolModel) { $cliArgs += @('-m', $ToolModel) }
+        if ($GrokEffort) { $cliArgs += @('--reasoning-effort', $GrokEffort) }
+        # Subscription-only: remove all provider API keys for the child launch and restore afterwards.
+        $grokEnvironment = @{
+            XAI_API_KEY       = $null
+            GROK_API_KEY      = $null
+            OPENAI_API_KEY    = $null
+            ANTHROPIC_API_KEY = $null
+            GEMINI_API_KEY    = $null
+        }
+        $noCheck = { }
+        $exit = Invoke-ToolRun $cliArgs $StartDir '' $grokEnvironment $noCheck
+
+        if ($exit -eq -1) {
+            $state.state = 'failed'
+        } else {
+            $ev = Read-ToolEvents $LogFile 0
+            if ($ev.session) { $state.session_id = $ev.session }
+            if ($ev.model) { $state.model = $ev.model }
+            $state.tokens = $ev.tokens
+            $statusLower = ([string]$ev.status).Trim().ToLowerInvariant()
+            $okStatus = (-not $statusLower) -or ($statusLower -eq 'success') -or ($statusLower -eq 'succeeded') -or ($statusLower -eq 'completed')
+            if ($exit -eq 0 -and $okStatus -and -not $ev.failed -and -not $ev.error) {
+                $state.state = 'succeeded'
+                if ($Type -eq 'implementation') { Save-ToolWork }
+            } else {
+                $state.state = 'failed'
+                $why = [string]$ev.failed
+                if (-not $why) { $why = [string]$ev.error }
+                $errText = ''
+                try { $errText = Read-SharedText $errFile 1048576 } catch { }
+                if (-not $why -and $errText) {
+                    $errLines = @(([string]$errText -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                    for ($i = $errLines.Count - 1; $i -ge 0; $i--) {
+                        if ($errLines[$i] -match '(?i)^(error|fatal|panic)\b') {
+                            $why = Get-ShortText ($errLines[$i] -replace '(?i)^error:\s*', '')
+                            break
+                        }
+                    }
+                    if (-not $why) {
+                        for ($i = $errLines.Count - 1; $i -ge 0; $i--) {
+                            if ($errLines[$i] -notmatch '(?i)^warning\b') {
+                                $why = Get-ShortText $errLines[$i]
+                                break
+                            }
+                        }
+                    }
+                }
+                if ($why) { $why = Get-ShortText $why }
+                if ($errText -match '(?i)not logged in|authentication required|unauthorized|sign in' -or $why -match '(?i)not logged in|authentication required|unauthorized|sign in') {
+                    $state.state = 'failed (not signed in)'
+                }
+                if ($why) { $state.note = "Grok stopped (exit $exit): $why" }
+                elseif ($statusLower -and -not $okStatus) { $state.note = "Grok ended with status $($ev.status) (exit $exit)." }
+                else { $state.note = "Grok stopped with exit code $exit." }
+                Add-Note $state.note
             }
         }
     } else {

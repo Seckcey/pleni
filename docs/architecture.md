@@ -1,38 +1,39 @@
 # Pleni architecture
 
-Pleni ("Plenipo Browser") is a small local web app. It reads the session files that Claude Code,
-Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI already write on your computer, works out who is working on what, and shows it live in your
-browser as an organization map with the hand-offs between agents drawn as moving lines.
+Pleni ("Plenipo Browser", made by 8 West Ventures, LLC) is a small local web app. It reads the
+session files that Claude Code, Codex, Grok and Antigravity CLI already write on your computer,
+works out who is working on what, and shows it live in your browser as an organization map with
+the hand-offs between agents drawn as moving lines. It also runs a built-in mailbox workspace and
+relay from its own `mailboxes/` folder.
 
-Version 0.1 mostly **watches**. It never stops or changes a session, and it never writes into
-Claude Code's, Codex's or a mailbox's folders, except for opt-in actions: with **Change models**
-turned on (off by default), the Models page changes the model and effort values in Codex's and
-Claude Code's settings after the person chooses Save (see `src/models.js` below). What it may start is a window the person asks for:
-with **Open in PowerShell** turned on (off by default, Windows only), a button opens a PowerShell
-window that runs `claude --resume` or `codex resume` for one Claude Code session or Codex thread,
-and the person types there (see `src/open.js` below). With **Roll over** turned on (also off by
-default), two buttons open such windows with one fixed message each, which the page shows first:
-a request to the old session to write a handoff note, and the first message of a new session with
-the same name (see `src/rollover.js` below). With **New agent** turned on (also off by default), a
-button opens a window that starts a new named session in the folder of a session on the map, and
-the person types its first message there (see `src/newagent.js` below). With **Bring a cloud
-session here** turned on, a button opens a window in a Claude Code session's folder that runs
-`claude --teleport`, where the person picks a claude.ai cloud session to go on with on this
-computer. With **Live GitHub status** turned on (also off by default), Pleni runs the GitHub CLI
-(`gh`) to read the pull requests of the repositories its sessions work in, and with **Merge** on as
-well, it merges one after the person confirms (see `src/github.js` below). With
-**Show my Codex cloud tasks** turned on (also off by default), Pleni runs the Codex program
-(`codex cloud list --json --limit 20`) to list the person's Codex cloud tasks on the Cloud page
-(see `src/cloud.js` below). With **Send messages** turned on
-(also off by default, Windows only), the person types a message to an idle Claude Code session or
-Codex thread in its side panel, and Pleni sends it as one hidden turn of that session, with the
-message on the program's standard input (see `src/send.js` below). With **Answer questions**
-connected (Connect adds Pleni's hooks to Claude Code's `settings.json`, after a copy), a Claude Code
-session the person switched on, or a turn Pleni sent, asks Pleni first: its question, plan or "may
-I run this?" waits on the page until the person answers it there or in the session's own window
-(see `src/answers.js` below). With **Dispatch Task** turned on (off by default), the Tasks page
-lets the person fill in a task form and writes only `tasks/<TASK-ID>/assignment.md` atomically in
-the chosen HQ or project mailbox (see `src/dispatch.js` below).
+Pleni mostly **watches**. It never stops or changes a session, and it never writes into Claude
+Code's or Codex's folders, except for opt-in tools and clicks:
+
+- **The workspace** (`src/workspace.js`) keeps `mailboxes/` inside Pleni's own folder ready: `hq`
+  plus the four lab mailboxes `codex`, `claude`, `antigravity` and `grok`. When you open
+  **Settings -> Orchestrator** and save, or start the relay (Windows only), it copies the relay's
+  files into each mailbox, writes `bin/relay-settings.json` while that relay is not running, and
+  updates only `model` and `effort` in `.relay/coordinator.json` and `.relay/codex.json`.
+- **Change models** (`src/models.js`, turned on by default): the **Models** page changes the
+  `model` and `effort` values in Codex's `config.toml`, Claude Code's `settings.json`, and worker
+  type files in their `agents` folders only after the person chooses Save.
+- **Open in PowerShell** (`src/open.js`, Windows only) and **New agent** (`src/newagent.js`,
+  Windows only): buttons on the page open a PowerShell window that runs `claude --resume`,
+  `codex resume`, `claude --name` or `codex`, and the person types there.
+- **Send messages** (`src/send.js`, Windows only): the person types a message to an idle Claude
+  Code session or Codex thread in its **Chat** tab, and Pleni sends it as one hidden turn with
+  the message on standard input.
+- **Answer questions** (`src/answers.js`): Connect adds Pleni's two hooks to Claude Code's
+  `settings.json` (after a copy) and Disconnect takes them back out. A session the person switched
+  on, or a turn Pleni sent, asks Pleni first so its question or tool prompt waits on the page.
+- **Dispatch Task and the Task Inspector** (`src/dispatch.js`): inside `tasks/<TASK-ID>/` of HQ
+  or a project mailbox, Dispatch writes a new `assignment.md`, Edit rewrites it, Done / Cancel /
+  Reopen change only the `**Current state:**` line of `status.md`, and Delete removes that task
+  folder after the person confirms.
+- **Folder picker and GitHub status** (`src/folders.js`, `src/github.js`): the Projects and
+  Dispatch views can browse local folders (`listFolders` or the local Windows folder dialog
+  `pickFolderDialog`), and opt-in **Live GitHub status** runs `gh` to list repositories, check pull
+  requests, and merge one after the person confirms.
 
 ## Ground rules
 
@@ -42,33 +43,31 @@ the chosen HQ or project mailbox (see `src/dispatch.js` below).
   reverse proxy you configure (for example `tailscale serve`), for the host names and Tailscale
   logins you list in settings, or, when the person turns on Wi-Fi access and a password is set,
   on the home-network addresses of this computer that the person chose (see Wi-Fi access). All
-  mutating UI buttons and API endpoints work from any properly authenticated `controlSession`
-  (`localhost` with key/device cookie, verified Tailscale request, or private LAN/Wi-Fi with a
-  password-authenticated session). Unauthenticated requests are blocked (`401`/`403`), buttons are
-  hidden when not signed in, `POST /api/hook` stays strictly localhost-only (`isLocalRequest`), and
-  spoofed `x-forwarded-for` or `tailscale-user-login` headers on `Host: localhost` are rejected.
+  mutating UI buttons and API endpoints (including Task Inspector edits, relay Start/Stop/Clear
+  halt, Orchestrator settings, Dispatch, Placement, Projects, Models, Open, New agent, Send, Merge,
+  Answer questions, and Devices/Password/Wi-Fi) plus the lists they read work from any properly
+  signed-in `controlSession` (`localhost` with key or device cookie, verified Tailscale request, or
+  private LAN/Wi-Fi with a password-authenticated session). Unauthenticated requests are blocked
+  (`401`/`403`), buttons are hidden when not signed in, `POST /api/folders/pick` opens only for a
+  signed-in request from this computer (`isLocalRequest`), `POST /api/hook` stays strictly
+  localhost-only (`isLocalRequest`), and spoofed `x-forwarded-for` or `tailscale-user-login`
+  headers on `Host: localhost` are rejected.
 - **Only the person who started it.** Every account on the computer can reach `127.0.0.1`, so the
   API also needs Pleni's key, kept in its settings folder and printed in its address, or the pass a
   device got by signing in with Pleni's password (see Signing in and Server).
-- **Read-only.** Pleni reads; it does not write anywhere on this computer except its own settings
-  file, and, with the opt-in Models page, the model and effort values in Codex's `config.toml` and
-  Claude Code's `settings.json`, and the worker type files in their `agents` folders (see Models),
-  with the opt-in Connect of Answer questions and Plan limits, Pleni's own two hooks or status line
-  in Claude Code's `settings.json` (see Answer questions and Plan limits), and with the opt-in
-  Dispatch Task, only `tasks/<TASK-ID>/assignment.md` in the chosen HQ or project mailbox (see
-  Dispatch Task). It starts no program except the opt-in Open in PowerShell, Roll over, New agent
-  and Bring a cloud session here windows, only when the person clicks for one, the GitHub CLI
-  (`gh`) for the opt-in Live GitHub status, the Codex CLI (`codex cloud list`, never `diff`,
-  `apply` or `exec`) for the opt-in Codex cloud tasks, and, with the opt-in Send messages, one
-  hidden `claude -p` or `codex exec` turn per message the person sends. The only messages it sends
-  are Roll over's two fixed ones and the ones the person types for Send, and the only change it
-  makes elsewhere is a merge on GitHub that the person confirms.
-- **Private by default.** Nothing leaves the computer, except what the opt-in Live GitHub status
-  asks GitHub through `gh`, what the opt-in Codex cloud tasks ask OpenAI through `codex` (with the
-  person's own Codex login, which Pleni never reads), and the page itself for your own signed-in devices (through Tailscale,
-  or over your Wi-Fi with Wi-Fi access). No telemetry, and no network calls of Pleni's own. The page shows short
-  snippets of session text only when `content` is `"snippets"` (the default); `"none"` shows only
-  tool names and states.
+- **Safe writes and spawned programs.** Pleni writes nowhere on this computer except its own
+  settings folder, its own `mailboxes/` folder, and the opt-in edits above (Models, Answer
+  questions hooks, and `tasks/<TASK-ID>/` inside HQ or a project mailbox). File edits in Models
+  and Answer questions back up the original file first and stop if the file changed while the page
+  looked; workspace and task writes go through a temp file and `rename`. Spawned commands use full
+  paths and checked values without a shell, and relay and terminal spawns strip API billing keys
+  (`stripApiKeys`) so workers use local subscriptions instead of pay-per-use API keys.
+- **Private by default.** Nothing leaves the computer, except what opt-in **Live GitHub status**
+  (or the Projects repository picker) asks GitHub through `gh` with the person's own `gh` login,
+  and the page itself for your own signed-in devices (through Tailscale, or over your Wi-Fi with
+  Wi-Fi access). No telemetry, and no network calls of Pleni's own. The page shows short snippets
+  of session text only when `content` is `"snippets"` (the default); `"none"` shows only tool
+  names and states.
 - **Robust to big, live files.** Session files can be gigabytes and are appended while we read them.
   Pleni reads from the end, splits only on `\n` bytes, never parses a line that has no newline yet,
   and treats every field as optional.
@@ -82,27 +81,23 @@ src/config.js           settings: defaults, validation, load/save, folder discov
 src/jsonl.js            safe incremental JSONL reading (tail, head scan, BOM)
 src/sources/claude.js   Claude Code sessions and sub-agents
 src/sources/codex.js    Codex threads and sub-agents
-src/sources/grok.js     Grok sessions
-src/sources/kimi.js     Kimi Code sessions and sub-agents
-src/sources/gemini.js   Gemini CLI sessions and sub-agents
+src/sources/grok.js     Grok sessions and sub-agents
 src/sources/antigravity.js  Antigravity CLI sessions and sub-agents
-src/sources/mailbox.js  optional coordination mailbox (task folders of Markdown files), or an HQ and its project mailboxes
-src/model.js            builds the snapshot the page draws (nodes, edges, events)
+src/sources/mailbox.js  coordination mailbox (task folders of Markdown files), or HQ and its project mailboxes
+src/model.js            builds the snapshot the page draws (Strict Pleni Projects, nodes, edges, events)
 src/repos.js            the GitHub repository of a session's folder, from its git settings (remote address only)
 src/store.js            owns the sources, polls them, caches the snapshot
-src/open.js             Open in PowerShell: a Claude Code session or Codex thread in a new window (opt-in, Windows)
-src/rollover.js         Roll over: a handoff note from a long session, then a new one with its name (opt-in, Windows)
-src/newagent.js         New agent: a new named session in the folder of one on the map (opt-in, Windows)
-src/send.js             Send: one message to an idle session, as a hidden turn of it (opt-in, Windows)
+src/workspace.js        manages ./mailboxes/ (hq + 4 fixed lab boxes) and runs the relay on Windows
+src/folders.js          safe local folder listing and Windows native folder picker dialog
+src/open.js             Open in PowerShell: a Claude Code session or Codex thread in a new window (Windows)
+src/newagent.js         New agent: a new named session in the folder of one on the map (Windows)
+src/send.js             Send: one message to an idle session, as a hidden turn of it (Windows)
 src/answers.js          Answer questions: Claude Code's hooks ask Pleni first; Connect and Disconnect (opt-in)
-src/dispatch.js         Dispatch Task: write tasks/<TASK-ID>/assignment.md in a chosen HQ or project mailbox (opt-in)
-src/github.js           Live GitHub status and Merge, through the GitHub CLI, gh (opt-in)
-src/cloud.js            Codex cloud tasks for the Cloud page, through the Codex CLI, codex (opt-in)
-src/models.js           the Models page: Codex's and Claude Code's models and effort, read always, changed on request (opt-in)
+src/dispatch.js         Dispatch Task and Task Inspector CRUD inside tasks/<TASK-ID>/
+src/github.js           Live GitHub status, repo picker (gh repo list), and Merge through gh (opt-in)
+src/models.js           the Models page: Codex's and Claude Code's models and effort, read always, changed on Save
 src/toml.js             a small TOML reader and one-line editor for src/models.js
-src/usage.js            Usage: tokens used in the last 7 days per tool, and Codex's plan limits, read from session files (read-only)
-src/statusline.js       Plan limits for Claude Code: Connect and Disconnect add and remove Pleni's status line (opt-in)
-src/statusline-script.mjs  the status line script that Connect copies into Pleni's folder as pleni-statusline.mjs
+src/usage.js            Usage: tokens used in the last 7 days per tool, and Codex's plan limits (read-only)
 src/frontmatter.js      a small reader and line editor for the settings block of a Claude Code agent file
 src/demo.js             synthetic, moving demo data (no files needed)
 src/signin.js           signing in from other devices: the password (an scrypt hash), a pass per device, the waits after wrong tries
@@ -114,7 +109,8 @@ public/qr.js            a small QR code maker for the Wi-Fi address (ES module)
 public/styles.css       Plenipo design tokens and page styles
 public/brand/           logos, favicons, mascot
 test/                   node:test suites; fixtures are generated into temp folders
-relay/                  the mailbox relay: a separate Windows PowerShell program (relay/README.md); Pleni never runs it
+mailboxes/              runtime workspace created on startup (gitignored; hq, codex, claude, antigravity, grok)
+relay/                  the mailbox relay: a separate Windows PowerShell program (relay/README.md)
 ```
 
 ## Settings (`src/config.js`)
@@ -130,7 +126,8 @@ export const DEFAULTS = {
   displayName: 'You',                 // the person at the top of the map, max 40 chars
   titles: 'plain',                    // 'plain' | 'military' | 'company'
   content: 'snippets',                // 'snippets' | 'none'
-  groupBy: 'none',                    // 'none' | 'project' (a folder tile between you and its sessions)
+  groupBy: 'project',                 // 'project' | 'none' (Pleni Project tiles from projectList)
+  mapDensity: 'detailed',             // 'detailed' | 'compact' (Map card size)
   toolTiles: false,                   // the Map's AI tools button: a tile for each AI tool, its sessions under it
   window: { activeMinutes: 10, recentHours: 24, staleMinutes: 30 },
   showReviewers: false,               // Codex automatic-review sub-agents
@@ -140,38 +137,44 @@ export const DEFAULTS = {
     claudeDesktop: { enabled: true, root: null },     // null = platform default (see below)
     codex: { enabled: true, root: null },             // null = $CODEX_HOME or ~/.codex
     grok: { enabled: true, root: null },              // null = $GROK_HOME or ~/.grok
-    kimi: { enabled: true, root: null },              // null = $KIMI_CODE_HOME or ~/.kimi-code
-    gemini: { enabled: true, root: null },            // null = $GEMINI_CLI_HOME/.gemini or ~/.gemini
     antigravity: { enabled: true, root: null },       // null = ~/.gemini/antigravity-cli (no environment variable moves it)
-    mailbox: { enabled: false, root: null, planner: null, coordinator: null }, // root: a mailbox or an HQ; planner/coordinator: node key or session name
+    mailbox: { enabled: true, root: null },           // null = built-in ./mailboxes/hq (or custom mailbox / HQ root)
   },
-  people: {},      // { [nodeKey]: { label?: string (≤80), role?: Role, reportsTo?: nodeKey | 'you', watch?: true, answer?: true } }  max 500
-  projects: {},    // { [projectName]: { label?: string (≤80), hidden?: boolean } }  max 200 (renames and hides a folder name on the map; not the Projects page)
+  people: {},      // { [nodeKey]: { label?: string (≤80), role?: Role, reportsTo?: nodeKey | 'project:<name>' | 'you', watch?: true, answer?: true } }  max 500
+  projects: {},    // { [projectName]: { label?: string (≤80), hidden?: boolean } }  max 200 (renames or hides a map tile; not the Projects page)
   projectList: [], // the Projects page: [{ id, name, folders: [{ path, label }], repos: [{ repo, label }] }]  max 50
-  chain: [],       // [{ match, reportsTo: 'you' | name, role: Role | null }]  max 50, first match wins
   remote: { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] }, // hosts and logins: each max 20 entries, lower-cased; lan: Wi-Fi access, true only when set to true; lanAddresses: the chosen Wi-Fi addresses, IPv4 only, the newest 10
-  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false, dispatchTask: false }, // the window buttons, Send, Answer questions, plan limits (the last two set by Connect and Disconnect), and Dispatch Task; each true only when set to true
-  send: { mode: 'read' },                              // what a sent message may do: 'read' | 'edit'
-  answers: { waitMinutes: 10 },                        // how long Pleni holds a question (1-60) before the session asks in its own window
+  actions: { answers: false },        // Answer questions hooks enabled (set by Connect and Disconnect)
+  send: { mode: 'read' },             // what a sent message may do: 'read' | 'edit'
+  answers: { waitMinutes: 10 },       // how long Pleni holds a question (1-60) before the session asks in its own window
   github: { live: false, merge: false, mergeMethod: 'squash' }, // Live GitHub status, the Merge button, 'squash' | 'merge' | 'rebase'
-  codexCloud: { live: false },                         // the Cloud page lists the Codex cloud tasks (codex cloud list); true only when set to true
-  models: { edit: false },                             // the Models page may change Codex's and Claude Code's model settings
-  alerts: { stoppedMinutes: 15 },                      // a watched tile counts as stopped after this long without work
-  rollSoon: { memoryPercent: 70, squeezes: 2, days: 7 }, // "Roll over soon" limits (0-100, 0-100, 0-365); 0 turns one off
-}
+  models: { edit: true },             // the Models page may change Codex's and Claude Code's model settings
+  alerts: { stoppedMinutes: 15 },     // a watched tile counts as stopped after this long without work
+  orchestrator: {                     // OpenAI Planner & Coordinator defaults synced to HQ and lab relays
+    plannerModel: 'gpt-5.4',
+    plannerEffort: 'high',            // 'low' | 'medium' | 'high' | 'xhigh'
+    coordinatorModel: 'gpt-5.4',
+    coordinatorEffort: 'high',        // 'low' | 'medium' | 'high' | 'xhigh'
+  },
+};
 // Role = 'superintendent' | 'coordinator' | 'lead' | 'worker' | 'hidden'
 ```
 
 Exports:
 
 - `configDir(env, platform, home)` and `settingsFile(env, platform, home)`.
+- `ORCHESTRATOR_EFFORTS` (`['low', 'medium', 'high', 'xhigh']`) and `PROJECT_LIMITS` (`{ projects: 50, foldersPerProject: 20, reposPerProject: 20, totalFolders: 100, totalRepos: 100 }`).
 - `cleanSettings(raw)` returns a complete, valid settings object: unknown keys dropped, wrong types
   replaced by defaults, strings trimmed and clipped, numbers clamped (`port` 1024–65535,
   `activeMinutes` 1–240, `recentHours` 1–720, `staleMinutes` 5–1440, `stoppedMinutes` 1–1440), arrays
   de-duplicated, node keys validated with `isNodeKey`, roots must be absolute paths or `null`.
-  `people[key].watch` and `people[key].answer` are kept only when exactly `true`, and so are `actions.*`, `github.live`,
-  `github.merge`, `codexCloud.live` and `models.edit`. `send.mode` is `'edit'` only when it is exactly that, else
-  `'read'`. `answers.waitMinutes` is clamped to 1–60.
+  `groupBy` keeps `'project'` or `'none'`; `mapDensity` keeps `'detailed'` or `'compact'`.
+  `people[key].watch` and `people[key].answer` are kept only when exactly `true`, and so are
+  `actions.answers`, `github.live`, `github.merge`, and `models.edit`. `send.mode` is `'edit'` only
+  when it is exactly that, else `'read'`. `answers.waitMinutes` is clamped to 1–60.
+  `orchestrator` (`cleanOrchestrator(raw)`) validates `plannerModel` and `coordinatorModel` against
+  `/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$/` and `plannerEffort` / `coordinatorEffort` against
+  `ORCHESTRATOR_EFFORTS`.
 - `projectList` (`cleanProjectList(raw)`, also exported) keeps arrays only, at most 50 entries, each
   exactly `{ id, name, folders: [{ path, label }], repos: [{ repo, label }] }`. `id` is a string of
   8–32 lower-case letters and digits (the page makes 12 at random); an entry with a bad or repeated
@@ -182,27 +185,28 @@ Exports:
   `label` is an optional short name for that folder or repository, such as the app it holds:
   clipped to 40 characters like `name`, else `null`. A bad folder or repository is left out, and so
   is a repeated one (the same `path`, or the same `repo` in any case). A project keeps at most 20
-  folders and 20 repositories, and all projects together at most 100 of each (`PROJECT_LIMITS`,
-  also exported), counted in list order; a project with no folder left is dropped. An older entry
-  with one `folder` and one `repo` (`null` or a string) is read as lists of one, with no labels,
-  when it has no `folders` or `repos` list; every save writes the new shape. At these limits the
-  biggest list is about 140 KB, which fits the 256 KB limit of a settings save. This is not the
-  older `projects` map above, which renames and hides a folder name that sessions already have.
+  folders and 20 repositories, and all projects together at most 100 of each (`PROJECT_LIMITS`),
+  counted in list order; a project with no folder left is dropped. An older entry with one `folder`
+  and one `repo` (`null` or a string) is read as lists of one, with no labels, when it has no
+  `folders` or `repos` list; every save writes the new shape. At these limits the biggest list is
+  about 140 KB, which fits the 256 KB limit of a settings save. This is not the older `projects` map
+  above, which renames or hides a map tile.
 - `loadSettings(file)` returns `{ settings, file, error }` and never throws (a missing file gives
   defaults and no error; a broken file gives defaults and an `error` string).
 - `saveSettings(settings, file)` writes `cleanSettings(settings)` atomically (temp file, then rename),
   creating the folder.
 - `renameWithRetry(from, to)` renames, trying again up to 5 times when Windows answers `EPERM`,
-  `EACCES` or `EBUSY` (a virus scanner or sync tool holding the file). The key file uses it too.
-- `resolveRoots(settings, env, platform, home)` returns `{ claude, claudeDesktop, codex, grok, kimi,
-  gemini, antigravity, mailbox }` absolute paths or `null`. Defaults: `claude` = `$CLAUDE_CONFIG_DIR` or
-  `~/.claude`; `codex` = `$CODEX_HOME` or `~/.codex`; `grok` = `$GROK_HOME` or `~/.grok`; `kimi` =
-  `$KIMI_CODE_HOME` or `~/.kimi-code`; `gemini` = `.gemini` inside `$GEMINI_CLI_HOME` (which names
-  the home folder that holds `.gemini`, not `.gemini` itself) or `~/.gemini`; `antigravity` =
-  `~/.gemini/antigravity-cli` (no environment variable moves it); `claudeDesktop` =
-  `%APPDATA%\Claude` on Windows, `~/Library/Application Support/Claude` on macOS,
-  `~/.config/Claude` elsewhere; `mailbox` only when set.
-- `isNodeKey(s)`: `/^(claude|codex|grok|kimi|gemini|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/`, `you`,
+  `EACCES` or `EBUSY` (a virus scanner or sync tool holding the file). The key file and workspace
+  writes use it too.
+- `resolveRoots(settings, env, home, platform, defaultMailbox)` returns `{ claude, claudeDesktop,
+  codex, grok, antigravity, mailbox }` absolute paths or `null`. Defaults: `claude` =
+  `$CLAUDE_CONFIG_DIR` or `~/.claude`; `codex` = `$CODEX_HOME` or `~/.codex`; `grok` =
+  `$GROK_HOME` or `~/.grok`; `antigravity` = `~/.gemini/antigravity-cli` (no environment variable
+  moves it); `claudeDesktop` = `%APPDATA%\Claude` on Windows,
+  `~/Library/Application Support/Claude` on macOS, `~/.config/Claude` elsewhere; `mailbox` =
+  explicit `sources.mailbox.root` if set, else `defaultMailbox` (the built-in `./mailboxes/hq`
+  workspace root) when `sources.mailbox.enabled` is true.
+- `isNodeKey(s)`: `/^(claude|codex|grok|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/`, `you`,
   `relay`, `mailbox:<task id>/W<n>`, or `project:<name>` (name 1–120 chars, no control characters). In
   an HQ (see Mailbox), a project mailbox's relay is `relay:<box>` and its worker runs
   `mailbox:<box>:<task id>/W<n>`, where `<box>` is the project's id (`/^[a-z0-9][a-z0-9-]{0,39}$/`,
@@ -248,9 +252,9 @@ All sources return sessions in this common shape:
 
 ```js
 Session = {
-  platform: 'claude' | 'codex' | 'grok' | 'kimi' | 'gemini' | 'antigravity',
+  platform: 'claude' | 'codex' | 'grok' | 'antigravity',
   key: string,              // 'claude:<sessionId>' | 'claude:<sessionId>/<agentId>' | 'codex:<threadId>' | …
-                            // | 'gemini:<sessionId>' | 'gemini:<sessionId>/<agentId>'
+                            // | 'grok:<sessionId>'
                             // | 'antigravity:<conversationId>' (a helper too)
   id: string,               // session or thread id
   parentKey: string | null, // who started it, if anyone
@@ -297,8 +301,7 @@ Each source also exports `detail(key, since)` for the side drawer: up to 200 rec
 text: string | null }` (`text` ≤2000 chars and only with snippets; thinking text is never returned,
 only the fact that the model was thinking) and a `next` cursor (a byte offset) for the following
 poll. A source may also answer `reset: true`: its `events` are then the whole recent list, and the
-page shows them in place of what it had (the Gemini CLI reader does this, because Gemini CLI writes a
-message again whenever it changes, and so does the Antigravity CLI reader, because Antigravity CLI
+page shows them in place of what it had (the Antigravity CLI reader does this, because Antigravity CLI
 writes a step again when it changes and the whole transcript again when it squeezes old history).
 
 ### Claude Code (`src/sources/claude.js`)
@@ -419,117 +422,24 @@ export function createCodexSource({ root, settings, now = Date.now })
   child. Use `other: 'codex:<threadId>'` when the thread id is known, else `path:<agent_path>`.
 - Paths: strip a leading `\\?\`; compare paths case-insensitively on Windows.
 
-### Grok (`src/sources/grok.js`) and Kimi Code (`src/sources/kimi.js`)
-
-The same contract as the Codex reader (`createGrokSource` / `createKimiSource`, `poll()` and
-`detail()`), with keys `grok:<session id>` and `kimi:<session id>[/<agent id>]`.
-
-- **Grok** keeps one folder per session in `<root>/sessions/<url-encoded working folder>/<id>/`:
-  `summary.json` (id, working folder, generated title, model, effort, last active time),
-  `events.jsonl` (turns, phases, tools started and completed, permission requested and resolved),
-  `chat_history.jsonl` and `updates.jsonl`. An unresolved permission request is a `needs` of kind
-  `'permission'`.
-- **Kimi Code** keeps `<root>/sessions/wd_<folder>_<hash>/session_<id>/state.json` (title, working
-  folder, times, and the session's agents: `main` plus sub-agents `agent-0`, `agent-1`, …) and an
-  event log per agent, `agents/<agent id>/wire.jsonl` (prompts, turns, messages, model requests,
-  usage, permission and plan mode). Sub-agents hang under the main agent with `spawned: true`.
-
-### Gemini CLI (`src/sources/gemini.js`)
+### Grok (`src/sources/grok.js`)
 
 ```js
-export function createGeminiSource({ root, settings, now = Date.now })
+export function createGrokSource({ root, settings, now = Date.now })
 // -> { poll(): { ok, error, root, sessions: Session[] }, detail(key, since) }
 ```
 
-Read-only, like Grok and Kimi Code: no button in Pleni opens, sends to, rolls over, answers or
-changes a Gemini CLI session. These are the files of Gemini CLI 0.66, as its source code describes
-them.
+Read-only, with keys `grok:<session id>`. Grok keeps one folder per session in
+`<root>/sessions/<url-encoded working folder>/<id>/`:
 
-- **Where:** `<root>/tmp/<project>/chats/session-<YYYY-MM-DDTHH-MM>-<first 8 of the id>.jsonl`, one
-  per session. Version 0.38 and older wrote one `session-….json` object instead (`{ sessionId,
-  projectHash, startTime, lastUpdated, messages, summary?, kind? }`): it is read whole, when it is
-  at most 16 MB, and again when it changes. A helper's log is `chats/<session id>/<agent id>.jsonl`,
-  and its metadata says `kind: 'subagent'`. The listing is refreshed every 30 s, and at once for the
-  helper folder of a session that moved. It keeps files changed within `recentHours`: the newest
-  300 sessions, and up to 50 helpers for each, 600 logs in all.
-- **The working folder** is not in the session. `<root>/tmp/<project>/.project_root` (at most 4 KB,
-  trimmed, an absolute path) names it; else `<root>/projects.json` does (`{ projects: { "<folder>":
-  "<project>" } }`, read the other way round). An older project folder is named by the SHA-256 of
-  its working folder (64 hex digits): the `projects.json` folder with that hash, which the
-  metadata's `projectHash` can also name. A helper with none takes its session's.
-- **Copies:** an older hash-named project folder may hold copies of the same sessions. Each key shows
-  once: the copy with the newest `lastUpdated` (or, without one, the newest record time), and on a
-  tie the newest file.
-- **Reading a log:** the first line is the metadata (`{ sessionId, projectHash, startTime,
-  lastUpdated, kind?, directories? }`), read with `readHeadLine`. The id comes from there, never from
-  the file name. Each later line is one of these:
-  - a message (with a string `id`). The same id again later is a newer copy of it: the newest copy
-    wins, in the place where the first copy came;
-  - `{ $set }`, merged into the metadata (`lastUpdated`, `summary`, `sessionId`, `kind`;
-    `memoryScratchpad` and `directories` are never kept). An older `messages` key gives the whole
-    list;
-  - `{ $rewindTo: <id> }`: that message and every one after it go. When the message lies before the
-    part that was read, all of that part goes;
-  - `{ $patch }`: `id` with fields changes those fields of that message (tool calls are matched by
-    their own id); `updates` does the same for each message it names (a list of `{ id, … }`), or
-    gives more fields for `id`; `removeIds` takes messages out; `orderIds` puts the messages it
-    names in its order, and the others keep their places. A message that was not read is left alone.
-
-  A line that does not parse is skipped, and a half-written last line waits for its newline. Logs
-  are tailed like Kimi Code's: about the last 4 MB at first, and near the end again after 16 MB of
-  backlog. A log read from its middle gets its first prompt and a model from its first 2 MB, once.
-  At most 5000 messages are kept per log, each cut short (1000 characters of text, and no tool
-  results).
-- **Messages** are `{ id, timestamp, type, content, displayContent? }`, with `type` `user`,
-  `gemini`, `info`, `error` or `warning`. A `gemini` message may have `toolCalls` (`{ id, name,
-  args, result?, status, timestamp, displayName?, description? }`), `thoughts`, `tokens` and
-  `model`. `content` is text, or Gemini parts (`{ text }`, `{ functionCall }`, `{ functionResponse }`);
-  `displayContent` is what the person typed, which Pleni shows first. The `thoughts` list and any part
-  with `thought: true` are the model thinking: never kept or shown, only the fact that it thought. A
-  tool call's `description` is the tool's own long description, so only its `args` give the detail.
-  A `user` message whose parts hold a `functionResponse` is tool results going back to the model,
-  not the person. User text that starts with `/`, `?`, `<session_context>` or `<hook_context>` is a
-  command, help or added context, not the person either.
-- **Keys:** `gemini:<session id>` (a lower-case UUID), and `gemini:<session id>/<agent id>` for a
-  helper (kind `agent`, `spawned`, its parent the session). An id that does not fit `isNodeKey` is
-  skipped. A log beside the sessions whose metadata says `subagent` names no parent, so it shows as
-  a helper on its own.
-- **Turns,** in message order: the person's prompt, or tool results going back to the model, starts
-  a turn or keeps it going. A `gemini` message with a tool call that is `validating`, `scheduled`,
-  `executing` or `awaiting_approval` keeps it going, with those calls open. One whose calls all
-  ended keeps it going too, since their results go back to the model, unless every call was
-  `cancelled` (the turn was stopped) or a helper's `complete_task` call succeeded (it handed back its
-  result). A `gemini` message with no tool calls (and no function calls in its parts) ends the
-  turn, and an `error` message ends it with an error. `info` and `warning` messages and commands
-  change nothing.
-- **Status:** **working** while a turn is going and `lastAt` is within `staleMinutes`, else
-  **idle**; **error** when the turn ended with an error; for a helper, **done** when its turn ended,
-  or when the session that started it has no tool call still open and wrote something after the
-  helper's last word; **ready** when the turn ended within `activeMinutes`; else **idle**. A session
-  whose helper is working is working too (only ready and idle are lifted).
-- **Needs you:** a tool call that has been `awaiting_approval` for at least 2 seconds (approval
-  rules answer most calls at once) gives `needs: { kind: 'permission', text, at }`, with `text`
-  "Asks to use <tool>: <detail>" only with snippets. It stays until the call is answered or the turn
-  ends.
-- **The other fields:** `title` is the metadata's `summary`, else the first prompt (≤120 chars),
-  and only with snippets, because both are session text (`titleSource` `summary` or `first-prompt`).
-  `model` is the newest `gemini` message's `model`. `effort`, `branch` and `entrypoint` are null.
-  `startedAt` is `startTime`. `lastAt` is the newest time of a message, tool call or thought;
-  `lastUpdated` counts only when there is none, because it can change when nothing happened in the
-  session. `lastText` is the newest reply's text. `activity`, while working, is the newest open tool
-  call by its `displayName`, with a detail from its `args`.
-- **Links:** a helper's start is a **down** link on its session (label: the helper's title), and its
-  end an **up** link (label: its last reply); labels only with snippets.
-- **Detail:** the last 2 MB of the log (an older `.json` file whole), read the same way, so each
-  message shows once: the person's
-  prompts (`user`), replies (`assistant`), one `thinking` mark for a reply that thought, each tool
-  call (`tool`, by `displayName`, with its detail) and how it ended (`result`, or `error` with the
-  error or "Stopped" for a cancelled call), tool results from `functionResponse` parts that no call
-  showed, and `error` messages. Every answer is the whole recent list, with `reset: true`. When a
-  `.jsonl` log has not grown since `since` (its size), the answer is `{ events: [], next: since }`.
-- **Never opened:** Pleni reads only `tmp/*/chats/**`, `tmp/*/.project_root` and `projects.json`,
-  so never `oauth_creds.json`, `google_accounts.json`, `gemini-credentials.json`, `settings.json`,
-  `trustedFolders.json` or any `.env` file.
+- `summary.json`: working folder (`info.cwd`), generated title (or manual `agent_name`), model,
+  reasoning effort, timestamps, `session_kind`, `parent_session_id`, and `head_branch`.
+- `events.jsonl` and `updates.jsonl`: turns, phases, streamed chunks, tool calls started and
+  completed, permission requests, and `ask_user_question` / `exit_plan_mode` waits (`needs`).
+- Sub-agents: `<session>/subagents/<id>/meta.json` (`child_session_id`, `parent_session_id`,
+  `description`, `started_at`, `completed_at`, `status`). Each child is a session of its own under
+  `sessions/`, shown with `kind: 'agent'` and `spawned: true` under its parent (`down` link on
+  start, `up` link when done or in error; a working child keeps a ready or idle parent `working`).
 
 ### Antigravity CLI (`src/sources/antigravity.js`)
 
@@ -538,11 +448,11 @@ export function createAntigravitySource({ root, settings, now = Date.now })
 // -> { poll(): { ok, error, root, sessions: Session[] }, detail(key, since) }
 ```
 
-Read-only, like Grok, Kimi Code and Gemini CLI: no button in Pleni opens, sends to, rolls over,
-answers or changes an Antigravity CLI session. Antigravity CLI (`agy`, version 1.4.12) is not open
-source. Its documentation gives where its files are, the transcript's path, and its tools and their
-arguments; the fields of a transcript's lines and of the cache and history files come from notes by
-others who read the files, so every field is read as optional.
+Read-only, like Grok: no button in Pleni opens, sends to, answers or changes an Antigravity CLI
+session. Antigravity CLI (`agy`, version 1.4.12) is not open source. Its documentation gives where
+its files are, the transcript's path, and its tools and their arguments; the fields of a
+transcript's lines and of the cache and history files come from notes by others who read the files,
+so every field is read as optional.
 
 - **Where:** `<root>` is `~/.gemini/antigravity-cli` (on Windows, `%USERPROFILE%\.gemini\antigravity-cli`).
   No environment variable moves it, so only Settings can. Each conversation has a folder
@@ -577,7 +487,7 @@ others who read the files, so every field is read as optional.
     not move `lastAt`. An `ERROR_MESSAGE` step is an error.
   - A transcript names no model and holds no token counts. A line that does name a `model` is
     believed.
-- **Reading a transcript:** tailed like Gemini CLI's logs: about the last 4 MB at first, and near the
+- **Reading a transcript:** Pleni reads only the tail: about the last 4 MB at first, and near the
   end again after 16 MB of backlog. A line that does not parse is skipped, and a half-written last
   line waits for its newline. When Antigravity CLI squeezes old history it writes the file again.
   When the file got smaller, was replaced, or was written again in place (the 64 bytes just before
@@ -694,8 +604,8 @@ others who read the files, so every field is read as optional.
 
 ### Mailbox (`src/sources/mailbox.js`)
 
-An optional folder that two agents use to coordinate through Markdown files: a **planner** assigns
-work and a **coordinator** reports back.
+A coordination folder that agents use through Markdown files: a **planner** assigns work and a
+**coordinator** reports back.
 
 ```
 <root>/QUEUE.md (or CODEX-QUEUE.md)   planner-owned queue and log
@@ -706,24 +616,23 @@ work and a **coordinator** reports back.
 <root>/tasks/<taskId>/status.md       coordinator; holds "**Current state:** <STATE>"
 <root>/tasks/<taskId>/questions.md    coordinator; "## Q<n> — <time> — BLOCKING|NON-BLOCKING"
 <root>/tasks/<taskId>/handoff.md      coordinator
-<root>/tasks/<taskId>/workers/W<n>.run.json, W<n>-report.md   optional worker runs; tool names the AI tool the run used, such as claude, codex or gemini (none means claude), and session_id its session
+<root>/tasks/<taskId>/workers/W<n>.run.json, W<n>-report.md   optional worker runs; tool names the AI tool (claude, codex, grok, antigravity; none means claude), and session_id its session
 <root>/NEEDS-<NAME>.md                optional notes for the person, such as NEEDS-ADA.md
-<root>/.relay/coordinator.json        optional: { tool?, session_id, follow_name?, ... } of the coordinator's session; tool is claude (also when missing), codex or gemini
-<root>/.relay/codex.json              optional: { thread_id, mail_name?, follow_name?, ... } of the planner's Codex thread, if the relay wakes it (Pleni reads thread_id for the orchestrator only in an HQ, and mail_name in every mailbox)
+<root>/.relay/coordinator.json        optional: { tool?, session_id, follow_name?, ... } of the coordinator's session; tool is claude (also when missing) or codex
+<root>/.relay/codex.json              optional: { thread_id, follow_name?, ... } of the planner's Codex thread (Pleni reads thread_id for the orchestrator in an HQ)
 <root>/.relay/state.json, relay.lock, PAUSE, STOP   optional relay state
 <root>/.relay/alerts.md               optional: the relay's alerts for the person
-<root>/.relay/agents.json             optional: the agents the relay wakes for their mail, by name key: { name, tool?, session_id?, thread_id?, ... }; tool is claude, codex or gemini (none means codex)
-<root>/mail/<name key>/name.txt       optional agent mail (relay/bin/agent-mail.ps1): the agent's name
-<root>/mail/<name key>/new/*.md       its unread messages; read/*.md the ones it has read
-<root>/bin/relay-settings.json        the relay's settings; Pleni reads only owner_name, the person's mail name, and role and projects (an HQ)
+<root>/bin/relay-settings.json        the relay's settings; Pleni reads role and projects for an HQ
 ```
 
-The relay that writes `.relay/` and starts the worker runs is the separate program in `relay/`
-(`relay/README.md`; the mailbox rules are in `relay/PROTOCOL.md`). Pleni only reads what it writes.
+The relay that writes `.relay/` and starts the worker runs is the separate Windows PowerShell
+program in `relay/` (`relay/README.md`; the mailbox rules are in `relay/PROTOCOL.md`). Pleni
+copies its files into `./mailboxes/` through `src/workspace.js`, and reads what it writes through
+`src/sources/mailbox.js`.
 
 ```js
 export function createMailboxSource({ root, settings, now = Date.now, hq = false })
-// -> { poll(): MailboxState, mail({ keys, all }) }
+// -> { poll(): MailboxState }
 MailboxState = {
   ok, error, root, name,
   tasks: [{ id, title, state, updatedAt, attention: ('question' | 'review')[], workers: [{ id, state, model, startedAt, finishedAt, worktree, tool, sessionId }] }],
@@ -732,16 +641,11 @@ MailboxState = {
   events: [{ at, dir: 'down' | 'up', taskId, file, title }],   // newest first, max 300
   notes: [{ file, count, at, text }],                            // one entry per NEEDS-<NAME>.md
   relay: null | {
-    running, paused, halted, coordinatorKey,                     // coordinatorKey = '<tool>:<session_id>' (claude, codex or gemini), else null
+    running, paused, halted, coordinatorKey,                     // coordinatorKey = '<tool>:<session_id>' (claude or codex), else null
     lastAt, pausedAt, haltReason,                                // times are null when unknown
     alerts: null | { count, at, text },                          // from .relay/alerts.md
-    wakes: [{ key, name, at, endAt, running, count }],           // its mail wakes, newest first, at most 30
-    plannerKey,                                                  // only with hq: 'codex:<thread_id>' from .relay/codex.json, or null
-  },
-  mail: null | {                                                 // null without a mail folder
-    owner,                                                       // owner_name from bin/relay-settings.json, else null
-    agents: [{ key, name, unread, since, wakes, threadId, tool, sessionKey }],  // by key, at most 50
-    messages: [{ to, from, fromName, at, unread, text, fromBox? }],  // newest first, at most 300
+    wakes: [{ key, name, at, endAt, running, count, planner, threadId }], // with hq: orchestrator wakes from codex_dispatches, newest first, max 30
+    plannerKey?,                                                 // only with hq: 'codex:<thread_id>' from .relay/codex.json, or null
   },
 }
 ```
@@ -762,10 +666,11 @@ MailboxState = {
   handoff is newer than its newest review. Finished tasks get none.
 - Task ids must match `/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/`. Files may start with a UTF-8 BOM.
 - `relay.running` is true when `.relay/relay.lock` names a process that is alive. `paused` is true
-  with a `PAUSE` file, `halted` with a `STOP` file or a non-empty `halt` text in `state.json` (the
-  relay sets it when it stops sending, such as after repeated failures; `haltReason` is that text, ≤300 chars, only with snippets).
-  `lastAt` is when `state.json` was last written: the relay rewrites it on every pass, even while
-  paused, so it shows the relay is still going. `pausedAt` is when the `PAUSE` file was made.
+  with a `PAUSE` file or `state.paused === true`, `halted` with a `STOP` file, `state.halted === true`,
+  or a non-empty `halt` text in `state.json` (the relay sets it when it stops sending, such as
+  after repeated failures; `haltReason` is that text, ≤300 chars, only with snippets). `lastAt` is
+  when `state.json` was last written: the relay rewrites it on every pass, even while paused, so it
+  shows the relay is still going. `pausedAt` is when the `PAUSE` file was made.
 - Notes for the person: `NEEDS-<NAME>.md` files at the root (the name is 1–61 letters, digits, `_`
   or `-`). The relay's `.relay/alerts.md` is read the same way. Each heading (`#` to `###`) or
   top-level list item (`-`, `*` or `+`, at most one space in) whose text starts with a time stamp
@@ -774,54 +679,25 @@ MailboxState = {
   marks (≤300 chars, only with snippets, else `null`).
 - With `hq` (an HQ, below), the relay also names the orchestrator: `plannerKey` is `codex:<thread_id>`
   from `.relay/codex.json` (the relay keeps `thread_id` current when it follows a newer thread with
-  the same name), and `wakes` also holds the turns that woke the orchestrator for new items in HQ or
-  a project, from `state.json` `codex_dispatches` (`state`, `items`, `started_utc`, `finished_utc`,
-  `thread_id`): `{ key: null, name: null, at, endAt, running, count, planner: true, threadId }`. A
-  turn that never reached the thread (`failed` or `abandoned`) is left out. A lone mailbox has
-  neither.
-- Agent mail: agents send each other messages by name with the relay's `agent-mail.ps1`
-  (`relay/README.md`). A name's **key** is its folder name: the name in small letters, each run of
-  other marks one `-` (`Sergeant Ada` → `sergeant-ada`); keys match `/^[a-z0-9][a-z0-9-]{0,99}$/`.
-  A message is one file, `<yyyyMMdd-HHmmss-fff UTC>-<sender's key>-<6 hex>.md` (a copy moved to
-  `read/` under a taken name gets `-<4 hex>` more), holding `From:`, `To:` and `Sent:` lines, a
-  blank line, then the text. The relay's `agent-mail.ps1` also writes a `Box: <id>` line when a message
-  comes from another mailbox of an HQ (the sender's box: `hq` or a project's id), and a `Hop: <n>`
-  line in a turn the relay started for mail; both are head lines, never text. A message never changes once it is there; reading it only moves it
-  from `new/` to `read/`. So each message file is read once (its first 80 KB). Each agent's `new/`
-  is listed on every poll; `read/` and `mail/` again when their own times move, when a message left
-  `new/`, and at least every 10 s (a folder's times can stay the same for a while after a change). `agents` are the mail folders
-  plus the agents in `.relay/agents.json`: `name` from `name.txt` (≤1 KB), else from
-  `agents.json`; `unread` counts every file in `new/`, `since` is the oldest one's time; `wakes` is
-  true when the relay wakes it. `tool` is the AI tool of the session it wakes, from the entry's
-  `tool` (trimmed, small letters; none or empty means `codex`, so a mailbox from before tools came
-  reads as it always did; a made-up one is clipped to 20 characters), and `sessionKey` is that
-  session's tile key, `<tool>:<id>`, for `claude`, `codex` and `gemini`, else `null` (a tool Pleni
-  does not know is never a session). A Claude Code or Gemini CLI agent's id is its `session_id`; a
-  Codex agent's is `thread_id` (kept current when the relay follows a newer thread with the same
-  name), else `session_id`. `threadId` is the Codex thread (`null` for any other tool, and for a
-  Codex agent without one). `.relay/codex.json`'s `mail_name` adds the planner as an agent under
-  its mail name's key (`Orchestrator` → `orchestrator`, made as `agent-mail.ps1` makes a key) with
-  `wakes: true`, `tool: 'codex'` and its `thread_id`, unless an agent in `agents.json` already has
-  that key. `messages` are the newest 100
-  unread and the newest 30 read for each agent, unread ones first when there are more than 300:
-  `to` is the folder's key, `from` the sender's key (from the file name), `fromName` the `From:`
-  line (≤80 chars), `at` the time in the file name, `text` the message after the head (≤1000
-  chars, line breaks kept, only with snippets, else `null`), and `fromBox` the `Box:` line when it
-  is a box id (1 to 40 small letters, digits or hyphens, starting with a letter or digit; any other value is
-  ignored), else the key is not there. A file without a head is all text.
+  the same name), and `wakes` holds the turns that woke the orchestrator for new items in HQ or
+  a child mailbox, from `state.json` `codex_dispatches` (`state`, `items`, `started_utc`,
+  `finished_utc`, `thread_id`): `{ key: null, name: null, at, endAt, running, count, planner: true,
+  threadId }`. A turn that never reached the thread (`failed` or `abandoned`) is left out. A lone
+  mailbox has neither.
 
-### HQ: one folder that lists project mailboxes
+### HQ: one folder that lists project and lab mailboxes
 
-The relay can run several projects with one planner, the **orchestrator** (`relay/README.md`, "Run
+The relay can run several mailboxes with one planner, the **orchestrator** (`relay/README.md`, "Run
 several projects (HQ)"). **HQ** is a mailbox whose `bin/relay-settings.json` has `"role": "hq"` and
-`"projects": [{ "id", "name", "mailbox" }]`. Each **project mailbox** is a normal mailbox with its own
-relay and coordinator (its settings may hold `hq_dir`, which Pleni does not need). HQ's relay alone
-wakes the orchestrator, HQ's enrolled Codex thread (`.relay/codex.json`), for new items in HQ or any
-project. `sources.mailbox.root` stays one folder: a lone mailbox, as always, or an HQ.
+`"projects": [{ "id", "name", "mailbox" }]`. Each listed **child mailbox** is a normal mailbox with
+its own relay and coordinator (its settings may hold `hq_dir`, which Pleni does not need). HQ's relay
+alone wakes the orchestrator, HQ's enrolled Codex thread (`.relay/codex.json`), for new items in HQ
+or any child mailbox. `sources.mailbox.root` stays one folder: a lone mailbox, a custom HQ, or the
+built-in `./mailboxes/hq` workspace (`FIXED_LAB_BOXES` in `src/workspace.js`).
 
 ```js
-export function createMailboxesSource({ root, settings, now = Date.now, platform = process.platform })
-// -> { poll(): MailboxState & { hq }, mail({ keys, all }) }
+export function createMailboxesSource({ root = null, settings = null, now = Date.now, platform = process.platform } = {})
+// -> { poll(): MailboxState & { hq } }
 hq = null | {                                 // null for a lone mailbox
   projects: [{ id, name, mailbox: MailboxState }],   // in HQ's order; each mailbox read on its own
   skipped: [{ entry, id, why }],              // entries Pleni does not read, with a plain reason
@@ -831,11 +707,11 @@ export function readHqProjects(root, { platform = process.platform, relaySetting
 ```
 
 - The store's `mailbox` source is `createMailboxesSource`. It reads the folder with one
-  `createMailboxSource` (with `hq: true` when the folder is an HQ), and, in an HQ, each project
-  mailbox with one more, kept while the project stays listed. A project mailbox that is missing or
-  cannot be read gives that project's `ok: false` and `error` ("Pleni could not find the mailbox
-  folder."); HQ and the other projects go on. `relay-settings.json` is read again only when its size
-  or times move, so a changed list shows on the next poll.
+  `createMailboxSource` (with `hq: true` when the folder is an HQ), and, in an HQ, each listed
+  mailbox with one more, kept while the entry stays listed. A mailbox that is missing or cannot be
+  read gives its `ok: false` and `error` ("Pleni could not find the mailbox folder."); HQ and the
+  other mailboxes go on. `relay-settings.json` is read again only when its size or times move, so a
+  changed list shows on the next poll.
 - `readHqProjects` gives `null` unless `role` is `hq` (any case, as the relay reads it). It checks
   each entry the way the relay does, in order: an object; an `id` of 1–40 small letters, digits or
   `-`, starting with a letter or digit, not `hq` and not taken; a `mailbox` that is a full path (on
@@ -843,47 +719,43 @@ export function readHqProjects(root, { platform = process.platform, relaySetting
   characters, with no control character, quote, backtick or one of `% ! ^ & | < > * ?`, that is not
   HQ itself, does not hold HQ, is not inside HQ's own `tasks`, `mail`, `bin`, `tests`, `templates`
   or `.relay` folders, and is not taken. Paths are compared without case on Windows and macOS. HQ's
-  `projects` folder is fine: the relay's `-NewProject` makes projects there. A folder that is not
-  there is kept (it is that project's error). Pleni reads at most 20 projects. `name` has control
-  characters turned into spaces, is trimmed and clipped to 80 characters, and is the id when empty.
-  A skipped entry gets a plain `why` and no folder path.
-- `mail()` gives the Mail page HQ's mail and every project's, newest first, at most 100, each message
-  with `box` (`'hq'` or the project's id) and `boxName`; a project's message ids start with
-  `<id>:`. A message that came from another mailbox also has `fromBox` (the `Box:` line). A lone mailbox's messages keep their shape.
+  `projects` folder is fine: the relay's `-NewProject` makes projects there, and `src/workspace.js`
+  registers the four fixed lab mailboxes (`codex`, `claude`, `antigravity`, `grok`). A folder that
+  is not there is kept (it is that mailbox's error). Pleni reads at most 20 listed mailboxes. `name`
+  has control characters turned into spaces, is trimmed and clipped to 80 characters, and is the id
+  when empty. A skipped entry gets a plain `why` and no folder path.
 
 ## Snapshot (`src/model.js`)
 
 ```js
-export function buildSnapshot({ now, settings, claude, codex, grok, kimi, gemini, antigravity, mailbox, dismissed, actions, asks, demo })  // any source may be null
+export function buildSnapshot({ now, settings, claude = null, codex = null, grok = null, antigravity = null, mailbox = null, dismissed = null, actions = null, asks = null, demo = false } = {})
 Snapshot = {
   version: 1, now,
   demo: boolean,   // true only in the demo, where the Projects page offers no New, Edit or Delete
-  sources: { claude: SourceInfo, codex: SourceInfo, grok: SourceInfo, kimi: SourceInfo, gemini: SourceInfo, antigravity: SourceInfo, mailbox: SourceInfo | null },
-  nodes: Node[], edges: Edge[], events: Event[], counts: { working, ready, idle, done, error, total },
+  sources: { claude: SourceInfo, codex: SourceInfo, grok: SourceInfo, antigravity: SourceInfo, mailbox: SourceInfo | null },
+  nodes: Node[], edges: Edge[], events: Event[], counts: { working, ready, idle, done, error, needs, total },
   attention: [{ id: '<key>|<kind>', key, kind, text, at }],  // at is 0 when unknown
-  tasks: null | [MailboxState['tasks'][number] & { box, boxName }],  // every mailbox's; box and boxName: 'hq' and 'HQ' or a project's id and name in an HQ, else null
-  boxes?: [{ id, name, root: null, error, project }],  // only for an HQ: HQ first ({ id: 'hq', name: 'HQ' }), then each project mailbox; error: why Pleni cannot read it, else null; project: the name of its tile (null for HQ); never a folder path
-  mail: null | { name, unread, lastAt },  // agent mail: the person's mail name, their new mail, the newest message's time
+  tasks: null | [MailboxState['tasks'][number] & { box, boxName }],  // every mailbox's; box and boxName: 'hq' and 'HQ' or a mailbox's id and name in an HQ, else null
+  boxes?: [{ id, name, root: null, error, project }],  // only for an HQ: HQ first ({ id: 'hq', name: 'HQ' }), then each listed mailbox; error: why Pleni cannot read it, else null; project: linked project tile name or null; never a folder path
   hiddenSessions: [{ key, title, platform, kind }],  // recent sessions with Role "Hide it": off the map, named in Settings
   projects: [{ id, name, folders: [{ label }], repos: [{ repo, label }] }],  // the Projects page, in projectList order; each folder's short name only, never a folder path (the paths stay in settings)
-  actions: { openTerminal: boolean, rollover: boolean, newAgent: boolean, teleport: boolean, send: boolean, answers: boolean, dispatchTask: boolean },  // the page may show each button (window buttons and Send: setting on, Pleni on Windows; answers: on any system; dispatchTask: setting on, false in demo)
+  actions: { openTerminal: boolean, newAgent: boolean, send: boolean, answers: boolean, dispatchTask: boolean },  // the page may show each button (window buttons and Send: Pleni on Windows and not demo; answers: setting on any system; dispatchTask: false in demo)
   asks: Ask[],  // the questions Pleni holds for the person (src/answers.js), oldest first
-  codexCloud: { live: boolean },  // settings.codexCloud.live: the Cloud page lists Codex cloud tasks only while it is true
   toolTiles: boolean,  // settings.toolTiles: the Map's AI tools button is pressed, and the tree has tool tiles
+  mapDensity: 'detailed' | 'compact',  // settings.mapDensity: detailed or compact Map tiles
 }
 SourceInfo = { enabled, ok, error, count }
 Node = {
-  key, parent, platform: 'human' | 'group' | 'claude' | 'codex' | 'grok' | 'kimi' | 'gemini' | 'antigravity' | 'relay',
+  key, parent, platform: 'human' | 'group' | 'claude' | 'codex' | 'grok' | 'antigravity' | 'relay',
   kind: 'person' | 'project' | 'tool' | 'relay' | 'session' | 'agent' | 'reviewer',
   title, subtitle, rank, role, tier: 'senior' | 'junior' | null,
   model, modelLabel, effort, status, startedAt, lastAt, activity, lastText,
+  needs,    // session needs ({ kind, text, at } with text gated by snippets), else null
   workerType, chosen, // a Claude Code sub-agent's type, and whether its model and effort were chosen for it (Session); else null
-  project, entrypoint, hidden, archived,
-  projectIds, // ids of the Projects page projects whose folder holds the session's folder, in projectList order; [] for every node that is not a session (you, project tiles, the relay) and for a mailbox worker run (`mailbox:` key)
+  project, projectLabel, entrypoint, hidden, archived, named, placement, // placement: 'manual' | 'auto' | null
+  projectIds, // ids of the Projects page projects whose folder holds the session's folder, in projectList order; [] for non-sessions and mailbox worker runs (`mailbox:` keys)
   memory,   // main Claude Code session or Codex thread: { used, size, percent, squeezes, squeezesAtLeast, squeezedAt }, else null
-  rollSoon, // plain reasons it is due for a roll over ('Memory 87% full', 'Squeezed 3 times', '9 days old'), else null
   github,   // 'owner/name' of the GitHub repository the session works in (src/repos.js), else null
-  mail,     // agent mail: { name, unread, since, wakes, toYou } for a tile with a mail name, else null
   watched,  // true for a session or a relay whose people[key].watch is true
   answering, // true for a main Claude Code session whose people[key].answer is true
 }
@@ -894,90 +766,76 @@ Ask = { id, key, on /* the tile it shows on: key, or 'you' when the session is n
         tool?: string, detail?: string }                                                              // permission
       // the words are there only when content is 'snippets'
 Edge = { from, to, kind: 'spawn' | 'mailbox' | 'message' | 'contains', lastDown, lastUp, downLabel, upLabel, active: 'down' | 'up' | 'both' | null }
-Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'mail' | 'wake' | 'error', from, to, text }
-        // a 'mail' event also has fromName and toName, the mail names, for a side that is not on the map;
-        // a 'wake' event (from 'relay') has toName
+Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'wake' | 'error', from, to, text }
+        // a 'wake' event (from a relay) also has toName
 ```
 
-- Tree: `you` (the person, `displayName`) → projects (when `groupBy` is `project`) → top-level
-  sessions → sub-agents, recursively. A sub-agent whose parent is not listed hangs under its project.
-- AI tool tiles: while `toolTiles` is true, each top-level session hangs under its AI tool's tile,
-  `tool:<platform>` (kind `tool`, platform the tool, parent `you`, title "Claude Code", "Codex",
-  "Grok", "Kimi Code", "Gemini CLI" or "Antigravity CLI", rank "AI tool", subtitle "N sessions" or "No sessions now"), instead of
-  under `you` or its project, so grouping by project waits. A tool has a tile when its source is on
-  and found its folder (`SourceInfo.ok`) or has sessions, even when none is listed, and also when
-  anything on the map hangs under it. Who reports to whom (below) still wins, so the mailbox chain
-  stays planner → relay → coordinator → workers. A `tool:` key is not a node key (`isNodeKey`): a
-  tool tile cannot be moved, watched, hidden, named in People, or opened for events.
-- Relay and its workers: when the mailbox has relay files, a `relay` node (kind and platform
+- **Strict Pleni Projects and Tree:** `you` (the person, `displayName`) → configured projects →
+  top-level sessions → sub-agents, recursively. A sub-agent whose parent is not listed hangs under
+  its home. When `groupBy` is `'project'` and `toolTiles` is false, `project:<name>` tiles are
+  created **only** from `settings.projectList` (unless hidden via `settings.projects[name].hidden`);
+  Pleni never invents `project:` tiles from session `cwd` folder names. A session whose `projectIds`
+  matches an entry in `projectList` hangs under that project's tile (or its linked project mailbox
+  tile); unmatched sessions report straight to `you`.
+- **AI tool tiles:** while `toolTiles` is true, each top-level session hangs under its AI tool's
+  tile, `tool:<platform>` (kind `tool`, platform the tool, parent `you`, title "Claude Code", "Codex",
+  "Grok" or "Antigravity CLI", rank "AI tool", subtitle "N sessions" or "No sessions now"), instead of
+  under `you` or a project tile. A tool has a tile when its source is on and found its folder
+  (`SourceInfo.ok`) or has sessions, even when none is listed, and also when anything on the map
+  hangs under it. Who reports to whom (below) still wins, so the mailbox chain stays orchestrator →
+  relay → coordinator → workers. A `tool:` key is not a node key (`isNodeKey`): a tool tile cannot
+  be moved, watched, hidden, named in People, or opened for events.
+- **Relay and its workers:** when the mailbox has relay files, a `relay` node (kind and platform
   `relay`, title "Relay" or the person's label, subtitle the mailbox folder's name, status
-  working/idle/error from running, paused and halted) sits between the planner and the coordinator. The relay's worker runs
-  (`tasks/<id>/workers/W<n>.run.json`) go under the coordinator; each line lights down when the run
-  starts and up when it finishes. A worker's `tool` names the AI tool the run used; with none, it
-  counts as `claude`, as older relays started only Claude Code workers. A run whose `session_id`
-  names a top-level session of that tool that is not archived is shown as that session
-  (`<tool>:<id>`, titled `W<n> · <task>`, role `worker`), so it can be watched and opened like any
-  session; an id is never matched in another tool, and a session the person hid stays hidden.
-  Other runs (older ones kept no session file) become a session-like node
-  `mailbox:<task id>/W<n>` (platform: the run's tool, or `relay`, the mailbox's mark, for a tool
-  Pleni does not read; kind `agent`, status from the run, project from its worktree).
-- HQ and its project mailboxes ("boxes"): when the mailbox is an HQ, the tree is you → the
-  **orchestrator** → HQ's relay (`relay`, titled "HQ relay") and one tile per project → that project's
-  relay (`relay:<box>`, titled "<name> relay") → its coordinator → that coordinator's worker runs.
-  The orchestrator is the session `relay.plannerKey` names (HQ's `.relay/codex.json`) when it is
-  listed, else the planner in Settings, as for a lone mailbox; it is the planner of every project
-  mailbox, and is placed the normal way (under you, its AI tool's tile or its project's tile). HQ's
-  own coordinator, if any, keeps its place under HQ's relay; HQ keeps the old keys (`relay`,
-  `task:<id>`, `mailbox:<task>/W<n>`), and a project's hold its id (`relay:<box>`,
-  `task:<box>:<id>`, `mailbox:<box>:<task>/W<n>`). A project's coordinator is the one its relay names
-  (`coordinatorKey`), whatever Settings say; Settings' coordinator is HQ's own; a session coordinates
-  one mailbox at most. A project's worker runs hang under its coordinator, else its relay, else its
-  tile. Each project tile is a kind `project` tile, made whatever `groupBy` says and also with
-  `toolTiles`; it hangs under the orchestrator (under you when the orchestrator is not listed), and
-  its relay under it, and the person cannot move it. Its name, the first match winning: the
-  `projectList` entry whose `name` equals the project's name (ignoring case), then the one whose name
-  as a slug (small letters and digits, every other character `-`) equals the project's id, else the
-  project's own name; the tile is `project:<that name>`, titled with `projects[name].label` or the
-  name. With `groupBy` `project` it is the same tile a folder of that name would get, and a session
-  in a linked `projectList` project (its `projectIds`) hangs under it too. A project mailbox that
-  cannot be read keeps its tile, with its `boxes[].error`. A loop the person makes (the orchestrator
-  under its own project, say) is broken as usual: the first tile of the loop goes to its home, and
-  under you when its home is in the loop too.
-- Roll over soon: `memory.percent` is `round(used / size × 100)` (at most 100), null while `size` is
-  unknown. `rollSoon` lists, in this order, `Memory N% full` when `percent ≥ rollSoon.memoryPercent`,
-  `Squeezed once`, `twice` or `N times` (`… or more` when `squeezesAtLeast`) when
-  `squeezes ≥ rollSoon.squeezes`, and `N days old` when whole days since `startedAt` reach
-  `rollSoon.days`; a limit of 0 is off. Only main sessions (kind `session`) with a `context` get
-  `memory` and `rollSoon`; other nodes get null.
-- Hidden sessions: a session whose `people[key].role` is `hidden` is left off the map. The ones that
-  would otherwise be listed (recent, not archived) are in `hiddenSessions`, by title, so the page
-  can count them and Settings can name them.
-- Who reports to whom, strongest first: the person's choice (`people[key].reportsTo`, set by the
-  Reports to menu or by dragging a tile), the mailbox (planner → relay → coordinator → its workers:
-  fixed links, like a helper under the session that started it), a chain rule, and last the parent
-  the session files give. The relay carries the coordinator's work to and from the boss the relay
-  reports to, so a coordinator put right under that same boss (a person's choice made before the
-  relay had a tile, say) goes under the relay instead. Names are looked up whole first: "Sergeant
-  Claude" finds "**Sergeant Claude" (marks around a name ignored) before "Sergeant Claude Code";
-  then the newest wins. The mailbox planner is never the coordinator itself. Every node gets
-  `placement`: `'manual'`, `'rule'` or `'auto'`, and `named` (it has a real name). Hand-off
-  directions follow the map as drawn, so a report to a boss a session was moved under lights that
-  line upward. A message between tiles not joined by a tree line gets a `message` edge of its own
-  while it is active.
-- Chain of command: a `chain` rule whose `match` is in a session's name (its title or the
-  person's label for it, ignoring case) puts it under the newest listed session (by `lastAt`) whose
-  title contains `reportsTo`, or under the person for `'you'`; its `role` sets the rank. Matching
-  by name means a rule follows a role when a new thread takes it over. Without a rule, the mailbox
-  coordinator hangs under the mailbox planner (both may be given by key or by name), and otherwise
-  the parent the session files give is kept. A rule whose boss is not listed changes nothing, and
-  loops are broken. When the coordinator hangs under its planner, the tree line and the mailbox
-  line are one `mailbox` edge.
-- Project name: the last segment of `cwd`, except inside a worktrees folder (`/_worktrees/`,
+  `working`/`idle`/`error` from running, paused and halted) sits between the planner and the
+  coordinator. The relay's worker runs (`tasks/<id>/workers/W<n>.run.json`) go under the
+  coordinator; each line lights down when the run starts and up when it finishes. A worker's `tool`
+  names the AI tool the run used; with none, it counts as `claude`, as older relays started only
+  Claude Code workers. A run whose `session_id` names a top-level session of that tool that is not
+  archived is shown as that session (`<tool>:<id>`, titled `W<n> · <task>`, role `worker`), so it
+  can be watched and opened like any session; an id is never matched in another tool, and a session
+  the person hid stays hidden. Other runs (older ones kept no session file, or tools Pleni does not
+  read) become a session-like node `mailbox:<task id>/W<n>` (platform: the run's tool, or `relay`
+  for an unknown tool; kind `agent`, status from the run).
+- **HQ and its mailboxes ("boxes"):** when the mailbox is an HQ, HQ's own tile keys stay `relay`,
+  `task:<id>` and `mailbox:<task>/W<n>`, and each listed mailbox's keys hold its id (`relay:<box>`,
+  `task:<box>:<id>`, `mailbox:<box>:<task>/W<n>`). The **orchestrator** is the Codex thread HQ's
+  `relay.plannerKey` names (`.relay/codex.json`) when it is listed; it is the planner for HQ and all
+  listed mailboxes, and sits under its own normal home (`you`, its AI tool's tile, or its project).
+  A listed mailbox gets a `project:<name>` tile **only** if `boxTile(id, name, projectList)` links it
+  to a configured entry in `settings.projectList` (first matching `name` ignoring case, else `slug(name)`
+  matching `id`, else `null`). Linked project mailboxes create their `project:<name>` tile whatever
+  `groupBy` or `toolTiles` says, hung under the orchestrator (or `you` when unlisted), with their
+  relay below them. Fixed lab mailboxes (`codex`, `claude`, `antigravity`, `grok`) or unlinked
+  project mailboxes get `tile: null` and **never invent project tiles**: their `relay:<box>` tile
+  hangs directly under the orchestrator (or `you`). Each mailbox's coordinator is the one its own
+  relay names (`coordinatorKey`); a project mailbox's coordinator cannot be claimed by HQ, and a
+  session coordinates one mailbox at most. A project mailbox's worker runs hang under its
+  coordinator, else its relay, else its tile. A loop (such as the orchestrator dragged under its own
+  project) breaks cleanly back to the node's home or `you`.
+- **Memory:** `memory.percent` is `round(used / size × 100)` (at most 100), null while `size` is
+  unknown. Only main sessions (kind `session`) with a `context` get `memory`; other nodes get `null`.
+- **Hidden sessions:** a session whose `people[key].role` is `hidden` is left off the map. The ones
+  that would otherwise be listed (recent, not archived) are in `hiddenSessions`, by title, so the
+  page can count them and Settings can name them.
+- **Who reports to whom (`applyPlacement`), strongest first:**
+  1. The person's own choice (`people[key].reportsTo`, set by the **Reports to** menu or by dragging
+     a tile onto another tile, a `project:<name>` tile on the map, or `you`).
+  2. The mailbox (orchestrator/planner → linked project tile → relay → coordinator → its workers:
+     fixed links). The relay carries the coordinator's work to and from the boss the relay reports
+     to, so a coordinator put right under that same boss goes under the relay instead.
+  3. The parent session recorded in the session files (`parentKey`), or else `homeOf`.
+  Every non-project node gets `placement`: `'manual'` or `'auto'`, and `named` (it has a real name).
+  `project:` tiles cannot be manually reparented. Hand-off directions follow the map as drawn, so a
+  report to a boss a session was moved under lights that line upward. A message between tiles not
+  joined by a tree line gets a `message` edge of its own while it is active.
+- **Project name:** the last segment of `cwd`, except inside a worktrees folder (`/_worktrees/`,
   `/.codex/worktrees/<id>/`, `/.claude/worktrees/`) where it is the repository folder name. For
   `/_worktrees/<name>`, Pleni reads that worktree's `.git` pointer file (only on a local drive, only
   when it is a file of at most 4 KB; cached) and takes the repository name from its `gitdir:` line.
-  Settings `projects[name].label` renames, `hidden` hides.
-- Project membership (`projectIds`): `inFolder(cwd, folder, platform = process.platform)` is true
+  `projects[name].label` renames and `projects[name].hidden` hides a matching configured project tile
+  or session.
+- **Project membership (`projectIds`):** `inFolder(cwd, folder, platform = process.platform)` is true
   when `cwd` is the folder or inside it. Both paths are tidied first: trimmed, a `\\?\` or
   `\\?\UNC\` prefix dropped like `projectName` does, backslashes turned into `/`, repeated `/`
   collapsed, a trailing `/` dropped (a bare root such as `/` or `C:/` stays). Case is ignored on
@@ -993,7 +851,7 @@ Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'mail' | 'wake'
   worktree's repository name (`projectName(cwd)`), compared with the same case rule. A session
   with no `cwd` takes the `projectIds` of its parent session once the tree is built. Every other
   node has `projectIds: []`, so all nodes have the same shape.
-- GitHub repository (`github`): `githubRepo(cwd)` in `src/repos.js` climbs from the session's
+- **GitHub repository (`github`):** `githubRepo(cwd)` in `src/repos.js` climbs from the session's
   folder (at most 16 folders, local drives only) to the first `.git`. A folder's git settings are
   `.git/config`; a worktree's `.git` file (at most 4 KB) points to its git folder, whose
   `commondir` file (at most 4 KB) points to the shared one. From the config file (at most 64 KB)
@@ -1003,116 +861,90 @@ Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'mail' | 'wake'
   are kept for a minute (at most 500). The demo names its repositories itself (`raw.github`, only
   `owner/name`). These and the `_worktrees` pointer above are the only files Pleni reads inside a
   project folder, and `docs/privacy.md` lists them.
-- Listed sessions: active within `recentHours`, not archived, role not `hidden`, reviewers only with
+- **Listed sessions:** active within `recentHours`, not archived, role not `hidden`, reviewers only with
   `showReviewers`. A quiet coordinator or superintendent (a Codex registry role) stays listed while a
-  chain rule names it or a listed session hangs under it in the session files; the Codex source keeps
-  following registered coordinators however old their files are. Chain rules never move a helper a
-  session started itself (`spawned`).
-- Edges: `contains` (person → project → session), `spawn` (parent → sub-agent, from links),
-  `mailbox` (planner → coordinator, from mailbox events, when both nodes are listed; the coordinator
-  defaults to `relay.coordinatorKey`), and `message` (between tiles that no tree line joins, only
-  while active). `active` is set when `lastDown`/`lastUp` is within `PULSE_MS = 120000`. Each
-  mailbox lights its own `mailbox` lines with its own events: planner → relay → coordinator, where
-  the planner → relay part follows the tree lines when the planner is above the relay (a project
-  mailbox's runs orchestrator → project tile → `relay:<box>`), else is one line of its own.
-- Agent mail: each mail name (an agent's key) is matched to a tile: the person (`you`) for the
-  key of `mail.owner`, `owner`, or the key of `displayName`; else the session the relay wakes for
-  it, when listed: the agent's `sessionKey` (a Claude Code, Codex or Gemini CLI session; any other
-  key is ignored), else `codex:<threadId>` for an agent with no `sessionKey` field, no tool or Codex
-  (an older snapshot); else the newest listed session (by `lastAt`) whose
-  title, or the name the person gave it, has that same key. A tile with a mail name gets
-  `mail = { name, unread, since, wakes, toYou }`: `toYou` counts the unread messages it sent the
-  person; a tile with two names adds them up. Mail the person marked as read on the Mail page
-  (`you|mailread` in the dismissed notices) no longer counts in `unread`, `toYou`, Needs you or
-  `snapshot.mail.unread`, though its file stays in `new/`. Every message whose sender and receiver are both
-  session tiles lights the line between them like a hand-off: along the tree lines, down when the
-  receiver is below the sender and up when it is above; otherwise one `message` line for the two
-  tiles (from the one whose key sorts first, `down` when that one sent it). Mail between the
-  person and a session tile lights a line from `you` to that tile, `down` when the person sent it
-  (the tree line itself, a `contains` edge, when the session hangs right under the person). A
-  message never dims a line something newer lit. In an HQ, each mailbox's mail names are its own
-  (the same name in two mailboxes can be two tiles), and the person's mail from all of them adds up
-  in `you.mail`, `snapshot.mail` and the `mail` notices. A message with a `fromBox` that names
-  another mailbox of the snapshot finds its sender among that mailbox's agents first (so mail a
-  project's agent sends HQ's orchestrator lights the line from that agent's tile), else among the
-  agents of the mailbox it is in.
-- Relay wakes: `relay.wakes` comes from the relay's `state.json` (`mail_dispatches`: `agent`,
-  `name`, `state`, `items`, `started_utc` and `finished_utc` in seconds). Each wake of an agent on
-  the map lights the line from the relay to it, labelled "Woke it to read N new messages": along
-  the tree when one is above the other, else a `message` line from the relay. Each wake is a
-  `wake` event ("To read N new messages."); an agent not on the map has `to: null` and its
-  `toName`. In an HQ, each relay lights its own wakes, and HQ's relay also its wakes of the
-  orchestrator (`planner: true`): the line between HQ's relay and the Codex thread it woke
-  (`codex:<threadId>`, else the orchestrator), labelled "Woke it to check N new items", and a `wake`
-  event ("To check N new items.", `toName` "the orchestrator"), even without agent mail. The label is
-  the message as a snippet (≤120 chars, only with snippets). Each message with a side on the map is a `mail` event (`text` ≤280 chars, only with
-  snippets); a side not on the map is `null`, and `fromName` and `toName` still name it.
-- Ranks: `plain` — the person shows only `displayName`, session "Lead", sub-agent "Agent",
+  listed session hangs under it (`parentKey`) in the session files; the Codex source keeps following
+  registered coordinators however old their files are.
+- **Edges:** `contains` (person → project → session), `spawn` (parent → sub-agent, from links),
+  `mailbox` (planner → relay → coordinator, from mailbox events, when nodes are listed; the
+  coordinator defaults to `relay.coordinatorKey`), and `message` (between tiles that no tree line
+  joins, only while active). `active` is set when `lastDown`/`lastUp` is within `PULSE_MS = 120000`.
+  Each mailbox lights its own `mailbox` lines with its own events: orchestrator/planner → relay →
+  coordinator, where the planner → relay part follows the tree lines when the planner is above the
+  relay (a linked project mailbox's runs orchestrator → project tile → `relay:<box>`), else is one
+  line of its own.
+- **Relay wakes:** in an HQ, `relay.wakes` comes from HQ's `.relay/state.json` `codex_dispatches`.
+  Each wake of the orchestrator (`planner: true`) lights the line between HQ's relay and the Codex
+  thread it woke (`codex:<threadId>`, else the orchestrator), labelled "Woke it to check N new
+  items" (or "to check what waits for it"), and adds a `wake` event (`toName: 'the orchestrator'`).
+- **Ranks:** `plain` — the person shows only `displayName`, session "Lead", sub-agent "Agent",
   reviewer "Reviewer", and a session with the role superintendent or coordinator "Superintendent"
   or "Coordinator"; `military` — person "General", superintendent "Colonel", coordinator and lead
   "Sergeant", senior-tier agent "Specialist", other agent "Private"; `company` — person "Owner",
   superintendent "Vice President", coordinator "Manager", lead "Supervisor", agent "Worker". Roles come
-  from `people[key].role`, else top-level sessions are `lead` and sub-agents `worker`; a relay
-  worker shown as its own session is `worker`. Tier comes from
+  from `people[key].role`, else session registry role, else top-level sessions are `lead` and
+  sub-agents `worker`; a relay worker shown as its own session is `worker`. Tier comes from
   `modelTiers`: an exact model name in either list wins (so `gpt-6.1-sol` can be senior while the word
   `sol` is junior), then whole-word matches, senior words first. The Settings page lists the models
   in use with a rank menu that writes exact names.
 - `modelLabel`: a short readable name (`claude-opus-5-5` → "Opus 5.5", `gpt-6.1-sol` → "GPT-6.1 Sol").
 - Sorting: children by title (locale compare), then key. Never by activity.
-- Held questions (`asks`, from `src/answers.js`): each becomes an `Ask`, and the oldest of each
+- **Held questions (`asks`, from `src/answers.js`):** each becomes an `Ask`, and the oldest of each
   session an attention item of kind `ask` on its tile (on `you` when the session is not on the
   map): "<name> asks you: <first question>", "<name> wants you to approve a plan." or "<name> asks
   to use <tool>.". It cannot be dismissed; it goes away when the person answers or gives it back,
   or when the time runs out.
-- Attention ("Needs you"), by `kind`: `needs` (a session asks something), `error` (a session
+- **Attention ("Needs you"), by `kind`:** `needs` (a session asks something), `error` (a session
   stopped with an error), `question` and `review` (mailbox tasks, keyed `task:<id>`, or
-  `task:<box>:<id>` in a project mailbox); from each mailbox, `note` (the newest `NEEDS-<NAME>.md`
+  `task:<box>:<id>` in a child mailbox); from each mailbox, `note` (the newest `NEEDS-<NAME>.md`
   note, on the coordinator's tile, else, in an HQ, on its relay's, else the person's), and on its
   relay tile `alert` (the newest relay alert), `halted` (instead of `alert`, with the reason and what
   to run) and `paused` (`at` is when it paused). In an HQ each of these names its mailbox: "The Notes
   relay is paused…", "…run bridge-relay.ps1 -ClearHalt in its mailbox folder.", "New note for you
   in NEEDS-ADA.md (Notes): …", "Split the service (Notes) has a question…"; a lone mailbox's say
   what they always said. Two notices with one id (two mailboxes' notes on `you`, say) show once, the
-  newest. `note` and `alert` count only within `recentHours`. `mail` is unread agent mail for the
-  person, one notice for each sender tile ("Sergeant Ada sent you 2 messages. The newest: …", the
-  newest message only with snippets); senders not on the map share one notice on `you`. It stays,
-  however old, until the person reads the mail (it moves to `read/`) or dismisses it. `stopped` is for a watched tile: a
+  newest. `note` and `alert` count only within `recentHours`. `stopped` is for a watched tile: a
   session that is not working, not asking and not in error, whose own `lastAt` is at least
   `alerts.stoppedMinutes` old, or a relay whose `state.json` is that old ("…so nothing wakes the
-  coordinator", in an HQ "the orchestrator" for HQ's relay and "its coordinator" for a project's;
-  any relay tile can be watched). A tile's `lastAt` also
-  counts the work of the tiles below it, so the session's own time is used. Mailbox worker runs
-  (`mailbox:` keys) cannot be watched. The snapshot is rebuilt on each poll with the current time,
-  so a `stopped` notice appears without any file changing.
+  coordinator", in an HQ "the orchestrator" for HQ's relay and "its coordinator" for a child
+  mailbox; any relay tile can be watched). A tile's `lastAt` also counts the work of the tiles below
+  it, so the session's own time is used. Mailbox worker runs (`mailbox:` keys) cannot be watched. The
+  snapshot is rebuilt on each poll with the current time, so a `stopped` notice appears without any
+  file changing.
 
 ## Store (`src/store.js`)
 
 ```js
-export function createStore({ settings, roots, demo = false, now = Date.now, stateDir = null, platform = process.platform })
+export const POLL_MS = 2000;
+export function createStore({ settings, roots, demo = false, now = Date.now, factories = {}, stateDir = null, platform = process.platform } = {})
 // -> { snapshot(): Snapshot, detail(key, since), reload(settings, roots), close(), dismiss(id, at),
 //      session(key): { id, cwd, status, entrypoint, kind, title, titleSource, model, effort, mode } | null, setAsks(list), demo: boolean }
 ```
 
-Creates the enabled sources (or the demo source), polls at most every 2 s on demand, caches the
-snapshot with its JSON and its ETag, and rebuilds when settings change. Its `mailbox` source is
-`createMailboxesSource` (a lone mailbox or an HQ). `detail` answers `{ events: [], next: null }` for
-a relay (`relay`, `relay:<box>`) and a worker run (`mailbox:` keys): they keep no session file. `snapshot().actions.openTerminal` is `settings.actions.openTerminal` and `platform === 'win32'`, and `actions.rollover`,
-`actions.newAgent`, `actions.teleport` and `actions.send` the same for their settings,
-`actions.answers` is `settings.actions.answers` on any system, and `actions.dispatchTask` is
-`settings.actions.dispatchTask && !demo` on any system. `setAsks(list)` takes the questions the
-server holds (`createAsks().list()`) and drops the cached snapshot, so the next one shows them. `session(key)` gives what the newest poll knows
+Creates the enabled sources for `TOOLS` (`['claude', 'codex', 'grok', 'antigravity']` plus
+`mailbox`, or the demo source), polls at most every `POLL_MS` (2 s) on demand, caches the snapshot
+with its JSON and its ETag, and rebuilds when settings change (`VIEW_ONLY` settings — `displayName`,
+`titles`, `groupBy`, `mapDensity`, `toolTiles`, `modelTiers`, `people`, `projects`, `remote`,
+`port`, `actions`, `send`, `answers`, `alerts`, `models`, `orchestrator` — skip re-opening sources).
+Its `mailbox` source is `createMailboxesSource` (a lone mailbox or an HQ). `detail` answers
+`{ events: [], next: null }` for a relay (`relay`, `relay:<box>`) and a worker run (`mailbox:` keys):
+they keep no session file. In `snapshot().actions`, `openTerminal`, `newAgent` and `send` are
+`platform === 'win32' && !demo`, `answers` is `current.actions.answers === true`, and `dispatchTask`
+is `!demo`. `setAsks(list)` takes the questions the server holds (`createAsks().list()`) and drops
+the cached snapshot, so the next one shows them. `session(key)` gives what the newest poll knows
 about a top-level Claude Code session or a Codex thread (`{ id, cwd, status, entrypoint, kind,
-title, titleSource, model, effort, mode }`) for Open in PowerShell, Roll over, New agent and Send, and
-`null` for anything else and in the demo. The ETag is
-`snapshotTag(snapshot)` from `src/model.js`: `W/"<sha1 of the JSON with now set to 0>"`. `now`
-changes on every build, and the page needs it only to allow for a clock difference, so a snapshot
-that changed only its time keeps its ETag and the page's poll gets `304`.
+title, titleSource, model, effort, mode }`) for Open in PowerShell, New agent and Send, and `null`
+for anything else and in the demo. The ETag is `snapshotTag(snapshot)` from `src/model.js`:
+`W/"<sha1 of the JSON with now set to 0>"`. `now` changes on every build, and the page needs it only
+to allow for a clock difference, so a snapshot that changed only its time keeps its ETag and the
+page's poll gets `304`.
 
 ## Open in PowerShell (`src/open.js`)
 
-The one action Pleni takes. It is off until the person turns it on (`actions.openTerminal`), works
-only on Windows for now, and the server allows it for any authenticated `controlSession`. Pleni
-starts the window on this computer and nothing else: whatever is typed there comes from the person.
+Opens one Claude Code session or Codex thread in a new PowerShell window, so the person can watch
+it and type to it. Works on Windows only when not in the demo, and the server allows it for any
+authenticated `controlSession`. Pleni starts the window on this computer and nothing else: whatever
+is typed there comes from the person.
 
 ```js
 export async function openSession({ key, settings, roots, store, limits, platform, env, home, spawn, now, isAlive, isLocked, processStarts })
@@ -1124,7 +956,7 @@ export async function confirmProcesses(found, processStarts) // -> the ones whos
 export function windowsProcessStarts(pids, { systemRoot, execFile }) // -> Promise<Map<pid, ms | null>>
 export function codexThreadLocked(root, threadId)        // -> true while another program writes the thread
 export function powershellCommand(tool, id, systemRoot)  // -> { file, args }
-export function toolEnv(tool, env, root, home, platform) // -> env for the window
+export function toolEnv(tool, env, root, home, platform) // -> env for the window (strips API keys first)
 export function openLimits()                              // -> { take(key, now): reason | null }
 ```
 
@@ -1176,87 +1008,19 @@ export function openLimits()                              // -> { take(key, now)
   the same name in the session's folder never runs instead, and nothing in the line can be read as
   a second command: every part is fixed except the id, which is checked. The answer comes when
   cmd.exe has started.
-- **The tool's folder** (`toolEnv`): `claude` looks in `$CLAUDE_CONFIG_DIR`, else `~/.claude`, and
-  `codex` in `$CODEX_HOME`, else `~/.codex`. When Pleni reads a tool from another folder, the window
-  gets that variable set to it; otherwise the environment is passed on unchanged, because naming
-  Claude Code's usual folder there is not the same as leaving it unset.
-
-## Roll over (`src/rollover.js`)
-
-Starts a fresh session that takes over from a long one, so the work stays quick and costs less. It
-is off until the person turns it on (`actions.rollover`), works only on Windows for now, and the
-server allows it for any authenticated `controlSession`. It has two steps, each a PowerShell
-window the person sees. Unlike Open in PowerShell, each window sends one message, but only a fixed
-one that Pleni builds from the session's own name and that the page shows before the click.
-
-```js
-export function rolloverPlan(tool, session)   // -> { name, problem, file, ask, start, rename, carry }
-export function carryOver(tool, session)       // -> { model, effort, mode }, each null unless plain
-export function rolloverInfo({ key, settings, store, platform, stat }) // -> { ok: true, info: { ...plan, handoffAt } } | { ok: false, status, error }
-export async function rollover({ key, step, name, settings, roots, store, limits, platform, env, home, spawn, now, isAlive, isLocked, processStarts })
-// -> { ok: true } | { ok: false, status, error }   (error is a plain sentence)
-export function ownName(tool, session)         // the name the tool keeps for the session, or null
-export function nameProblem(name)              // why the name cannot go on a command line, or null
-export function handoffFile(name)              // 'HANDOFF-<name in lower case, a-z0-9 and dashes, ≤40>.md'
-export function askText(file), startText(name, file)
-export function claudeRollProblem(step, session, processes), codexRollProblem(step, session, locked)
-export function rollCommand(tool, step, { id, name, text }, systemRoot) // -> { file, args }
-```
-
-- **What can be rolled over:** a main session on the map: `claude:<session id>` or
-  `codex:<thread id>` with kind `session` (not a helper or a reviewer), and not in the demo. It
-  needs a name the person gave it, because the new session takes that name and the relay and
-  chain rules find sessions by name: a Claude Code `custom-title` or `agent-name` record (from
-  `/rename` or `--name`), or a Codex `session_index.jsonl` thread name. A title the tool made up
-  (`ai-title`) does not count. The name must be at most 80 characters of letters, digits, spaces
-  and `. _ - # + * ,`, start with a letter, a digit or `*`, and hold a letter or digit: these marks
-  are plain text to cmd.exe inside double quotes, to PowerShell inside single quotes, and to the
-  `.cmd` files npm makes. Otherwise the page says how to rename it.
-- **The handoff note** is `handoffFile(name)` in the session's own folder, for example
-  `HANDOFF-sergeant-ada.md`. The old session writes it; Pleni never writes or reads it, and only
-  asks for its time (`handoffAt`, from `fs.statSync`, a file only) so the page can say it is there.
-- **The messages** (letters, digits, spaces and `. _ - # + * , :` only, checked again in
-  `rollCommand`):
-  - ask: `Pleni roll over: a new session will take over your work. Write a handoff note for it in
-    <file> in this folder. Say what work is open and where it stands, what waits on whom, and what
-    else it must know. Copy in every standing instruction you were given and still follow, such as
-    how to report, how to pick a model and effort, and what you may and may not do. Do not commit
-    the file. Then stop.`
-  - start: `Pleni roll over: you take over from the last session named <name>. First read <file>
-    in this folder, and follow the standing instructions in it. Then say in one line that you are
-    ready.`
-- **What carries over** (`carryOver`): the old session's model (letters, digits and `. _ -`, at
-  most 80), its effort (Claude Code: low, medium, high, xhigh, max; Codex: minimal, low, medium,
-  high, xhigh), and for Claude Code its newest permission mode when it is acceptEdits, auto,
-  bypassPermissions, dontAsk or plan (the normal mode needs no flag). Anything else is left out.
-  Codex keeps its permissions in its own settings, which the new thread reads anyway.
-- **The commands**, in the same `cmd.exe /d /s /c "start "<title>" "<powershell.exe>" -NoExit
-  -NoLogo -Command "<run>""` line as Open in PowerShell, spawned the same way in the session's
-  folder with `toolEnv`:
-  - ask: `claude --resume '<id>' '<ask>'`, or `codex resume '<id>' '<ask>'`;
-  - start: `claude --name '<name>' [--model '<model>'] [--effort <effort>] [--permission-mode
-    <mode>] '<start>'`, or `codex [-m '<model>'] [-c model_reasoning_effort=<effort>] '<start>'`.
-    Codex cannot name a thread when it starts, so the page shows `/rename <name>` for the person to
-    type in the new window. The page's note says what the new session starts with.
-- **One writer.** Asking resumes the old session, so it follows Open in PowerShell's checks
-  (`openProblem`, `codexProblem`), except that a live Claude Code background session is refused too:
-  the message must not land in a turn that is already running. A Claude desktop app or VS Code
-  session, and a Codex thread another program holds (most likely the Codex app), get "copy the
-  message and paste it there". Starting needs the old Claude Code session closed (no live process
-  of any kind, and not `working`): Claude Code gives a new session another name while one with the
-  same name still runs. A Codex thread only needs to not be `working`, because the Codex app holds
-  every thread it has opened.
-- **The name the page showed.** The step request carries the name; if the session's name changed
-  since, nothing starts ("look at the steps again"), so the message sent is the one the person saw.
-- **Limits** are Open in PowerShell's (`openLimits`, shared): asking takes the session's own
-  "just opened" slot, starting takes `start:<key>`.
+- **The tool's folder and subscription mode** (`toolEnv`): `toolEnv` calls `stripApiKeys(env)` from
+  `src/workspace.js` so spawned sessions use local subscriptions rather than API billing keys.
+  `claude` looks in `$CLAUDE_CONFIG_DIR`, else `~/.claude`, and `codex` in `$CODEX_HOME`, else
+  `~/.codex`. When Pleni reads a tool from another folder, the window gets that variable set to it;
+  otherwise it stays unset, because naming Claude Code's usual folder there changes where it looks
+  for its main settings file.
 
 ## New agent (`src/newagent.js`)
 
 Starts a new Claude Code session or Codex thread in a PowerShell window, in the folder of a session
-on the map, so a team can grow from Pleni. It is off until the person turns it on
-(`actions.newAgent`), works only on Windows for now, and the server allows it for any
-authenticated `controlSession`. Pleni sends nothing: the person types the first message in the window.
+on the map, so a team can grow from Pleni. Works on Windows only when not in the demo, and the
+server allows it for any authenticated `controlSession`. Pleni sends nothing: the person types the
+first message in the window.
 
 ```js
 export async function newAgent({ from, tool, name, settings, roots, store, limits, platform, env, home, spawn, now })
@@ -1271,38 +1035,32 @@ export function newAgentCommand(tool, name, systemRoot) // -> { file, args }
   Claude Code session, or any Codex thread but a reviewer), not in the demo. The new agent works in
   that session's folder (`store.session(from).cwd`, checked with `folderProblem`), so the page never
   sends or needs a path. `tool` is `claude` or `codex`, whatever tool `from` is.
-- **The name** is needed: `cleanName(name)` must pass Roll over's name rule (`nameFits`: at most 80
-  characters of letters, digits, spaces and `. _ - # + * ,`, starting with a letter, a digit or
-  `*`). No Claude Code or Codex tile on the map may have the same name, ignoring case and extra
-  spaces, because Pleni and the relay find agents by name; Roll over is the way to replace one.
+- **The name** is needed: `cleanName(name)` must be 1–80 characters of letters, digits, spaces and
+  `. _ - # + * ,`, starting with a letter, a digit or `*` and holding at least one letter or digit
+  (safe text for `cmd.exe` inside double quotes, PowerShell inside single quotes, and npm `.cmd`
+  files). No Claude Code or Codex tile on the map may have the same name, ignoring case and extra
+  spaces.
 - **The command**, in Open in PowerShell's `cmd.exe /d /s /c "start "<title>" "<powershell.exe>"
   -NoExit -NoLogo -Command "<run>""` line, spawned the same way in the folder with `toolEnv` for the
   new agent's tool: `claude --name '<name>'`, or `codex`. Codex cannot name a thread when it
   starts, so the page shows `/rename <name>` for the person to type after the first message.
 - **Limits** are Open in PowerShell's (`openLimits`, shared), with the slot `new:<from>`: a second
   click from the same side panel within a few seconds starts nothing.
-- **Bring a cloud session here** (`teleport({ from, settings, roots, store, limits, platform, env,
-  home, spawn, now })`, `teleportCommand(systemRoot)`): off until `actions.teleport`. `from` must be
-  a main Claude Code session on the map (`claude:<session id>`, kind `session`), not in the demo,
-  with a folder `folderProblem` accepts. The window runs `claude --teleport` in that folder with
-  `toolEnv('claude', …)`; Claude Code lists the person's claude.ai cloud sessions there and checks
-  its own needs (the same repository, no unsaved changes, the session's branch pushed). Limits:
-  `openLimits`, slot `teleport:<from>`.
 
 ## Send a message (`src/send.js`)
 
-The person types a message to a Claude Code session or Codex thread in its side panel, and Pleni
-sends it as if the person typed it in the session. It is off until the person turns it on
-(`actions.send`), works only on Windows for now, and the server allows it for any authenticated
-`controlSession`. For each message Pleni starts the session's own program once, hidden, in the
-session's folder, and hands it the message on its standard input. The answer is written to the
-session's own file, where Pleni reads it like any other turn.
+The person types a message to a Claude Code session or Codex thread in its **Chat** tab, and Pleni
+sends it as if the person typed it in the session. Works on Windows only when not in the demo, and
+the server allows it for any authenticated `controlSession`. For each message Pleni starts the
+session's own program once, hidden, in the session's folder, and hands it the message on its
+standard input. The answer is written to the session's own file, where Pleni reads it like any
+other turn.
 
 ```js
 export function createSender({ spawn, now, isAlive, isLocked, processStarts, findProgram })
 // -> { info({ key, settings, store, platform }), send({ key, text, id, settings, roots, store, logFile, platform, env, home }),
 //      running(key), waiting() }
-export function sendHead(key, settings, store, platform)   // the switch, Windows, a main session on the map, not the demo
+export function sendHead(key, settings, store, platform)   // Windows, a main session on the map, not the demo
 export function claudeSendProblem(session, processes), codexSendProblem(session, locked)
 export function cleanMessage(text), messageProblem(text)
 export function sendArgs(tool, id, mode)                   // -> the program's words after its own
@@ -1319,14 +1077,15 @@ export const SEND_MESSAGES, SEND_MODES /* ['read', 'edit'] */, MAX_TEXT /* 8000 
   well formed, with no control characters but tabs and line breaks. The page makes a one-time `id`
   for each message (`[A-Za-z0-9_-]{16,64}`); an `id` sent in the last 10 minutes is answered
   `{ ok: true, repeat: true }` and nothing is sent again.
-- **No two writers.** The same rule as Roll over's ask step: a Claude Code session from the Claude
-  desktop app or VS Code is refused ("send it there"), and so is one that any live Claude Code
-  process has open (`claudeProcesses` and `confirmProcesses`, background sessions included), or
-  that is `working`. A Codex thread another program holds (`codexThreadLocked`, most likely the
-  Codex app) or that is `working` is refused. While a sent turn runs, its command line holds the
-  session id, so the mailbox relay waits for it too.
+- **No two writers.** A Claude Code session from the Claude desktop app or VS Code is refused ("send
+  it there"), and so is one that any live Claude Code process has open (`claudeProcesses` and
+  `confirmProcesses`, background sessions included), or that is `working`. A Codex thread another
+  program holds (`codexThreadLocked`, most likely the Codex app) or that is `working` is refused.
+  While a sent turn runs, its command line holds the session id, so the mailbox relay waits for it
+  too.
 - **The command** (`sendArgs`), spawned without a shell, with `cwd` the session's folder, `env` from
-  `toolEnv`, `windowsHide: true` and `detached: true` (a sent turn goes on if Pleni stops):
+  `toolEnv` (with API keys stripped), `windowsHide: true` and `detached: true` (a sent turn goes on
+  if Pleni stops):
   - Claude Code: `claude -p --resume <id> --output-format json --permission-mode dontAsk`, or
     `acceptEdits` when `send.mode` is `edit`;
   - Codex: `codex exec --skip-git-repo-check --sandbox read-only resume <id> -`, or
@@ -1455,46 +1214,143 @@ export const QUESTION_TOOL /* 'AskUserQuestion' */, PLAN_TOOL /* 'ExitPlanMode' 
 - **If Pleni is not running**, Claude Code cannot reach the hook: it shows a short "hook error"
   line (connection refused) and asks in its own window as usual. Disconnect stops that.
 
-## Dispatch Task (`src/dispatch.js`)
+## Dispatch Task and Task Inspector (`src/dispatch.js`)
 
-Writes a new task assignment directly to a configured HQ or project mailbox when the person
-submits the Dispatch Task modal on the Tasks page. Off until `settings.actions.dispatchTask` is
-true (always `false` in demo), and allowed for any authenticated `controlSession`.
+Creates, reads, edits, changes state, and deletes tasks directly inside `tasks/<TASK-ID>/` of HQ
+or any listed project or lab mailbox. Always active when not in demo mode, and allowed for any
+authenticated `controlSession`.
 
 ```js
 export function listMailboxes({ settings, roots, platform })
 // -> { ok, hq, boxes: [{ id, name, root }], error? } (uses readHqProjects when HQ is active, or the single mailbox)
 export function createTaskDispatcher({ now, platform })
-// -> { dispatch({ settings, roots, box, tool, workerType, model, effort, priority, title, instructions }) }
-export const DISPATCH_TOOLS       // ['claude', 'codex', 'gemini', 'grok', 'kimi']
+// -> { dispatch, readTask, updateTask, setTaskState, deleteTask }
+export const DISPATCH_TOOLS       // ['codex', 'claude', 'antigravity', 'grok']
 export const DISPATCH_PRIORITIES  // ['1', '2', '3', '4', '5']
 export const DISPATCH_EFFORTS     // ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+export const DISPATCH_STATES      // ['NEW', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW', 'DONE', 'CANCELLED']
 export const DISPATCH_MESSAGES
 ```
 
 - **Target mailboxes (`listMailboxes`):** when `sources.mailbox.root` is an HQ (`readHqProjects`),
-  lists HQ (`hq`) and each valid project mailbox by id and display name; otherwise lists the single
+  lists HQ (`hq`) and each valid child mailbox by id and display name; otherwise lists the single
   configured mailbox (`default`). `GET /api/dispatch` strips `root` and never sends raw filesystem
   folder paths to the page.
-- **Assignment file only:** validates the target mailbox, AI tool/lab (`DISPATCH_TOOLS`), worker
-  type / model & effort (`DISPATCH_EFFORTS`), priority (`DISPATCH_PRIORITIES`, `'1'..'5'`), task
-  title, and task instructions & acceptance criteria (rate-limited to 20 dispatches per minute and
-  99 tasks per day). Creates task id `T-YYYYMMDD-NN-slug` and writes ONLY
-  `tasks/<TASK-ID>/assignment.md` (Markdown headings and bold bullets, no YAML frontmatter)
-  atomically via a temporary file (`fs.fsyncSync`) and `rename` inside the chosen mailbox.
-- **Golden rule:** leaves `status.md` to the mailbox coordinator per `relay/PROTOCOL.md`.
+- **Create (`dispatch`):** accepts `{ settings, roots, box, tool, workerType, model, effort,
+  priority, title, instructions, repoFolder }`. Validates title (≤120 chars), instructions
+  (≤32,768 chars), workerType (≤80 chars), model, priority (`1..5`), tool (`DISPATCH_TOOLS`), effort
+  (`DISPATCH_EFFORTS`), and optional `repoFolder` (≤500 chars; writes `- **Repo folder:** <path>`
+  when set). Rate-limited to 20 dispatches per minute and 99 tasks per day (`T-YYYYMMDD-NN-slug`).
+  Creates `tasks/<TASK-ID>/assignment.md` atomically (`openSync('wx', 0o600)`, `fsyncSync`, temp
+  file + `rename` with retry).
+- **Read (`readTask`):** validates non-symlink directory inside `tasks/`, reads up to 512 KB per doc
+  (`assignment.md`, `status.md`, `questions.md`, `handoff.md`) and up to 64 KB per
+  `workers/*.run.json`, returning `{ ok: true, task: { id, box, boxName, title, state, priority, tool,
+  workerType, model, effort, repoFolder, instructions, assignmentRaw, statusRaw, questionsRaw,
+  handoffRaw, workers } }`.
+- **Update (`updateTask`):** rewrites `assignment.md` atomically (`openSync('wx', 0o600)`, `fsyncSync`,
+  `rename`) keeping the original `Assigned:` line when present and adding `- **Updated:** <stamp> via
+  Pleni` and `## <stamp> — Updated` -> `{ ok: true, id, box, boxName }`.
+- **State change (`setTaskState`):** requires `state` in `DISPATCH_STATES`; updates only the
+  `**Current state:**` line in `status.md` (creating `status.md` if missing/empty, skipping fenced
+  code blocks) and appends `### <stamp> — <STATE>\n- Updated in Pleni.` atomically ->
+  `{ ok: true, id, box, state }`.
+- **Delete (`deleteTask`):** verifies `path.relative(tasksDir, taskDir) === id` and non-symlink
+  directory, then removes only that one `tasks/<TASK-ID>/` folder via `fs.rmSync(..., { recursive:
+  true, force: false })` -> `{ ok: true, id, box }`.
+
+## Workspace and relay (`src/workspace.js`)
+
+Manages Pleni's built-in `./mailboxes/` folder (`hq` plus the four fixed subscription lab mailboxes)
+and lets **Settings → Orchestrator** configure, inspect, start, stop, or clear halts on the
+Windows PowerShell relay (`relay/bin/bridge-relay.ps1`).
+
+```js
+export const FIXED_LAB_BOXES = [
+  { id: 'codex', name: 'OpenAI Codex', tool: 'codex' },
+  { id: 'claude', name: 'Claude Code', tool: 'claude' },
+  { id: 'antigravity', name: 'Antigravity Gemini', tool: 'antigravity' },
+  { id: 'grok', name: 'Grok Build', tool: 'grok' },
+];
+export const ORCHESTRATOR_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+export function stripApiKeys(env = process.env)  // shallow copy without API billing keys
+export function createWorkspace({ dir, relaySrcDir, projectsDir, platform, spawn, execFile, env, now } = {})
+// -> { dir, hqRoot, ensure(settings), status(settings), start(settings), stop(settings), clearHalt(boxId, settings), close() }
+```
+
+- **API key stripping (`stripApiKeys`):** removes `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `XAI_API_KEY`, `GROK_API_KEY`, `GEMINI_API_KEY`,
+  and `GOOGLE_API_KEY` (case-insensitive) from environment copies passed to relay processes and
+  opened CLI sessions (`src/open.js`), so workers always run on local subscriptions.
+- **Workspace setup (`ensure(settings)`):** creates `hq`, `codex`, `claude`, `antigravity` and
+  `grok` under `./mailboxes/` (`hqRoot = path.join(dir, 'hq')`). Copies `relay/bin/*.ps1` → `bin/`,
+  `relay/templates/*.md` → `templates/`, `relay/PROTOCOL.md` → `README.md`, `relay/COORDINATOR.md` →
+  `CLAUDE.md` and `coordinator/AGENTS.md`, and `relay/ORCHESTRATOR.md` → `AGENTS.md` (in `hq`),
+  ensures `tasks/`, and creates missing `CODEX-QUEUE.md` and `STATUS.md`. Writes
+  `bin/relay-settings.json` atomically (`writeAtomicBuffer`) only when that mailbox's relay is not
+  running (`hq`: `role: 'hq'`, `worker_tools: ['codex', 'claude', 'antigravity', 'grok']`,
+  `agent_tools: []`, `start_requests: true`, `projects: FIXED_LAB_BOXES`; each lab box: `hq_dir`,
+  `projects_dir`, `worker_tools: [box.tool]`, `agent_tools: []`, `start_requests: true`). Also
+  updates only `model` and `effort` in existing `.relay/coordinator.json` and `.relay/codex.json`
+  (`MAX_JSON_BYTES = 1 MB`) from `settings.orchestrator`.
+- **Status (`status(settings)`):** reads `.relay/relay.lock` (`MAX_LOCK_BYTES = 64 KB`),
+  `.relay/state.json`, `.relay/coordinator.json`, `.relay/codex.json`, and the last non-empty line
+  of `.relay/alerts.md` (`MAX_ALERT_BYTES = 64 KB`, `MAX_ALERT_CHARS = 300`). Returns
+  `{ ok: true, demo: false, supported: platform === 'win32', running, halted, orchestrator, boxes }`
+  where each entry in `boxes` has `{ id, name, tool, running, pid, halted, haltReason, pending,
+  coordinator, planner }`. `halted` is true when `state.halted === true`, `haltText !== null`, or
+  consecutive failures ≥ 3; `pending` counts items with `state === 'pending'` in `state.notes`.
+- **Relay lifecycle (`start`, `stop`, `clearHalt`, `close`):**
+  - `start(settings)`: Windows-only (`409` otherwise). Calls `ensure(settings)` then spawns
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <box>/bin/bridge-relay.ps1 -Start`
+    detached and hidden with `stripApiKeys(env)` for each non-running box, settling `300` ms before
+    returning `status(settings)`.
+  - `stop(settings)`: Windows-only (`409` otherwise). Runs `-StopAll` in `hqRoot` and `-Stop` in
+    each still-running box (`45,000` ms command timeout) and kills tracked children.
+  - `clearHalt(boxId = 'all', settings)`: validates `boxId` (`'all'` or known box id, else `400`),
+    Windows-only (`409`), runs `-ClearHalt` in each target box, and returns `status(settings)`.
+  - `close()`: terminates tracked child processes on shutdown.
+
+## Folder picker (`src/folders.js`)
+
+Provides safe folder browsing (`listFolders`) from any signed-in `controlSession` and a local
+Windows native folder dialog (`pickFolderDialog`) strictly from `isLocalRequest`.
+
+```js
+export const FOLDER_MESSAGES
+export function listFolders({ dir = '', platform = process.platform, home = os.homedir() } = {})
+// -> { ok: true, current, parent, home, entries: [{ name, path }] } | { ok: false, status, error }
+export async function pickFolderDialog({ initialDir = '', platform = process.platform, execFile = nodeExecFile, env = process.env } = {})
+// -> { ok: true, canceled: boolean, path: string | null } | { ok: false, status, error }
+```
+
+- **`listFolders`:** rejects non-strings, control characters, paths over `500` chars (`MAX_PATH`),
+  and relative paths (`400`). A blank `dir` returns drives `A:\`..`Z:\` on Windows (`current: ''`,
+  `parent: null`) or `/` on POSIX. Otherwise resolves the folder and lists up to `300`
+  subdirectories (`MAX_ENTRIES`) sorted naturally with `Intl.Collator('en', { numeric: true,
+  sensitivity: 'base' })`. Permission errors return `403`, missing paths `404`.
+- **`pickFolderDialog`:** Windows-only (`409`). Runs
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` with `['-NoProfile', '-STA',
+  '-ExecutionPolicy', 'Bypass', '-Command', PICK_SCRIPT]` (`System.Windows.Forms.FolderBrowserDialog`)
+  in `os.tmpdir()` (`windowsHide: true`, timeout `120,000` ms, `maxBuffer` `64 KB`). Any starting
+  folder (`initialDir`, sanitized to `≤500` chars without control chars) goes **only** in
+  `env.PLENI_INITIAL_DIR` and never on the command line. Reads `SELECTED:<path>` or `CANCELED` from
+  stdout.
 
 ## Live GitHub status (`src/github.js`)
 
-Off until `settings.github.live`. Pleni never talks to GitHub itself: it runs the GitHub CLI (`gh`)
-on the computer that runs Pleni, which uses the person's own gh login.
+Off until `settings.github.live` for pull requests, while `repos()` serves the repository picker
+on demand from any signed-in `controlSession`. Pleni never talks to GitHub itself: it runs the
+GitHub CLI (`gh`) on the computer that runs Pleni, which uses the person's own `gh` login.
 
 ```js
-export function createGithub({ execFile, env, platform, isFile, now })  // -> { status, merge }
+export function createGithub({ execFile, env, platform, isFile, now })  // -> { status, merge, repos }
 export function findGh(env, platform, isFile)            // -> the full path of gh, or null
 export function listArgs(repo)                           // -> gh pr list arguments
 export function mergeArgs(repo, number, method, head)    // -> gh pr merge arguments
 export function parsePulls(text, repo)                   // -> Pull[], or null when it is not a list
+export function repoListArgs(limit = 200)                // -> gh repo list arguments (limit 1..1000)
+export function parseRepoList(text)                      // -> [{ repo, description, private }], or null
 export function ghOutcome(err, stdout, stderr)           // -> { ok, stdout, error }
 export function isRepoPath(value)                        // plain 'owner/name'
 export const GITHUB_MESSAGES, MAX_REPOS /* 30 */, MERGE_METHODS /* ['squash', 'merge', 'rebase'] */
@@ -1521,9 +1377,15 @@ export const GITHUB_MESSAGES, MAX_REPOS /* 30 */, MERGE_METHODS /* ['squash', 'm
 - **Running gh:** `execFile` with that full path and no shell, in `os.tmpdir()` (away from any
   repository), hidden, with a 30-second limit and at most 8 MB of output, and with
   `GH_PROMPT_DISABLED`, `GH_NO_UPDATE_NOTIFIER`, `GH_NO_EXTENSION_UPDATE_NOTIFIER`,
-  `GH_SPINNER_DISABLED` and `NO_COLOR` set. The repository goes on the command line as
-  `github.com/<owner>/<name>`, so a `GH_HOST` setting cannot send it to another server.
-- **Asking:** `gh pr list --repo github.com/<repo> --state all --limit 30 --json
+  `GH_SPINNER_DISABLED` and `NO_COLOR` set. Pull request commands pass the repository on the command
+  line as `github.com/<owner>/<name>`, so a `GH_HOST` setting cannot send it to another server.
+- **Listing repositories (`repos({ fresh })`):** runs `gh repo list --limit 200 --json
+  nameWithOwner,description,isPrivate,updatedAt` through the same shared queue (`MAX_RUNS = 6`)
+  and in-flight deduplication (`askingRepos`), caching for 60 s (`fresh` refreshes once 10 s old).
+  `parseRepoList` validates `owner/name` via `isRepoPath`, strips control/direction marks from
+  descriptions (`MAX_REPO_DESC = 160`), and sorts newest `updatedAt` first then alphabetically.
+  Returns `{ ok: true, at, repos, error }`.
+- **Asking pull requests:** `gh pr list --repo github.com/<repo> --state all --limit 30 --json
   number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,updatedAt,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus`.
   `status({ repos, fresh })` asks about the first `MAX_REPOS` valid repositories it is given (each
   name once, in any case, the first spelling kept), so the map's and then the projects' come first,
@@ -1547,54 +1409,6 @@ export const GITHUB_MESSAGES, MAX_REPOS /* 30 */, MERGE_METHODS /* ['squash', 'm
   --<method> --match-head-commit <head>`, so GitHub refuses too if anyone pushed since; never
   `--admin`, `--auto` or `--delete-branch`. After a merge, the next look asks GitHub again. It
   answers `{ ok: true }` or `{ ok: false, status, error }`.
-
-## Codex cloud tasks (`src/cloud.js`)
-
-Off until `settings.codexCloud.live`, which any authenticated `controlSession` can change. Pleni never talks to
-OpenAI itself: it runs the Codex program (`codex`) on the computer that runs Pleni, which asks
-OpenAI with the person's own Codex login. Pleni never reads `auth.json` or any key. The command is
-experimental in Codex; this is the one Pleni runs, and no other (never `cloud diff`, `cloud apply`,
-`cloud exec` or `codex apply`).
-
-```js
-export function createCodexCloud({ execFile, env, platform, folder, now, find, home })  // -> { status }
-export function findCodex(env, platform, { home, size, node, isExecutable })  // -> { file, args } | null
-export function parseTasks(text)  // -> Task[] | null (null: not { tasks: [...] })
-export function cloudOutcome(err, stdout, stderr)  // -> { ok, stdout, error }
-export function cloudFolder(settingsFile)  // -> <settings folder>/codex-cloud | null
-export const CLOUD_MESSAGES, CLOUD_ARGS, MAX_TASKS /* 20 */
-Task = {
-  id,           // /^[A-Za-z0-9_-]{1,100}$/; a task with any other id is dropped
-  title,        // plain text, control characters removed, at most 200 characters, else "Untitled task"
-  status,       // 'pending' | 'ready' | 'applied' | 'error' | 'unknown'
-  updatedAt,    // ms or null (from updated_at, an RFC 3339 time)
-  environment,  // plain text, at most 100 characters, or null (environment_label)
-  files, added, removed,  // non-negative integers or null (summary.files_changed, lines_added, lines_removed)
-  review,       // boolean: the task has pull requests (is_review)
-  attempts,     // integer >= 1 or null (attempt_total)
-  url,          // https://chatgpt.com/codex/tasks/<id>, built by Pleni from the checked id; the url field is never used
-}
-```
-
-- **Finding codex:** on Windows, `findTool('codex')` from `src/send.js` (codex.exe on PATH, or npm's
-  codex.cmd with its package's `bin/codex.js` run by Pleni's own Node.js). On macOS and Linux, the
-  first `codex` in a folder on PATH that is an executable regular file or a link to one (an npm
-  install is a small script behind a link, so there is no size rule). Only absolute local folders
-  count, never the current folder or a network share. A found path is kept for three minutes.
-- **Asking:** `codex cloud list --json --limit 20` by `execFile`, never through a shell, with
-  `NO_COLOR=1` added to the person's environment, `windowsHide`, a 30 second timeout and at most
-  1 MB of output. Every word is fixed: nothing from a request reaches the command line. Every
-  `codex cloud` command appends an `error.log` (with the account id inside) to its current folder,
-  so the run's folder is `codex-cloud` inside Pleni's settings folder, made with mode `0700`.
-- **The answer** is `{ tasks, cursor }`. Pleni keeps at most 20 tasks and no message text (the
-  list has none). Pleni does not page with `cursor`.
-- **Errors**, in plain words, and never the words Codex wrote to its error output (they may hold an
-  account id): no codex found; not signed in with ChatGPT (an API-key login is refused by Codex with
-  exit code 1 and "Not signed in"); too slow; an answer that is not the JSON above (Codex may be too
-  old for `cloud list --json`); anything else.
-- **Keeping:** `status({ fresh })` -> `{ at, tasks, error }` reuses the last answer for 60 seconds;
-  `fresh` (Look again) asks again only when the last answer is more than 15 seconds old. Two pages
-  asking at once share one run. Answers are in memory only.
 
 ## Models (`src/models.js`, `src/toml.js`, `src/frontmatter.js`)
 
@@ -1728,8 +1542,10 @@ server of any AI company. It keeps only numbers and keys for telling copies apar
 text from a session.
 
 ```js
+export const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
+export function zeroTokens()
 export function createUsage({ getRoots, getSettings, now, claudeLimits, maxBytes, maxFiles })  // -> { read }
-// read({ fresh }) -> Promise<{ at, tools: { claude, codex, grok, kimi, gemini, antigravity } }>, never rejects
+// read({ fresh }) -> Promise<{ at, tools: { claude, codex, grok, antigravity } }>, never rejects
 export function lastDays(now)  // -> { keys: ['YYYY-MM-DD' x 7], starts: [8 local midnights], start, end }
 ```
 
@@ -1745,18 +1561,11 @@ Each tool is `{ on, today, week, days, atLeast, limits, error, counted }`:
 - `atLeast`: true when Pleni had to stop reading early (see Limits on work), so the numbers may be
   too low.
 - `limits`: `L = { at, from, plan, windows }` or `null`. `at` is when the numbers were saved (ms),
-  `from` is `'files'` (Codex) or `'statusLine'` (Claude Code), `plan` is a string or `null`, and
-  `windows` is `[{ minutes, usedPercent, resetsAt }]` (`minutes` and `resetsAt` may be `null`;
-  `resetsAt` is in ms; `usedPercent` is 0 to 100). A window the tool did not give is left out, never
-  made up. Grok, Kimi Code and Gemini CLI save no limits, and the Antigravity CLI files that Pleni
-  reads hold none, so theirs is always `null`.
-  **Claude Code's hook:** `createUsage({ claudeLimits })` takes an optional function (it may be
-  async) that returns an `L` with `from: 'statusLine'`, or `null`. The server gives it
-  `statusLineLimits(dir)` while `actions.limits` is on (see Plan limits for Claude Code below).
-  Without it, Claude Code has no limits. A hook that throws counts as `null`. Its answer is used
-  even when Claude Code's session folder is missing, and it is read again on every call, also while
-  the rest of the answer is reused. Each window of a `statusLine` `L` also has a `name`
-  (`'five_hour' | 'seven_day' | 'spend_limit'`); `spend_limit` has `minutes: null`.
+  `from` is `'files'` (Codex), `plan` is a string or `null`, and `windows` is
+  `[{ minutes, usedPercent, resetsAt }]` (`minutes` and `resetsAt` may be `null`; `resetsAt` is in
+  ms; `usedPercent` is 0 to 100). A window the tool did not give is left out, never made up. Grok
+  saves no limits, Antigravity CLI files that Pleni reads hold none, and Claude Code's defaults to
+  `null` (unless an optional `claudeLimits` callback is passed to `createUsage` in tests).
 - `error`: plain words when the tool's folder is not set or not found, else `null`.
 - `counted`: false for a tool whose files that Pleni reads hold no token counts, so its numbers are
   always zero: only Antigravity CLI. Else true.
@@ -1788,18 +1597,6 @@ Each tool is `{ on, today, week, days, atLeast, limits, error, counted }`:
   even when the copy was renumbered. `input` is `inputTokens`, `output` is `outputTokens`,
   `cacheRead` is `cachedReadTokens`, `cacheWrite` is `cacheCreationTokens`. A `usage.json` over
   8 MB is skipped and sets `atLeast`.
-- **Kimi Code:** `<kimi root>/sessions/<folder>/<session>/agents/<agent>/wire.jsonl` for the main
-  agent and every helper. Only lines with `type` `usage.record` count; `time` is epoch ms. A record
-  is keyed by `(time, agentId, model, the four numbers)`. `input` is `usage.inputOther`, `output` is
-  `usage.output`, `cacheRead` is `usage.inputCacheRead`, `cacheWrite` is `usage.inputCacheCreation`.
-- **Gemini CLI:** the logs `src/sources/gemini.js` reads: `<gemini root>/tmp/<project>/chats/session-*.jsonl`,
-  each helper's `chats/<session id>/*.jsonl`, and the older `session-*.json`, read whole when it
-  changes (one over 8 MB is skipped and sets `atLeast`). Only `gemini` messages with `tokens` count,
-  also those inside an older `$set` with `messages`. A message is keyed by its `id`, so a newer copy
-  of it, or a copy of the session in an older hash-named project folder, counts once. The time is its
-  `timestamp`. As with Codex, `tokens.input` holds the cached part: `input` is `tokens.input -
-  tokens.cached` (not below 0) plus `tokens.tool` (tool-use prompts), `output` is `tokens.output`
-  plus `tokens.thoughts` (thinking), `cacheRead` is `tokens.cached`, and `cacheWrite` is 0.
 - **Antigravity CLI:** nothing is read. Its transcripts, cache lists and `history.jsonl` hold no
   token counts or limits (Antigravity CLI checks its own quotas, with `/usage`, in files that Pleni
   never opens and on its server), so Pleni only checks that `<antigravity root>` is a folder (`error`
@@ -1813,76 +1610,6 @@ first); past that the tool answers with `atLeast: true` and the next read goes o
 are read one after another with a pause between them, so the server keeps answering. The last answer
 is reused for 30 seconds, unless `fresh` is true or the folders or `sources` settings changed. One
 read at a time runs; a read asked for meanwhile gets the running one's answer.
-
-## Plan limits for Claude Code (`src/statusline.js`, `src/statusline-script.mjs`)
-
-Claude Code gives its 5-hour and weekly limits to a status line after each reply, and saves them
-nowhere. With the opt-in **Connect** (Settings, Buttons, from any authenticated `controlSession`),
-Pleni adds a small status line to Claude Code's `settings.json`. Pleni reads no login key and calls
-no server.
-
-```js
-export const SCRIPT_NAME = 'pleni-statusline.mjs', PREVIOUS_NAME = 'statusline.json', LIMITS_NAME = 'claude-limits.json'
-export const STATUS_MESSAGES  // the plain-words answers
-export function statusFiles(dir)  // -> { script, previous, limits }, paths in Pleni's settings folder
-export function scriptText()      // -> this version's script text (src/statusline-script.mjs)
-export function pleniCommand(scriptPath, platform, execPath)  // -> the command string, or null for an unsafe path
-export function isPleniCommand(command)  // -> true when it ends with a quoted path to pleni-statusline.mjs
-export function readStatusSetup({ root, scriptPath, platform, execPath })
-// -> { ok, error, file, found, connected, stale, previous, lines }
-export function createStatusSaver({ now })  // -> { connect(where), disconnect(where) }; where = { root, backupDir, dir, platform?, execPath? }
-export function upgradeScript({ root, dir, platform, execPath })  // -> true when it wrote the script again
-```
-
-- **Files**, all in Pleni's settings folder (next to `settings.json`): `pleni-statusline.mjs` (the
-  script), `statusline.json` (the person's own status line from before Connect, saved exactly, mode
-  0600; only there if they had one), and `claude-limits.json` (the saved limits, mode 0600).
-- **The command** Claude Code runs (`pleniCommand`): on Windows `node "<path with forward slashes>"`
-  (a quoted full path to node does not work in PowerShell); elsewhere `"<node's full path>" "<path>"`.
-  A path with a double quote, a back quote, a dollar sign or a line break (and, outside Windows, a
-  backslash) gets `null`, and Connect refuses. The settings key written is
-  `statusLine: { ...old, type: 'command', command }`, so the person's own `padding`,
-  `refreshInterval` and `hideVimModeIndicator` stay.
-- **`readStatusSetup`:** `connected` is true when `statusLine.command` is exactly Pleni's command;
-  `stale` when it is Pleni's script with another command (Pleni's folder or node moved; Connect again
-  fixes it); `previous` is true when the person has a status line that is not Pleni's, which keeps
-  showing. `lines` is the block Connect writes (`null` for an unsafe path). A `statusLine` that is
-  not an object makes `ok` false.
-- **Connect** (`connect(where)`): the same care as Answer questions. Not more than 10 changes a
-  minute (`429`); a copy of `settings.json` in `backups/` first (`claude-settings-...`); the rest of
-  the file kept, with its indent and line breaks; no change if the file changed since Pleni read it
-  (`409`). Then it writes the script (always fresh), saves the person's old `statusLine` object
-  exactly in `statusline.json` unless it is already Pleni's (and removes an old `statusline.json`
-  when there was none), and writes `settings.json`.
-- **Disconnect:** only when `statusLine` is still Pleni's, it puts back the saved object exactly, or
-  removes the key when there was none. If the person changed it meanwhile (it is not Pleni's), the
-  file is left alone and the answer has `note` (`STATUS_MESSAGES.notMine`). If it is Pleni's but
-  points at another Pleni folder's script, and this folder has no saved copy, it is also left alone,
-  with `STATUS_MESSAGES.otherFolder`. Then it removes
-  `statusline.json`, the script and `claude-limits.json`. Files in Pleni's folder are removed only
-  after `settings.json` was changed or left alone on purpose.
-- **At start** (`upgradeScript`), when `statusLine` is Pleni's current command, the script is written
-  again if its text differs from `scriptText()` (a newer Pleni). It writes only in Pleni's folder.
-- **The script** reads standard input (at most 1 MB). When `rate_limits` has at least one usable
-  window (an empty or unusable one never replaces the file already saved), it writes
-  `{ v: 1, at: <ms>, windows: [{ name: 'five_hour' | 'seven_day' | 'spend_limit', minutes: 300 | 10080
-  | null, usedPercent, resetsAt }] }` to `claude-limits.json`, through a temporary file in the same
-  folder and a rename. Only windows with two finite numbers (`used_percentage` 0 to 100,
-  `resets_at` in seconds, saved in ms) are kept. It saves and prints nothing else from the input: no
-  folder, session id or text. If `statusline.json` holds a previous command, the script runs it with
-  the same input and passes on its output and exit code, and stops it after 10 seconds. The
-  shell is the one Claude Code uses: on Windows Git Bash (`CLAUDE_CODE_GIT_BASH_PATH`, else
-  `bash.exe` in the Git folder of `git.exe` on `PATH`, else `C:/Program Files/Git/bin/bash.exe`) with
-  `-c`, else `powershell.exe -NoProfile -Command`; elsewhere `$SHELL` only when it is bash or zsh
-  (an absolute path to a file; Claude Code uses only those two), else the first file found among
-  `/bin/bash`, `/usr/bin/bash`, `/bin/zsh`, `/usr/bin/zsh`, `/bin/sh`, with `-c`. With no previous command it prints one short line, like
-  `Opus · 5-hour 24% · week 41%`. It never fails: on any error it ends with code 0.
-- **Reading** (`statusLineLimits(dir)` in `src/usage.js`): `claude-limits.json` of at most 64 KB,
-  `v` 1, only windows with valid numbers (`usedPercent` held to 0 to 100), as `{ at, from:
-  'statusLine', plan: null, windows }` or `null`. The server uses it only while `actions.limits` is on.
-- Claude Code runs a status line only in a trusted folder, and not when `disableAllHooks` is on. A
-  status line in a project's own settings wins over the user's, so no numbers may arrive then. Plans
-  other than Pro, Max and Ultra send no `rate_limits`, and a window is missing until the first reply.
 
 ## Signing in (`src/signin.js`)
 
@@ -1964,15 +1691,20 @@ export function createLan({ makeServer, isOn, allowed, port, addresses, every })
 
 ```js
 export function newKey()  // -> 43 random base64url characters (32 bytes)
-export function createServer({ store, getSettings, saveSettings, publicDir, version, key, platform, spawnProcess, github, modelSaver, sender, asks, hookSaver, hookKey, signin, lanAddresses, lanPort, usage, statusSaver, cloud, dispatcher, now })  // -> http.Server
+export function createServer({ store, getSettings, saveSettings, publicDir, version, build, key, platform, spawnProcess, github, modelSaver, sender, asks, hookSaver, hookKey, signin, lanAddresses, lanPort, usage, dispatcher, workspace, folderLister, folderPicker, now })  // -> http.Server
+export function readBuild(dir)  // -> 7-char git HEAD sha or null
 export function keyFile(settingsPath)  // -> the "key" file next to the settings file
 export function readKeyFile(file, { tries, pause, read })  // -> { key } | { missing: true } | { problem: 'damaged' | <error code> }
 export function keyFileError(file, problem)  // -> Error with code 'PLENI_KEY_FILE' and a plain message
 export function loadOrCreateKey(file, { renew, tries, pause })  // -> { key, saved }; throws keyFileError
 export async function start({ port, configFile, demo, open, renewKey })  // -> { server, url, key, keySaved, remote, home, close }
+export function browserCommand(url, platform)  // -> [command, args]
 ```
 
-- Bind `127.0.0.1`. With Wi-Fi access on (see Wi-Fi access), more listeners answer on this
+- Bind `127.0.0.1`. `start()` creates the `./mailboxes/` workspace (`createWorkspace()`), passes its
+  `hqRoot` as the `defaultMailbox` fallback to `resolveRoots`, ensures workspace files exist via
+  `workspace.ensure(first.settings)`, and closes the workspace alongside the server and LAN
+  listeners on shutdown. With Wi-Fi access on (see Wi-Fi access), more listeners answer on this
   computer's home-network addresses with the same handler. Their connections are marked
   (`homeSockets`), so the gates never take them for this computer, whatever they send.
   `createServer({ signin })` takes the sign-in store (`createSignin()`, in memory, when left out;
@@ -2037,18 +1769,21 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   `GET /favicon.ico`, `GET /api/health`, `GET /api/snapshot` (weak ETag, `304` on match),
   `GET /api/session?key=<nodeKey>&since=<offset>`, `GET /api/settings`, `POST /api/settings`,
   `POST /api/placement`, `POST /api/dismiss`, `POST /api/watch`, `POST /api/hide`, `POST /api/open`,
-  `GET /api/rollover?key=<nodeKey>`, `POST /api/rollover`, `POST /api/new`, `POST /api/teleport`,
-  `GET /api/send?key=<nodeKey>`, `POST /api/send`, `POST /api/hook`, `POST /api/answer`,
-  `POST /api/answering`, `GET /api/hooks`, `POST /api/hooks`, `GET /api/dispatch`,
-  `POST /api/dispatch`, `POST /api/signin`, `POST /api/signout`, `POST /api/password`,
-  `POST /api/lan`, `GET /api/devices`, `POST /api/devices`, `GET /api/github`,
-  `POST /api/github/merge`, `GET /api/cloud`, `GET /api/mail`, `GET /api/models`,
-  `POST /api/models`, `GET /api/usage`, `GET /api/statusline`, `POST /api/statusline`.
+  `POST /api/new`, `GET /api/send?key=<nodeKey>`, `POST /api/send`, `POST /api/hook`,
+  `POST /api/answer`, `POST /api/answering`, `GET /api/hooks`, `POST /api/hooks`,
+  `GET /api/dispatch`, `POST /api/dispatch`, `GET /api/relay`, `POST /api/relay`,
+  `GET /api/tasks`, `POST /api/tasks/update`, `POST /api/tasks/state`, `POST /api/tasks/delete`,
+  `GET /api/folders`, `POST /api/folders/pick`, `POST /api/signin`, `POST /api/signout`,
+  `POST /api/password`, `POST /api/lan`, `GET /api/devices`, `POST /api/devices`,
+  `GET /api/github`, `GET /api/github/repos`, `POST /api/github/merge`, `GET /api/models`,
+  `POST /api/models`, `GET /api/usage`.
   `HEAD` mirrors `GET`. Other methods get `405`; unknown paths `404`.
-- **Control gate (`controlSession` helper):** all mutating UI buttons and API endpoints (Settings,
-  placement, dismiss, watch, hide, Send message, Answer questions, New agent, Roll over, Bring a
-  cloud session here, Open in PowerShell, Merge, Save models, Plan limits, New/Edit/Delete projects,
-  Codex cloud toggle, Device/Password/Wi-Fi management, and Dispatch Task) work from any properly
+- **Control gate (`controlSession` helper):** all mutating UI buttons and API endpoints (Settings
+  remote/projects saving, placement, Send message, Answer questions, New agent, Open in PowerShell,
+  Merge, Save models, New/Edit/Delete projects, Device/Password/Wi-Fi management, Dispatch Task,
+  Task Inspector Update/State/Delete, and Orchestrator/Relay control) and the sensitive lists they
+  read (`GET /api/send`, `GET /api/hooks`, `GET /api/dispatch`, `GET /api/tasks`, `GET /api/relay`,
+  `GET /api/folders`, `GET /api/github/repos`, `GET /api/devices`) work from any properly
   authenticated `controlSession`:
   1. `localhost` (`127.0.0.1` / `::1`) via a loopback socket (`isLocalRequest`) with a valid key
      or device cookie, and no `homeSockets`, `Tailscale-User-Login`, or `X-Forwarded-For` headers
@@ -2060,7 +1795,7 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
      socket) with a valid password-authenticated device session (master key cookies/logins are never
      accepted on Wi-Fi).
   Unauthenticated requests or invalid/expired cookies/keys are blocked (`401`/`403`).
-  `POST /api/hook` remains strictly localhost-only (`isLocalRequest`).
+  `POST /api/folders/pick` and `POST /api/hook` remain strictly localhost-only (`isLocalRequest`).
 - `GET /api/snapshot` first lets go of held calls answered in a session's own window
   (`asks.settle(snap.nodes)`, see Answer questions), then sends the JSON and ETag the store made
   (`snap.json`, `snap.etag`), or makes
@@ -2069,15 +1804,13 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   short commit id from `readBuild()`, which reads only `.git/HEAD` and the branch it names (its file
   under `refs/`, else its line in `packed-refs`) in Pleni's own folder. A branch name with a part
   that starts with a dot is not read. `createServer({ version, build })` can set both for tests.
-- **POST /api/settings** requires an authenticated `controlSession` (with key or device cookie),
-  `X-Pleni: settings`, `Content-Type: application/json`, a body of at most 256 KB (room for the
-  longest project list; every other `POST` below takes at most 64 KB), and an `Origin` (when
-  present) whose host equals the request host. The body is cleaned with `cleanSettings`, saved,
-  and the store reloaded. `remote.lan` and `remote.lanAddresses` always keep their saved values
-  (only `POST /api/lan` changes them), `actions.limits` always keeps its saved value (only
-  `POST /api/statusline` changes it), and in the demo `projectList` and `codexCloud` keep their
-  saved values. Otherwise `remote`, `projectList` and `codexCloud` can be saved from any
-  authenticated `controlSession`.
+- **POST /api/settings** requires a signed-in cookie, `X-Pleni: settings`,
+  `Content-Type: application/json`, a body of at most 256 KB (room for the longest project list;
+  every other `POST` below takes at most 64 KB), and an `Origin` (when present) whose host equals
+  the request host. The body is cleaned with `cleanSettings`, saved, and the store reloaded.
+  `remote.lan` and `remote.lanAddresses` always keep their saved values (only `POST /api/lan`
+  changes them), and in the demo `projectList` keeps its saved values. Otherwise `remote` and
+  `projectList` change only from an authenticated `controlSession`.
 - **POST /api/signin** `{ secret }` needs no cookie, but the host gate and the same checks as
   `POST /api/settings`. When `secret` is the key, or a sign-in link that holds it (`?t=<key>` or
   `&t=<key>`), or else the password (`signin.checkPassword`), Pleni adds a device
@@ -2089,23 +1822,22 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
 - **POST /api/signout** `{}` needs the cookie and passes the same checks. A device's pass is
   removed at once (`signin.removeDevice`); either way the answer clears the cookie (`Max-Age=0`).
 - **POST /api/dismiss** `{ id: '<key>|<kind>', at: number | null }` passes the same checks; `kind`
-  is one of `needs`, `error`, `question`, `review`, `alert`, `paused`, `halted`, `note`, `stopped`,
-  `mail`, `mailread`. It hides that notice while its `at` is not newer than the given time (a
-  session's `needs` becomes null too), and `at: null` brings it back. `you|mailread` is the Mail
-  page's "Mark all as read": the time of the newest mail the person has read. Dismissals are kept in `dismissed.json` next to the settings (at most
-  1000), so every device sees the same; the demo keeps them in memory.
-- **POST /api/placement** `{ key, reportsTo: nodeKey | 'you' | null }` passes the same checks and
-  saves `people[key].reportsTo` (null removes it). It refuses the person, projects, sessions that
-  are not on the map, and a boss below the session itself (a loop), and answers `{ ok: true }`.
+  is one of `needs`, `error`, `question`, `review`, `alert`, `paused`, `halted`, `note`, `stopped`.
+  It hides that notice while its `at` is not newer than the given time (a session's `needs` becomes
+  null too), and `at: null` brings it back. Dismissals are kept in `dismissed.json` next to the
+  settings (at most 1000), so every device sees the same; the demo keeps them in memory.
+- **POST /api/placement** `{ key, reportsTo: nodeKey | 'project:<name>' | 'you' | null }` requires
+  `controlSession` and saves `people[key].reportsTo` (null removes it). `key` cannot be `'you'`,
+  `project:*`, or `tool:*`; `reportsTo` accepts `'you'` or any `isNodeKey` not starting with
+  `'tool:'` (including `project:<name>` tiles currently on the map). Refuses tiles not on the map
+  (`404`) and loops (`400`), returning `{ ok: true }`.
 - **POST /api/watch** `{ key, watch: boolean }` passes the same checks and saves
   `people[key].watch` (`false` removes it). Only a session on the map or a relay (`relay`, or a
-  project mailbox's `relay:<box>`, on a tile of kind `relay`) can be watched: other keys get `400`, a
-  tile that is not on the map `404`. It answers `{ ok: true }`. `POST /api/placement` moves a
-  project's relay like any relay; it refuses project tiles, so an HQ project tile stays where its
-  mailbox puts it.
+  child mailbox's `relay:<box>`, on a tile of kind `relay`) can be watched: other keys get `400`, a
+  tile that is not on the map `404`. It answers `{ ok: true }`.
 - **POST /api/hide** `{ key, hide: true }` passes the same checks and saves `people[key].role =
-  'hidden'` for a Claude Code, Codex, Grok, Kimi Code, Gemini CLI or Antigravity CLI session or helper on the map (kind session,
-  agent or reviewer; other keys `400`, a tile not on the map `404`). It answers
+  'hidden'` for a Claude Code, Codex, Grok or Antigravity CLI session or helper on the map (kind
+  `session`, `agent` or `reviewer`; other keys `400`, a tile not on the map `404`). It answers
   `{ ok: true, role }` with the role it had before (null for none). `{ key, hide: false, role }` puts
   that role back (one of `superintendent`, `coordinator`, `lead`, `worker`, or null to remove it),
   only when the session is hidden now; the session need not be on the map.
@@ -2113,17 +1845,9 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   in `src/open.js` makes the rest of the checks and opens the window on this computer; it answers
   `{ ok: true }` or `{ error }` with the status it gives. `platform` and `spawnProcess` (a stand-in
   for `child_process.spawn`) let tests run this without opening anything.
-- **GET /api/rollover?key=<nodeKey>** needs an authenticated `controlSession`. It answers
-  `rolloverInfo`'s `{ name, problem, file, ask, start, rename, handoffAt }`, or `{ error }` with
-  its status. It starts nothing.
-- **POST /api/rollover** `{ key, step: 'ask' | 'start', name }` passes the same checks as
-  `/api/open`, then `rollover` in `src/rollover.js` makes the rest and opens the window. It answers
-  `{ ok: true }` or `{ error }` with the status it gives. Both share the server's `openLimits`.
 - **POST /api/new** `{ from: nodeKey, tool: 'claude' | 'codex', name }` passes the same checks as
   `/api/open`, then `newAgent` in `src/newagent.js` makes the rest and opens the window. It answers
   `{ ok: true }` or `{ error }` with the status it gives, and shares the server's `openLimits`.
-- **POST /api/teleport** `{ from: nodeKey }` passes the same checks as `/api/open`, then `teleport`
-  in `src/newagent.js` makes the rest and opens the window.
 - **GET /api/send?key=<nodeKey>** needs an authenticated `controlSession`. It answers
   `sender.info`'s `{ problem, running, last, mode }`, or `{ error }` with its status. It starts
   nothing.
@@ -2155,13 +1879,33 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   the demo (`409`), connects or disconnects with `backupDir` the `backups` folder next to the
   settings, gives back every held question on Disconnect, and saves `actions.answers`. It answers
   `{ ok: true, backup }`, or `{ error }` with the status it gives.
+- **GET /api/relay** needs an authenticated `controlSession`. In the demo, returns a fixed running
+  demo status (`demoRelayStatus`: HQ plus `FIXED_LAB_BOXES`, `supported: true`); otherwise returns
+  `workspace.status(state.settings)`.
+- **POST /api/relay** `{ action?: 'start' | 'stop' | 'clearHalt', box?, orchestrator? }` requires
+  `controlSession` and `readJsonPost`. Any `action` is refused in the demo (`409`). When
+  `orchestrator` is given, cleans it with `cleanOrchestrator`, saves `settings.orchestrator`,
+  reloads the store, and syncs live workspace config files (`workspace.ensure(settings)`). Then runs
+  `start`, `stop`, or `clearHalt(box || 'all')` if `action` was given, returning the updated relay
+  status.
 - **GET /api/dispatch** needs an authenticated `controlSession`. It answers
-  `{ on, demo, hq, boxes: [{ id, name }], error }` from `listMailboxes` (`actions.dispatchTask`),
-  never exposing raw folder paths.
-- **POST /api/dispatch** passes the same checks as `/api/open`, is refused when
-  `actions.dispatchTask` is off (`403`) or in the demo (`409`), and calls `app.dispatcher.dispatch`
-  in `src/dispatch.js` to write `tasks/<TASK-ID>/assignment.md` atomically in the chosen HQ or
-  project mailbox, reloading the store and returning `{ ok: true, id, box, boxName, file }`.
+  `{ on: !demo, demo, hq, boxes: [{ id, name }], error }` from `listMailboxes`, never exposing raw
+  folder paths.
+- **POST /api/dispatch** requires `controlSession`, is refused in the demo (`409`), passes
+  `{ box, tool, workerType, model, effort, priority, title, instructions, repoFolder }` to
+  `dispatcher.dispatch`, reloads the store, and returns `{ ok: true, id, box, boxName, file }`.
+- **GET /api/tasks?id=<id>&box=<box>** needs an authenticated `controlSession`. In the demo, builds
+  task detail from the matching snapshot task; otherwise delegates to `dispatcher.readTask`.
+- **POST /api/tasks/update**, **POST /api/tasks/state**, and **POST /api/tasks/delete** require
+  `controlSession`, are refused in the demo (`409`), delegate to `dispatcher.updateTask`,
+  `dispatcher.setTaskState`, and `dispatcher.deleteTask`, and reload the store on success.
+- **GET /api/folders?path=<dir>** requires `controlSession` and is refused in the demo (`409`).
+  Calls `listFolders({ dir, platform })` in `src/folders.js` and returns `{ ok: true, current,
+  parent, home, entries }` (or `400`/`403`/`404`).
+- **POST /api/folders/pick** `{ path? }` strictly requires `who && isLocalRequest(host, req)`
+  (`403` over Tailscale or Wi-Fi) and is refused in the demo (`409`). Opens the Windows native
+  folder dialog (`pickFolderDialog` in `src/folders.js`, passing `path` only in `PLENI_INITIAL_DIR`)
+  and returns `{ ok: true, canceled, path }`.
 - **GET /api/github** (`?fresh=1` for Look again) needs the key or device cookie. It answers `{ on, merge,
   method, error, repos }`. `on` is `settings.github.live`; `merge` is true when `live` and `merge`
   are both on and the request is an authenticated `controlSession`; `method` is
@@ -2170,40 +1914,19 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   reviewers left out), then every repository of each of the person's projects
   (`settings.projectList[].repos[].repo`, in list order, each once), or from `demoGithub` in the
   demo. The same list is the `known` set a merge must be in. `createServer({ github })` lets tests replace `createGithub()`.
-- **GET /api/cloud** (`?fresh=1` for Look again) needs the key or device cookie and answers any signed-in
-  device `{ on, demo, at, tasks, error }`. `on` is `settings.codexCloud.live` (always true in the
-  demo). When it is false, the answer is `{ on: false, demo, at: null, tasks: [], error: null }`
-  and codex is never run. Otherwise `at`, `tasks` and `error` come from `cloud.status({ fresh })`
-  (see `src/cloud.js`), or from `demoCloud(now)` in the demo, which runs nothing. `POST
-  /api/settings` keeps the saved `codexCloud` only in the demo. `createServer({ cloud })` lets tests replace
-  `createCodexCloud()`, which runs codex from `codex-cloud` next to the settings file.
-- **GET /api/mail** (`?all=1` for every message) needs the key cookie. It answers `{ on: false, name:
-  null, readAt: null, messages: [] }` without agent mail, else `{ on: true, name, readAt, messages }`
-  from `store.mail({ all })`: the person's mail name, the `you|mailread` time (or null), and up to
-  100 messages, newest first: `{ id, to, toName, from, fromName, at, unread, text, toYou, fromYou }`
-  (and `fromBox`, `box` and `boxName` where they apply, above).
-  Without `all`, only messages to or from one of the person's mail names (`personMailKeys`: the
-  relay's `owner_name`, `owner`, the name in Settings). `text` is the whole message (at most 64 KB),
-  null when `content` is `none`. The mailbox source reads these files only for this request
-  (`source.mail({ keys, all })`), never on a poll; the demo makes them from its own mail.
+- **GET /api/github/repos** (`?fresh=1` for Look again) needs an authenticated `controlSession`.
+  In the demo returns sample entries (`8west/billing-api`, `8west/web-app`); otherwise calls
+  `github.repos({ fresh })` (`gh repo list`) and returns `{ ok: true, at, repos, error }`.
 - **GET /api/models** needs the key or device cookie. It answers `{ edit, here, demo, codex, claude }`:
   `edit` is `settings.models.edit`, `here` whether the request is an authenticated `controlSession`,
   `codex` is `readCodexModels` for `roots.codex` and `claude` is `readClaudeModels`
   for `roots.claude`, each with the models of that tool's sessions on the map (reviewers left out),
   or `demoModels()` and `demoClaudeModels()` in the demo. It only reads.
 - **GET /api/usage** needs the key or device cookie, and any signed-in device may read it (it only reads,
-  like the snapshot). It answers `{ demo, limitsOn, at, tools }`, the shape `createUsage().read()` gives (see
-  Usage) plus `limitsOn` (`settings.actions.limits`, false in the demo), with `?fresh=1` to skip the 30-second reuse. In the demo it answers `demoUsage(now)`:
-  made-up numbers, limits for Claude Code (`from: 'statusLine'`) and Codex (`from: 'files'`) and
-  none for Grok, Kimi Code, Gemini CLI and Antigravity CLI (which also has `counted: false`); it reads no folder. `createServer({ usage })` lets tests replace it.
-- **GET /api/statusline** needs an authenticated `controlSession`. It answers `{ on,
-  demo, ok, error, file, found, connected, stale, previous, lines }`: `on` is `settings.actions.limits`
-  and the rest is `readStatusSetup`. In the demo it answers a fixed made-up state (`on: false`,
-  not connected, made-up `lines`) and reads no file.
-- **POST /api/statusline** `{ connect: boolean }` passes the same checks as `/api/hooks` (authenticated
-  `controlSession`, `400` for a body that is not a boolean `connect`, refused in the demo) and calls
-  `statusSaver.connect` or `.disconnect` with the root of Claude Code and Pleni's own folder, then
-  sets `actions.limits` to `connect`. It answers `{ ok, backup, note }`. `createServer({ statusSaver })`
+  like the snapshot). It answers `{ demo, at, tools }`, the shape `createUsage().read()` gives (see
+  Usage), with `?fresh=1` to skip the 30-second reuse. In the demo it answers `demoUsage(now)`:
+  made-up numbers, limits for Codex (`from: 'files'`) and none for Claude Code, Grok and
+  Antigravity CLI (which also has `counted: false`); it reads no folder. `createServer({ usage })`
   lets tests replace it.
 - **POST /api/models** `{ app: 'codex' | 'claude', tag, sergeant?, worker?, types?, add? }` (`app`
   is `codex` unless it is `claude`; the root is that tool's) passes the same checks as
@@ -2246,11 +1969,10 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
 
 ## Page (`public/`)
 
-- Hash routes: `#/` map (default), `#/list`, `#/projects` and `#/projects/<id>`, `#/activity`, `#/tasks` (only with a mailbox),
-  `#/pulls` (shown in the menu only when a session on the map is in a GitHub repository),
-  `#/cloud` (shown only while `snapshot.codexCloud.live` is true),
-  `#/settings`, and `#/settings/<group>` for one group of settings (`basics`, `team`, `models`,
-  `sources`, `alerts`, `buttons` or `devices`).
+- Hash routes: `#/` map (default), `#/list`, `#/projects` and `#/projects/<id>`, `#/activity`,
+  `#/tasks` (only with a mailbox), `#/pulls` (shown in the menu only when a session on the map is
+  in a GitHub repository), `#/settings`, and `#/settings/<group>` for one group of settings
+  (`orchestrator`, `basics`, `team`, `models`, `sources`, `alerts` or `devices`).
 - **Pop-out windows:** **Pop out** in the Map and List headers, and the pop-out button in a side
   panel's header, open that view or that panel in a window of its own (`window.open`, named
   `pleni-map`, `pleni-list` or `pleni-session-<key letters>`, so popping out the same one again
@@ -2258,13 +1980,14 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   this same page with `#/map?popout`, `#/list?popout` or `#/session/<encoded key>?popout`
   (`popoutFromHash`, read once at start into `S.popout`). It polls Pleni by itself, so it stays
   live. It hides the app bar, the Needs you blocks and the Pop out buttons, but keeps the notices
-  (such as "Cannot reach Pleni"), the sign-in box and the Usage button. It ignores address changes, and leaves alerts
-  to the main window (no `checkAlerts`). A link to another page of Pleni (`#/...`) opens in the
-  window that opened the pop-out, or in a new tab when that window is gone. A session's window
-  shows that panel as the whole page, not as a dialog: Esc does not close it, its close button
-  ("Close this window") closes the window, and the window's title is the session's name. Hiding
-  that session closes its window. When the browser will not close the window (a pasted or restored
-  pop-out address opens a plain tab), the tab turns into Pleni's normal page at `#/map`.
+  (such as "Cannot reach Pleni"), the sign-in box and the Usage button. It ignores address changes,
+  and leaves alerts to the main window (no `checkAlerts`). A link to another page of Pleni (`#/...`)
+  opens in the window that opened the pop-out, or in a new tab when that window is gone. A
+  session's window shows that panel as the whole page, not as a dialog: Esc does not close it, its
+  close button ("Close this window") closes the window, and the window's title is the session's
+  name. Hiding that session closes its window. When the browser will not close the window (a pasted
+  or restored pop-out address opens a plain tab), the tab turns into Pleni's normal page at
+  `#/map`.
 - **Usage popup:** a **Usage** button (`data-usage`, before Pop out) in the Map and List headers'
   `.view-tools`. A pop-out window keeps it (only `[data-popout]` buttons are hidden there). It opens
   `<dialog id="usage" aria-labelledby="usage-title">` with `showModal()`, so Esc closes it natively,
@@ -2273,32 +1996,29 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   change of address, and the Settings link close it. On close, focus goes back to the button that
   opened it (not when the person left for Settings). It shows "Reading your usage…" until
   `GET /api/usage` answers, and a plain error when that fails or the answer is not a JSON object (with
-  the last good numbers kept, and a note, when it fails later). It asks when it opens and every 60 seconds while it is open (not
-  while the page is hidden), and stops when it closes; an answer that arrives after it closed is
-  ignored. A new answer goes through `setHtml`, so nothing is repainted when the words did not
-  change, and the scroll place and a focused link are kept. Times in it are clock times, never "5 min ago", so
-  a quiet minute changes nothing. One card for each tool whose `on` is true (a plain line when all
-  six are off), with the tool's mark and name (and a Codex plan name when it has one):
+  the last good numbers kept, and a note, when it fails later). It asks when it opens and every 60
+  seconds while it is open (not while the page is hidden), and stops when it closes; an answer that
+  arrives after it closed is ignored. A new answer goes through `setHtml`, so nothing is repainted
+  when the words did not change, and the scroll place and a focused link are kept. Times in it are
+  clock times, never "5 min ago", so a quiet minute changes nothing. One card for each tool whose
+  `on` is true (a plain line when all four are off), with the tool's mark and name (and a Codex plan
+  name when it has one):
   - **Plan limits.** One bar for each window: `role="meter"` (0 to 100, `aria-label` and
     `aria-valuetext`) with the words in front, such as "5-hour limit: 63% used, resets at 4:30 PM"
     or "Weekly limit: 22% used, resets Mon 9:00 AM" (a name from `window.name`, else 300 minutes is
     the 5-hour limit and 10080 the weekly one, else "N-hour limit"; "resets at" a clock time for
     later today, a weekday and time within 6 days, a date after that). The bar turns amber from 80%
     and red from 95%, with the number always in words too. Under the bars: "As of 3:04 PM, from
-    Codex's own files" or "from Claude Code's status line". A window whose `resetsAt` is past shows
-    no bar, only "Reset at 4:30 PM. The new number comes with the next reply."
-  - **No limits.** Claude Code, when `limitsOn` is true: "Connected. Your limits show here after
-    Claude Code's next reply in a trusted folder (Pro, Max and Ultra plans only)." and the claude.ai
-    link. Otherwise: "Connect Claude Code to see your plan limits here." with a link to
-    `#/settings/buttons`, and "See them on claude.ai" (`https://claude.ai/settings/usage`,
-    `target="_blank" rel="noopener noreferrer"`). Codex: "Codex saves its limits after each reply. None
-    in the last 7 days." and a link to `https://chatgpt.com/codex/settings/usage`. Grok, Kimi Code and
-    Gemini CLI: "<Tool> does not save plan limits on this computer. In <Tool>, type /usage." (`/stats`
-    for Gemini CLI). A tool with `counted: false` (Antigravity CLI): "The <Tool> files that Pleni
-    reads hold no token counts or limits, so Pleni cannot show them here. In <Tool>, type /usage to
-    see how much of each model's limit is left.", and no tokens part (its `error` still shows). Pleni
-    says only what it found: Antigravity CLI's own `/usage` checks its quotas in files that Pleni
-    never opens and on its server.
+    Codex's own files". A window whose `resetsAt` is past shows no bar, only "Reset at 4:30 PM. The
+    new number comes with the next reply."
+  - **No limits.** Codex: "Codex saves its limits after each reply. None in the last 7 days." and a
+    link to `https://chatgpt.com/codex/settings/usage`. Claude Code and Grok: "<Tool> does not save
+    plan limits on this computer. In <Tool>, type /usage." (`https://claude.ai/settings/usage` link
+    shown for Claude Code). A tool with `counted: false` (Antigravity CLI): "The <Tool> files
+    that Pleni reads hold no token counts or limits, so Pleni cannot show them here. In <Tool>, type
+    /usage to see how much of each model's limit is left.", and no tokens part (its `error` still
+    shows). Pleni says only what it found: Antigravity CLI's own `/usage` checks its quotas in files
+    that Pleni never opens and on its server.
   - **Tokens.** "Today: 1.2 million tokens" and "Last 7 days: 8.4 million tokens" (`total`; "at
     least" in front when `atLeast`, with a note that Pleni stopped reading early), each with a line
     "Sent 900k · written back 250k · saved to memory 40k · read again from memory 40 million (not
@@ -2317,29 +2037,33 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   screen, the browser takes Esc: it leaves full screen (`fullscreenchange`), and an open side panel
   stays open until the next Esc. Changing the view leaves full screen too, the browser's included.
   The map refits on its own when the person has not moved it.
-- **Map:** a left-to-right tidy tree of tiles (`W 268 × H 128`, gaps 96 × 22, padding 48) joined by
-  rounded orthogonal lines. A line glows while its edge is `active`; three small packets travel down
-  (planner/parent → child, teal) or up (child → parent, purple). Pan with drag, zoom with Ctrl+wheel,
-  pinch, the `+`/`−`/fit buttons, and the keyboard (`+`, `-`, `0`, arrow keys, `F` for full screen)
-  when the map has focus.
-  The view refits only when the content no longer fits and the person has not moved it. A
-  Working/Everyone switch (remembered in `localStorage` as `pleni.mapMode`) hides quiet sessions.
-  Working mode always keeps the person and the AI tool tiles. Next to it, the **AI tools** button
-  (`data-tool-tiles`, `aria-pressed` from `snapshot.toolTiles`) gets the saved settings, flips
-  `toolTiles`, and saves them all, the same as the **AI tool tiles** box under Settings → You and the
-  map. Any signed-in device may change it, since it only changes the map. While it is pressed,
-  Working mode also keeps the relay, and the map shows the tool tiles (not the welcome page) even
-  with no sessions. A tool tile's side panel lists what hangs under it, with **See token use**
-  (`data-usage`) and a link to Settings → Sources. For a tool whose tokens Pleni does not count
-  (`USAGE_UNCOUNTED` in the page, the tools with `counted: false`: Antigravity CLI), it has no See
-  token use button but "Pleni cannot count the tokens of <Tool>. In <Tool>, type /usage to see how
-  much of each model's limit is left." (the command from `USAGE_COMMANDS`).
-  Dragging a session or relay tile more than 6 px onto another tile (or onto the person) posts
-  `/api/placement`; valid bosses light up, Esc or a drop elsewhere cancels, and a short notice offers
-  Undo. The drawer's **Reports to** menu does the same from the keyboard, with **Automatic** to undo.
-- **Tile:** platform mark (Claude Code, Codex, Grok, Kimi Code, Gemini CLI or Antigravity CLI; Grok, Kimi Code and Antigravity CLI are plain letters, G, K and A, and Gemini CLI a plain diamond, not their makers' logos), title, rank, model label, status dot and words
-  ("Needs you", "Working", "Finished", "Idle", "Done", "Error"), the current activity or last text, and how
-  long ago.
+- **Map:** a left-to-right tidy tree of tiles joined by rounded orthogonal lines, with a
+  **Detailed / Compact** density toggle (`data-map-density="detailed" | "compact"`, persisted in
+  `localStorage` as `pleni-density` and synced with `settings.mapDensity`):
+  - **Detailed** (`FL_DETAILED`): `W 244 × H 104`, gaps `76 × 18`, padding `36`.
+  - **Compact** (`FL_COMPACT`): `W 176 × H 50`, gaps `42 × 8`, padding `24` (higher-density tiles).
+  A line glows while its edge is `active`; three small packets travel down (planner/parent → child,
+  teal) or up (child → parent, purple). Pan with drag, zoom with Ctrl+wheel, pinch, the
+  `+`/`−`/fit buttons, and the keyboard (`+`, `-`, `0`, arrow keys, `F` for full screen) when the
+  map has focus. The view refits only when the content no longer fits and the person has not moved
+  it. A Working/Everyone switch (remembered in `localStorage` as `pleni.mapMode`) hides quiet
+  sessions. Working mode always keeps the person and the AI tool tiles. Next to it, the **AI
+  tools** button (`data-tool-tiles`, `aria-pressed` from `snapshot.toolTiles`) gets the saved
+  settings, flips `toolTiles`, and saves them all, the same as the **AI tool tiles** box under
+  Settings → Basics. Any signed-in device may change it, since it only changes the map. While it is
+  pressed, Working mode also keeps the relay, and the map shows the tool tiles (not the welcome
+  page) even with no sessions. A tool tile's side panel lists what hangs under it, with **See token
+  use** (`data-usage`) and a link to Settings → Sources. For a tool whose tokens Pleni does not count
+  (`USAGE_UNCOUNTED`: Antigravity CLI), it has no See token use button but "Pleni cannot count the
+  tokens of <Tool>. In <Tool>, type /usage to see how much of each model's limit is left." (from
+  `USAGE_COMMANDS`). Dragging a session or relay tile more than 6 px onto another tile (including a
+  configured `project:<name>` tile, or `you`) posts `/api/placement`; valid bosses light up, Esc or
+  a drop elsewhere cancels, and a short notice offers Undo. The drawer's **Reports to** menu does
+  the same from the keyboard, with **Automatic** to undo.
+- **Tile:** platform mark (Claude Code, Codex, Grok or Antigravity CLI; Grok and Antigravity CLI
+  are plain letters, G and A, not their makers' logos), title, rank, model label, status dot and
+  words ("Needs you", "Working", "Finished", "Idle", "Done", "Error"), the current activity or last
+  text, and how long ago.
 - **List:** a table of sessions grouped by project with status filters; it is also the accessible
   alternative to the map.
 - **Projects:** `#/projects` lists the projects of `snapshot.projects`, one card each: the name
@@ -2357,51 +2081,41 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   It may have been deleted." **New project** and **Edit** open a form on the page (not a pop-up):
   Name (required, up to 80); **Folders on this computer**, one row each, at least one: Folder <n> (a
   full path, up to 500 characters; "Pleni shows the sessions working in any of these folders, or in
-  a folder inside one.") and Short name (optional, up to 40); and **GitHub repositories**
-  (optional), one row each: Repository <n> (`owner/name`, and a pasted
-  `https://github.com/owner/name` address is cut down to that) and Short name. **Add a folder** and
-  **Add a repository** add a row (up to 20 of each, then a note says so) and move focus to it;
-  **Remove** takes a row out (a project keeps at least one folder row). A row left empty is not
-  saved. A wrong field gets a plain message under it (`aria-invalid`, `aria-describedby`), and so
-  does a folder or repository that is in the list twice. Saving reads `GET /api/settings` (the
-  snapshot never has folders), changes only `projectList` (a new entry gets 12 random lower-case
-  letters and digits as its id), refuses in plain words when all projects together would pass 100
-  folders or 100 repositories, and posts the whole settings object like the Settings page does, then
-  asks for a new snapshot. It says "Saved.", or "Not saved. <reason>", and names anything Pleni
-  changed in what was sent (folders or repositories it left out, a name it clipped). The form's text
-  lives in page state, not in the markup that the 4-second poll repaints, so a poll never resets
-  what the person is typing; adding or removing a row draws the form again from that state.
-  **Delete** asks first, in place ("Delete this project? Pleni only forgets it. No files or sessions
-  change.", **Delete**, **Keep it**). New, Edit and Delete are offered on any signed-in device (not
-  in the demo). The Settings page's **Restore defaults** keeps the project list.
+  a folder inside one.") with **Browse…** (`<dialog id="folder-dialog">` powered by `GET
+  /api/folders` with Up, Home, Drives, subfolder list, and fallback to Home if missing) and, on a
+  local Windows browser, **Explorer…** (`POST /api/folders/pick` native Windows dialog), plus Short
+  name (optional, up to 40); and **GitHub repositories** (optional), one row each: Repository <n>
+  (`owner/name`, and a pasted `https://github.com/owner/name` address is cut down to that) with
+  **Pick repo…** (searchable popover filled from `GET /api/github/repos`, showing `Public`/`Private`
+  badges and descriptions) and Short name. **Add a folder** and **Add a repository** add a row (up
+  to 20 of each, then a note says so) and move focus to it; **Remove** takes a row out (a project
+  keeps at least one folder row). A row left empty is not saved. A wrong field gets a plain message
+  under it (`aria-invalid`, `aria-describedby`), and so does a folder or repository that is in the
+  list twice. Saving reads `GET /api/settings` (the snapshot never has folders), changes only
+  `projectList` (a new entry gets 12 random lower-case letters and digits as its id), refuses in
+  plain words when all projects together would pass 100 folders or 100 repositories, and posts the
+  whole settings object like the Settings page does, then asks for a new snapshot. It says "Saved.",
+  or "Not saved. <reason>", and names anything Pleni changed in what was sent (folders or
+  repositories it left out, a name it clipped). The form's text lives in page state, not in the
+  markup that the 4-second poll repaints, so a poll never resets what the person is typing; adding
+  or removing a row draws the form again from that state. **Delete** asks first, in place ("Delete
+  this project? Pleni only forgets it. No files or sessions change.", **Delete**, **Keep it**). New,
+  Edit and Delete are offered on any signed-in `controlSession` (not in the demo). The Settings
+  page's **Restore defaults** keeps the project list.
 - **Activity:** the event feed, newest first.
-- **Mail:** shown when the mailbox has agent mail (`snapshot.mail`), with the number of new
-  messages beside its name. It asks `GET /api/mail` when it shows and again when `snapshot.mail`
-  changes. **With you** lists the messages to and from the person; **All mail** lists every
-  message. Each shows who wrote to whom, when, and the whole text (line breaks kept). A message to
-  the person is **New** while it waits in `new/` and is newer than `readAt`; a message to an agent
-  still in `new/` says **Not read yet**. Each message to the person has the command that answers
-  it, with a Copy button: `& '<mailbox>\bin\agent-mail.ps1' -Send -From '<name>' -To '<sender>'
-  -Text 'your answer'` (`.\bin\agent-mail.ps1` when Pleni does not know the mailbox folder). A
-  message that came from another mailbox (`fromBox` is not the box it is in) adds `-Box '<fromBox>'`
-  before `-Text`, so the answer goes back to the sender's mailbox; a lone mailbox's message from HQ
-  gets `-Box 'hq'`.
-  **Mark all as read** posts `you|mailread` with the newest new message's time; the files stay
-  where they are. A "Mail for you" notice opens this page, and so does its pop-up.
-- **Tasks:** mailbox tasks with state and attention. In an HQ (`snapshot.boxes`), one group for each
-  mailbox: HQ first, as "HQ", then each project by name, each with its open tasks, its closed ones
-  folded, and the error when Pleni cannot read that mailbox. The Mail page then says which mailbox
-  each message is in ("in Notes"); a project's answer command is `.\bin\agent-mail.ps1`, to run in
-  that project's mailbox folder, which the page is never told. A relay's side panel names its
-  project (HQ's says it wakes the orchestrator), an HQ project's tile and side panel show when its
-  mailbox cannot be read, the notices at the top say so too, and Settings, under Sources, lists the
-  HQ's projects. A session's rank line names its folder unless a project tile is above it. When
-  `snapshot.actions.dispatchTask` is true (and a mailbox is configured, not in demo, signed in),
-  the Tasks page shows **Dispatch task**, which opens a modal asking `GET /api/dispatch` (and
-  `GET /api/models` for worker types and models) for mailboxes and options: target mailbox (HQ or
-  project when HQ is active, default when single mailbox), AI Tool/Lab (`claude`, `codex`,
-  `gemini`, `grok`, `kimi`), Worker type / Model & Effort, Priority (`1..5`), Task title, and Task
-  instructions & acceptance criteria, posting to `/api/dispatch`.
+- **Tasks:** mailbox tasks grouped by mailbox (`HQ` first, then each listed child mailbox — fixed
+  lab mailboxes and any project mailboxes — with open tasks shown, closed ones folded, and any
+  mailbox read error shown). Clicking a task opens the **Task Inspector** (`<dialog id="task-dialog">`,
+  `GET /api/tasks`): shows task id badge, mailbox badge, state pill, worker run badges, optional
+  `Repo folder`, quick state actions (**Mark Done**, **Cancel task**, **Reopen** via `POST
+  /api/tasks/state`), **Edit task** inline form (`POST /api/tasks/update`), **Delete task** with
+  two-step confirm (`POST /api/tasks/delete`), and tabbed Markdown files (`status.md`,
+  `questions.md`, `handoff.md`, `assignment.md`). When signed in and not in demo, the Tasks header
+  shows **Dispatch task** (`<dialog id="dispatch-dialog">`), asking `GET /api/dispatch`, `GET
+  /api/models` and `GET /api/settings` for mailboxes (`hq` / `codex` / `claude` / `antigravity` /
+  `grok`), AI tool (`codex`, `claude`, `antigravity`, `grok`), Worker type / Model & Effort,
+  Priority (`1..5`), Repo folder (project folder list or custom path), Title, and Instructions,
+  posting to `/api/dispatch`.
 - **Pull requests:** one card per GitHub repository (`node.github`) of the sessions on the map, with
   links to its Pull requests, Branches and Checks (Actions) pages on github.com. Under it, each
   branch (the session's `subtitle`), main branches (`main`, `master`, `trunk`, `develop`) first,
@@ -2422,185 +2136,62 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   **Merge now**, **Cancel**) and posts `/api/github/merge` with the commit id the page showed. The
   answer shows in the row, takes the focus, and is read out. One that cannot be merged yet says why.
   Saving Settings drops the last answer, so the view asks again.
-- **Cloud:** always in the nav, in two parts. **Claude Code cloud sessions:** Claude Code gives
-  other programs no list of them, and Pleni never reads the person's claude.ai login, so this part
-  has an **Open your Claude cloud sessions** link to `https://claude.ai/code` (a new tab,
-  `rel="noopener noreferrer"`) and, with Live GitHub status on, the pull requests in the `GET
-  /api/github` answer whose branch starts with `claude/` (the branches cloud sessions push), open
-  and draft ones first, then the newest, at most 20: each with its title and number linking to
-  GitHub, its state and checks pills, the repository, the branch and "Updated". The page asks
-  `GET /api/github` as the Pull requests page does, only while it is open. With Live GitHub status
-  off it says to turn it on in Settings, under Sources; a note says a session that has opened no
-  pull request shows only on claude.ai/code. **Codex cloud tasks:** the person's Codex cloud tasks, newest first, from `GET /api/cloud`. The page asks when
-  it opens and then once a minute while it stays open and visible, never on another page; **Look
-  again** asks with `?fresh=1`. Each task shows its title, a status chip in plain words (`pending`
-  "Working", `ready` "Ready", `applied` "Applied", `error` "Error", else "Unknown"), the environment
-  name, "Updated" with the List's ago words, "3 files · +120 −14", "Has a pull request" when
-  `review` is true, "N tries" when `attempts` is more than 1, and **Open on chatgpt.com** (a new tab,
-  `rel="noopener noreferrer"`, only for an address of the form
-  `https://chatgpt.com/codex/tasks/<id>`). A note says that Pleni shows titles and status, never
-  messages. Empty: "No Codex cloud tasks." An error shows its plain message and **Look again**.
-  While the setting is off, this part says so (the Cloud link stays, for the Claude part). Saving
-  Settings drops the last answer.
 - **Drawer:** clicking a tile opens the session's details and live recent events from
   `/api/session`. Esc closes it; focus is trapped while open and returned afterwards. Control
-  buttons are shown only when signed in. When `snapshot.actions.openTerminal` is true, the Now tab
-  of a Claude Code session, a Codex thread or a Codex helper has an **Open in PowerShell** button
-  that posts `/api/open`; a Claude Code helper's has **Open its session in PowerShell**, which opens
-  the session it works inside. The answer shows in the status line under the tabs; a refusal fades
-  after 20 seconds, so the button does not look stuck once its reason has passed. When
-  `snapshot.actions.rollover` is true, the Now tab of a main Claude Code session or Codex thread has
-  **Roll over…**. It opens a section that asks `GET /api/rollover` (again every 5 seconds while
-  open) and shows the four steps: the exact ask message with **Ask in PowerShell** and **Copy the
-  message**, closing the old session (`/exit`, or `/quit` for Codex), the exact start message with
-  **Start in PowerShell** and **Copy the message** (plus `/rename <name>` and its copy button for
-  Codex), and a check. Each button posts `/api/rollover`; its answer shows under that step and is
-  read out through the page's live region. The check finds the newest other session of the same tool
-  whose title is the name and that started later, links to it, and says when the relay now wakes it
-  (its parent is the relay tile). It says whether the handoff note is there, and when it was
-  written. A session without a usable name shows the reason instead of the steps. When
-  `snapshot.actions.newAgent` is true, the Now tab of a main Claude Code session or a Codex thread
-  (not a reviewer) has **New agent here…**. It opens a section with Tool (Claude Code or Codex, the
-  session's own tool first), Name, and **Start in PowerShell**, which posts `/api/new` (Enter in the
-  name box does the same). The page checks the name with the server's rule first and marks the box
-  when it is bad. For Codex it shows `/rename <name>` with a copy button. The answer shows under the
-  button and is read out through the page's live region. A repaint keeps a text box's caret where it
-  was, so typing goes on while the panel updates. When `snapshot.actions.teleport` is true, a main
-  Claude Code session's Now tab has **Bring a cloud session here**, which posts `/api/teleport`; its
-  answer shows in the status line under the tabs, like Open in PowerShell. When
-  `snapshot.actions.send` is true, the side panel of a main Claude Code session or Codex thread has
-  a **Chat** tab after Now: the messages to the session and its answers from the recent events
-  (`user`, `assistant` and `error` events with text, the newest 60, newest at the bottom, kept
-  scrolled to the bottom while the person is there), a **Message** box (at most 8,000 characters;
-  the count shows from 7,000) and **Send** (Ctrl+Enter does the same). The tab is built once and
-  only its parts change, so a repaint never touches what the person types; a message not sent yet is
-  kept while the page is open, also when the panel closes. While the tab shows, the page asks
-  `GET /api/send` every 4 seconds, and the line under the box says why a message cannot go out now
-  (the button then has `aria-disabled="true"` and says why when pressed). Send posts `/api/send`
-  with a new one-time `id` for each message (the same `id` again when the person retries the same
-  text), and the line says "Sent. Pleni is waiting for the answer…", then "Answered" or that the
-  turn ended with an error, read out through the page's live region. The help under the box says what
-  a sent message may do (`mode`) and that it uses the person's plan. When `snapshot.actions.answers`
-  is true, a main Claude Code session has **Answer its questions in Pleni** under Tell me if this
-  stops working, a box that posts `/api/answering` (Settings' own copy is updated too) and says how
-  long Pleni holds a question. Each held question of the session (`snapshot.asks` whose `on` is its
-  key; the person's own side panel shows those on `you`) is a section at the top of the Now tab: for
-  a question, each question as a group of radio buttons (check boxes when `multiSelect`) with
-  **Other** and a box for the person's own words (typing there picks Other), then **Send answer**; for
-  a plan, the plan (line breaks kept, scrolls by itself), a box for what should change, **Approve the
-  plan** and **Keep planning**; for a permission prompt, the tool and its detail, a box for why not,
-  **Allow once** and **Deny**. Every kind has **Answer in the session instead** (`release`) and says
-  until when Pleni holds it. Picks and typed words are kept per question while it waits, so a
-  repaint never loses them. The answer posts `/api/answer`; its result shows under the tabs and is
-  read out. Sessions and the relay have a **Tell me if this stops working** box that posts
-  `/api/watch`; Settings' own copy of the settings is updated too, so saving Settings later keeps it.
-- **Settings:** every field in `DEFAULTS`, saved with `POST /api/settings`. Under the Settings
-  title, the page says which version runs ("This is Pleni 0.2.0 (commit 0c5808a)."). The form is
-  split into seven groups, shown as tabs (`role="tablist"`; arrow keys, Home and End move between
-  them): **Basics** (You and the map; What the page shows, with Finished for, Call a turn stuck
-  after and Reviewers folded under **More choices**), **Team** (Names and roles, Chain of command,
-  Projects, Ranks by model with its words folded), **Models** (Codex models, see below), **Sources** (Where Pleni looks, Mailbox,
-  GitHub: Live GitHub status, Merge button, How to merge; Codex cloud tasks: **Show my Codex cloud
-  tasks**, `codexCloud.live`),
-  **Alerts** (Needs you, with `alerts.stoppedMinutes` and the Pop-ups box; Roll over soon, with
-  the three `rollSoon` limits), **Buttons** (Open sessions: Open in PowerShell, New agent, Bring a
-  cloud session here and Roll over, and a line when the computer does not run Windows; Dispatch
-  task: **Show the Dispatch Task button**, `actions.dispatchTask`; Send
-  messages: the `actions.send` box and **A sent message may**, `send.mode`: "Read files and answer"
-  or "Also change files in its folder"; Answer questions: what `GET /api/hooks` says, asked when the
-  group opens, with **Connect Pleni to Claude Code**, **Connect again** or **Disconnect** posting
-  `/api/hooks` (Settings' own copy of `actions.answers` follows), Claude Code's settings file, the
-  lines Connect adds in a fold, and **Hold a question for**, `answers.waitMinutes`; Plan limits from
-  Claude Code: what Connect does in plain words, then what `GET /api/statusline` says, asked at the
-  same times as `/api/hooks`: **On** (Pleni's status line is in Claude Code's settings), **Needs
-  Connect again** (it is from another place, or `actions.limits` is on and Pleni's status line is
-  gone, with a note when the person's own is there instead) or **Off**, with
-  **Connect plan limits**, **Connect again** or **Disconnect** posting `/api/statusline` (Settings' own
-  copy of `actions.limits` follows; a Disconnect that left the file alone shows the reason, not
-  "Pleni took its status line out"; keyboard focus moves to the box's first button when the one
-  pressed is gone), a line that says the person's own status line keeps showing
-  when there is one, Claude Code's settings file, and the lines Connect adds in a fold; in the demo
-  "The demo has no Claude Code to connect.") and **Devices**
-  (Password; On this Wi-Fi; Signed-in devices; Through Tailscale; Allowed through Tailscale, with
-  the port; and where the settings file is). When signed in, the group asks `GET /api/devices`
-  when it opens and every 5 seconds while it shows (and hides the master key on plain HTTP Wi-Fi,
-  where `key` is `null`).
-  - **Password:** with none, two `new-password` fields and **Set the password**; with one, when it
-    was set, **Change the password** (the same fields, **Save the new password**, **Cancel**) and
-    **Remove the password** (which asks first). After too many wrong tries it says password
-    sign-in is off, with **Turn password sign-in back on** and **Set a new password**. Each posts
-    `/api/password`. The page checks the length and that both fields match first. Enter in a field
-    sets the password and never saves the form, and the message line sits outside the repainted
-    box, so it never clears the fields.
-  - **On this Wi-Fi:** **Open Pleni on this Wi-Fi** (only with a password; it chooses the likeliest
-    of `lan.others` and names it), **Open Pleni here** next to each other address, and **Turn Wi-Fi
-    access off** post `/api/lan` (Settings' own copy of `remote.lan` and `remote.lanAddresses`
-    follows). While on, it shows the first working address as a QR code (`qrSvg` from
-    `public/qr.js`) and text with its adapter's name and **Copy the address**, more working
-    addresses in a fold, the addresses that failed, and the other addresses of this computer (in a
-    fold when one works). With none working, it says Pleni does not answer on this network. It also
-    says what to do when Windows asks about Node.js, and that the address has no padlock. The demo
-    says it does not open.
-  - **Signed-in devices:** each device's name, how and when it signed in, and when it was last
-    used, with **Sign out**, and **Sign out every device**; each posts `/api/devices`.
-  - **Through Tailscale:** this computer's address, the address for other devices with **Copy the
-    address** (or the three setup steps, `tailscale serve --bg <port>`, open it on the other
-    device, Allow, when none is set), the devices turned away lately with **Allow**, and (when
-    `key` is present, not `null` over plain Wi-Fi) **Copy the key** and **Copy a sign-in link**
-    (`https://<host>/?t=<key>`). Allow adds the host and the login to the lists and saves when no
-    other change waits to be saved; otherwise it fills them in and asks to save.
-  - On another device, **This device** also shows which address the page is using, to bookmark it,
-    and **Sign out of this device** (`POST /api/signout`, then the page starts again), alongside the
-    Password, Wi-Fi, Signed-in devices, and Tailscale controls.
-
-  `#/settings/<group>` opens a group, and choosing a tab puts its group in the address. **Find a setting** shows, from every group, the sections whose group
-  name, heading, notes, rows, or a few extra words (`data-find`) have each typed word at the start
-  of a word. It marks the matching rows, opens a fold that holds a match, hides the tabs, and says
-  how many sections match; Esc clears it. All groups are one form, so Save sends every field.
-  Before saving, the page checks the form: whole numbers within the server's limits, full folder
-  paths, host names, and Tailscale logins (`name@domain`), at most 20 of each. A bad field gets
-  `aria-invalid="true"` and a plain message tied to it with `aria-describedby`, and its tab gets a
-  red dot. The message under the form names the groups that hold bad fields. Focus moves to the
-  first bad field in the open group, or else the first one, after opening its group and fold.
-  Nothing is sent. After a save, the page compares what the server saved with what it sent and
-  names any value the server had to change; the port message uses the saved port.
-- **Settings → Models:** the **Change models** box is `models.edit`, saved with the other
-  settings. Under it are a **Codex** section and a **Claude Code** section. The page asks
-  `GET /api/models` when the group opens (and **Look again**). Each section shows where its tool
-  keeps its settings and any `notes`, then menus for **Sergeants and new threads** (Model,
-  with "Codex default"; Effort, with "Codex default"), **Workers** (Model, with "Same as its
-  sergeant"; Effort, with "The sergeant chooses"), and a table of **Worker types** (type and file,
-  when a sergeant uses it, Model with "Same as other workers", Effort with "The sergeant chooses";
-  at phone width each type is a card with its cells named). An effort menu offers the levels its
-  model takes, from Codex's list, else every level. A model menu offers `codex.models`; without
-  Codex's list it adds **Another model…**, which opens a box for a model name. The menus are off
-  unless `edit` and `here` are both true, and a note says why. The section keeps its own copy of
-  the values, apart from the other settings, and **Save to Codex** posts only what changed, with
-  `tag` (null for "Codex default" and the like). **Add a worker type** (a fold, which stays open
-  through a repaint) posts `add` with a name, when a sergeant uses it, and a model. Each answer
-  shows next to the buttons and is read out, and the section asks again after it; a line Pleni
-  will not change says so under its menu. Enter in the section never saves the whole form, and the
-  main Save settings button saves the box but no model line. The Claude Code section is the same,
-  with **Save to Claude Code**, `app: 'claude'`, "Claude Code default", **Another model…** always
-  offered, and these changes: its sergeant Effort is off until a model is picked, and picking a
-  model shows the effort `modelEfforts` holds for it (which counts as a change only when it
-  differs); a worker's Effort row only says that Claude Code has no such setting; and a worker
-  type's Effort offers `typeEfforts`.
+  buttons are shown only when signed in. On Windows (when not in demo), the Now tab of a Claude
+  Code session, a Codex thread or a Codex helper has **Open in PowerShell** (`/api/open`), a Claude
+  Code helper has **Open its session in PowerShell**, a main Claude Code session or non-reviewer
+  Codex thread has **New agent here…** (Tool, Name, **Start in PowerShell** posting `/api/new`),
+  and the side panel of a main Claude Code session or Codex thread has a **Chat** tab after Now:
+  the messages to the session and its answers from the recent events (`user`, `assistant` and `error`
+  events with text, the newest 60, newest at the bottom, kept scrolled to the bottom while the person
+  is there), a **Message** box (at most 8,000 characters; the count shows from 7,000) and **Send**
+  (Ctrl+Enter does the same). The tab is built once and only its parts change, so a repaint never
+  touches what the person types; a message not sent yet is kept while the page is open, also when
+  the panel closes. While Chat shows, the page asks `GET /api/send` every 4 seconds, and the line
+  under the box says why a message cannot go out now (`aria-disabled="true"`). Send posts
+  `/api/send` with a new one-time `id` per message and updates status ("Sent. Pleni is waiting for
+  the answer…", then "Answered" or error). When `snapshot.actions.answers` is true, a main Claude
+  Code session has **Answer its questions in Pleni** posting `/api/answering`. Each held question
+  of the session (`snapshot.asks` whose `on` is its key; `you`'s drawer holds unmapped ones) renders
+  at the top of the Now tab with **Send answer**, **Approve the plan** / **Keep planning**, or
+  **Allow once** / **Deny**, plus **Answer in the session instead** (`release`). Sessions and the
+  relay have **Tell me if this stops working** posting `/api/watch`.
+- **Settings:** saved with `POST /api/settings` (except **Orchestrator** save/relay controls and
+  **Models** save buttons). Under the Settings title, the page says which version runs ("This is
+  Pleni 0.3.0 (commit …)."). The form has seven groups as tabs (`role="tablist"`):
+  1. **Orchestrator** (`#/settings/orchestrator`):
+     - **OpenAI Planner & Coordinator:** `orchestrator.plannerModel`, `orchestrator.plannerEffort`,
+       `orchestrator.coordinatorModel`, `orchestrator.coordinatorEffort` (`gpt-5.4`, `gpt-5.4-mini`,
+       `o3`, plus discovered Codex models) with **Save orchestrator** (`POST /api/relay`).
+     - **Subscription Relay:** live status polled every 2.2 s (`GET /api/relay`) for `HQ`, `OpenAI
+       Codex`, `Claude Code`, `Antigravity Gemini` and `Grok Build` with pending counts,
+       `Running`/`Stopped`/`Halted` pills, halt reasons, and **Start relay**, **Stop relay**,
+       **Clear halt** buttons (`POST /api/relay`).
+     - **Answer questions:** what `GET /api/hooks` says, with **Connect Pleni to Claude Code**,
+       **Connect again** or **Disconnect** posting `/api/hooks` (updates `actions.answers`), Claude
+       Code's settings path, hook JSON preview in a fold, and **Hold a question for**
+       (`answers.waitMinutes`).
+  2. **Basics** (`#/settings/basics`): **You and the map** (`displayName`, `Theme`, `titles`,
+     `groupBy`, `toolTiles`) and **What the page shows** (`content`, `window.recentHours`, and under
+     **More choices** `window.activeMinutes`, `window.staleMinutes`, `showReviewers`).
+  3. **Team** (`#/settings/team`): **Names and roles** (search and edit `people` / unhide),
+     **Projects** (`projects` label/hide), and **Ranks by model** (`modelTiers`).
+  4. **Models** (`#/settings/models`): **Change models** (`models.edit`), **Codex**, and
+     **Claude Code** (`GET/POST /api/models`, **Save to Codex** / **Save to Claude Code**, **Add a
+     worker type**).
+  5. **Sources** (`#/settings/sources`): **Where Pleni looks** (`claude`, `claudeDesktop`, `codex`,
+     `grok`, `antigravity`) and **GitHub** (`github.live`, `github.merge`, `github.mergeMethod`).
+  6. **Alerts** (`#/settings/alerts`): **Needs you** (`alerts.stoppedMinutes` and browser **Pop-ups**).
+  7. **Devices** (`#/settings/devices`): Password, On this Wi-Fi (QR code + addresses), Signed-in
+     devices, Through Tailscale / This device, Allowed through Tailscale (including `port`), and
+     Settings file path. Polls `GET /api/devices` every 5 s while open (`key` is `null` over Wi-Fi).
+  **Find a setting** filters sections live across all tabs; validation marks bad fields with
+  `aria-invalid` and tab red dots before saving.
 - **Version:** the app bar shows the version beside the name (hidden at phone width, like the name;
   its tooltip adds the commit). The page keeps the first `X-Pleni-Version` and `X-Pleni-Build` it
   gets; when a later snapshot answer carries others, Pleni was updated and started again, and a
   notice says "Pleni was updated. It now runs version …. Reload this page to use it."
-- **Agent mail:** a tile whose `mail.unread` is above 0, the person's included, gets "N new
-  messages" on its bottom edge (and in its label for screen readers). The Now tab of a tile with
-  `mail` says what waits for it and since when, and whether the relay wakes it for mail ("Nothing
-  wakes it for mail. It sees mail only when it checks." otherwise). The person's tab says how to
-  read their mail in PowerShell, in the mailbox's `bin` folder: `.\agent-mail.ps1 -Read -Me
-  '<name>'`. A tile with `mail.toYou` also gives that command and the one to answer it:
-  `.\agent-mail.ps1 -Send -From '<your name>' -To '<its name>' -Text 'your answer'`. Pleni sends
-  no mail. Feed lines read "<sender> sent mail to <receiver>", up when the receiver is above the
-  sender on the map, else down; a side that is not on the map shows its mail name. A relay wake
-  reads "Relay woke <agent>". Working mode shows the relay while one of its lines is lit, and always
-  while the AI tools button is pressed.
 - **Chosen or default:** where a tile, a List row or the side panel shows a sub-agent's model and
   effort, a part its sergeant did not choose (`chosen.model` or `chosen.effort` false) ends with
   "(default)", and both with "(defaults)": "Sonnet 5.5 · max effort (defaults)". The Details tab
@@ -2608,17 +2199,11 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
   are defaults", or which one it chose), and under the table, where defaults come from: the worker
   type's model, else the worker model in Settings > Models, else the model of the session that
   started it; the worker type's effort, else that session's. Nothing is marked when `chosen` is null.
-- **Roll over soon:** a session whose node has `rollSoon` gets a "Roll over soon" badge on the top
-  edge of its tile (the reasons are in the tile's label for screen readers), a "Roll over soon" pill
-  in its List row, and a line at the top of its side panel's Now tab: "Roll over soon: Memory 87%
-  full, squeezed 3 times." Its Details tab shows Memory ("680k of 780k tokens (87% full)", or
-  "40k tokens in use" while the size is unknown) and Squeezed ("3 times, last 2 hours ago").
-- **Hide from the map:** the Now tab of a Claude Code, Codex, Grok, Kimi Code, Gemini CLI or Antigravity CLI session or helper
-  has **Hide from the map**, which posts `/api/hide`. The side panel closes, since the tile is
+- **Hide from the map:** the Now tab of a Claude Code, Codex, Grok or Antigravity CLI session or
+  helper has **Hide from the map**, which posts `/api/hide`. The side panel closes, since the tile is
   gone, and the notice at the bottom of the page offers Undo, which puts back the role it had.
-  Settings' own copy gets the role too. Roll over's Check step offers **Hide the old session** once
-  the new one is found. The counts line under the Map and List titles adds "N hidden (Settings,
-  Team)".
+  Settings' own copy gets the role too. The counts line under the Map and List titles adds "N hidden
+  (Settings, Team)".
 - **Signing in:** a `401` from the API shows the sign-in box (`#signin`, "Sign in to Pleni")
   instead of "Cannot reach Pleni", and the page keeps polling; the status line says "Sign in
   needed". The box is a form with a hidden `username` field ("Pleni") and a `current-password`
@@ -2654,41 +2239,41 @@ export async function start({ port, configFile, demo, open, renewKey })  // -> {
 
 ```js
 export function createDemoSource({ now = Date.now })
-// -> { poll(): { claude, codex, grok, kimi, gemini, antigravity, mailbox }, mail({ keys, all }), detail(key, since) }
+// -> { poll(): { claude, codex, grok, antigravity, mailbox }, detail(key, since) }
 ```
 
 A deterministic, time-driven cast: a person, two projects, a Codex planner (the HQ orchestrator,
-"Orchestrator") with two sub-agents, a Claude coordinator with three sub-agents (one working, one
-waiting, one done; the coordinator has a long session's numbers, so it shows "Roll over soon"), and
-an HQ mailbox (`~/hq`) with two project mailboxes, Billing service (`billing`, run by that
-coordinator, with its tasks and a note for the person) and Field app (`field-app`, run by "Field app
-coordinator", whose task has two worker runs, W2 a Claude Code session of its own), each with its
-relay, with hand-offs that light up every few seconds. HQ's relay wakes the orchestrator for new
-items, and HQ has one finished task of its own. The project mailboxes link to the two made-up
-projects by name. A Grok session and a Kimi
-Code session work in the same projects, and a Gemini CLI session updates the field app's help pages,
-with a helper that is done. An Antigravity CLI session speeds up the billing service's checkout
-page, with a helper (a conversation of its own) that found the slow queries; like Antigravity CLI's
-own files, it names no model. In its agent mail, the
-planner (which the relay wakes) and "Sales tax research" write to each other every loop, the
-person writes to "Sales tax research", and "Sales tax research" has sent the person ("Ada") a
-question that waits. It is used by `node bin/pleni.js --demo`, the screenshots and the
-tests, so that no real session data is ever needed to show Pleni. With live GitHub status on, the
-demo shows made-up pull requests for its two repositories (`demoGithub(repos, now)`, in the shape
-`src/github.js` gives, run through `parsePulls`); merging them is refused. Settings → Models shows
-made-up Codex settings (`demoModels()`, in the shape `readCodexModels` gives): sergeants on GPT-6.1 Sol
-at high effort, workers on GPT-6 Astra, and two worker types, and made-up Claude Code settings
-(`demoClaudeModels()`): sergeants on Opus at high effort, workers on Sonnet, and two worker types;
-saving them is refused. The Usage popup shows made-up token counts for the last 7 days and
-made-up limits for Claude Code and Codex (`demoUsage(now)`, in the shape `createUsage().read()` gives).
-saving them is refused. `demoSettings` turns Codex cloud tasks on, so the demo always has a Cloud
-page with five made-up tasks about the billing service and the field app, one of each status
-(`demoCloud(now)`, in the shape `src/cloud.js` gives, run through `parseTasks`); nothing is run,
-and a settings save in the demo keeps the saved `codexCloud` as it is. Each scripted
-letter is kept once, at the last time the loop sent it, so the Mail page shows no copies.
-`demoSettings` also puts in two made-up projects, always, in place of any saved ones: Billing
-service (`demobilling01`) and Field app (`demofieldapp1`), with their made-up repositories, so the
-demo (and its pictures) never shows the person's own projects. The Codex worktree session joins
-Field app by its repository name, because its folder is not on the disk. The snapshot says
-`demo: true`, so the Projects page offers no New, Edit or Delete there, and a settings save in the
-demo keeps the saved `projectList` as it is.
+"Orchestrator") with two sub-agents (`Schema review`, `Release notes draft`) plus an automatic
+reviewer (`Automatic review`), a Claude coordinator (`Billing API refactor`) with three sub-agents
+(`Refund endpoint tests` working, `Invoice PDF layout` ready, `Ledger migration check` done), and
+an HQ mailbox (`/home/ada/hq`) with two project mailboxes: `Billing service` (`billing`, run by
+that coordinator, with tasks and a note in `NEEDS-ADA.md`) and `Field app` (`field-app`, run by
+`Field app coordinator`, whose task has two worker runs, W2 a Claude Code session of its own), each
+with its relay, with hand-offs that light up every few seconds. HQ's relay wakes the orchestrator
+for new items, and HQ has one finished task of its own. The project mailboxes link to the two
+made-up projects by name. A Grok session (`Sales tax research`) works in Billing service, a Claude
+session (`Login screen polish`) asks a question, a Codex worktree session (`Offline sync spike`)
+shows an error, and an Antigravity CLI session (`Faster checkout page`) speeds up Billing service's
+checkout page with a helper (`Slow queries`, a conversation of its own; like Antigravity CLI's own
+files, it names no model). It is used by `node bin/pleni.js --demo`, the screenshots and the tests,
+so that no real session data is ever needed to show Pleni.
+
+With live GitHub status on, the demo shows made-up pull requests for its two repositories
+(`demoGithub(repos, now)`, in the shape `src/github.js` gives, run through `parsePulls`); merging
+them is refused. Settings → Models shows made-up Codex settings (`demoModels()`, in the shape
+`readCodexModels` gives): sergeants on GPT-6.1 Sol at high effort, workers on GPT-6 Astra, and two
+worker types, and made-up Claude Code settings (`demoClaudeModels()`): sergeants on Opus at high
+effort, workers on Sonnet, and two worker types; saving them is refused. The Usage popup shows
+made-up token counts for the last 7 days across the four tools (`claude`, `codex`, `grok`,
+`antigravity`) and made-up plan limits for Codex (`demoUsage(now)`, in the shape
+`createUsage().read()` gives, with `null` limits on Claude Code and Grok, and `counted: false` on
+Antigravity CLI). Settings → Orchestrator shows made-up running status for HQ and the 4 fixed lab
+mailboxes (`demoRelayStatus(settings)` in `src/server.js`) and refuses relay actions. `demoSettings`
+always puts in two made-up projects in place of any saved ones: Billing service (`demobilling01`)
+and Field app (`demofieldapp1`), with their made-up repositories, so the demo (and its pictures)
+never shows the person's own projects. The Codex worktree session joins Field app by its repository
+name, because its folder is not on the disk. The snapshot says `demo: true`, so the Projects page
+offers no New, Edit or Delete there, and a settings save in the demo keeps the saved `projectList`
+as it is.
+
+Pleni is made by 8 West Ventures, LLC.

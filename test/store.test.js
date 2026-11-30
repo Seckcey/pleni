@@ -108,7 +108,7 @@ test('only enabled sources are made, with their roots and settings', () => {
   assert.equal(claude.options.settings.content, 'snippets');
   assert.equal(typeof claude.options.now, 'function');
 
-  const off = makeStore({ settings: { sources: { codex: { enabled: false }, claudeDesktop: { enabled: false } } } });
+  const off = makeStore({ settings: { sources: { codex: { enabled: false }, claudeDesktop: { enabled: false }, mailbox: { enabled: false } } } });
   assert.deepEqual(off.f.made.map((s) => s.name), ['claude']);
   assert.equal(off.f.made[0].options.desktopRoot, null);
   const snap = off.store.snapshot();
@@ -142,9 +142,14 @@ test('the snapshot carries a weak ETag of its JSON without the time', () => {
   assert.equal(snap.etag, `W/"${crypto.createHash('sha1').update(untimed).digest('hex')}"`);
   assert.equal(snap.json, json);
   assert.equal(json.includes('etag'), false);
-  assert.deepEqual(Object.keys(snap), ['version', 'now', 'demo', 'sources', 'nodes', 'edges', 'events', 'counts', 'attention', 'asks', 'tasks', 'mail', 'hiddenSessions', 'projects', 'actions', 'codexCloud', 'toolTiles']);
-  assert.deepEqual(snap.codexCloud, { live: false });
+  assert.deepEqual(
+    Object.keys(snap).sort(),
+    ['version', 'now', 'demo', 'sources', 'nodes', 'edges', 'events', 'counts', 'attention', 'asks', 'tasks', 'hiddenSessions', 'projects', 'actions', 'toolTiles', 'mapDensity'].sort(),
+  );
   assert.equal(snap.toolTiles, false);
+  assert.equal(snap.mapDensity, 'detailed');
+  assert.equal(snap.nodes.some((n) => n.kind === 'project'), false);
+  assert.equal(snap.nodes.find((n) => n.key === CLAUDE_KEY).parent, 'you');
   assert.ok(snap.nodes.some((n) => n.key === CLAUDE_KEY));
   assert.ok(snap.nodes.some((n) => n.key === CODEX_KEY));
 });
@@ -205,23 +210,39 @@ test('detail hides text when content is none and survives a throwing source', ()
 test('reload keeps the sources when only the drawing changes', () => {
   const { store, f } = makeStore();
   const before = store.snapshot();
-  store.reload(cleanSettings({ displayName: 'Ada', titles: 'company', people: { [CLAUDE_KEY]: { label: 'Main' } } }), ROOTS);
-  assert.equal(f.made.length, 2);
-  assert.equal(f.live().length, 2);
+  store.reload(cleanSettings({ displayName: 'Ada', titles: 'company', mapDensity: 'compact', people: { [CLAUDE_KEY]: { label: 'Main' } } }), ROOTS);
+  assert.equal(f.made.length, 3);
+  assert.equal(f.live().length, 3);
   const after = store.snapshot();
   assert.notEqual(after, before);
   assert.equal(after.nodes[0].title, 'Ada');
   assert.equal(after.nodes.find((n) => n.key === CLAUDE_KEY).title, 'Main');
+  assert.equal(after.mapDensity, 'compact');
+});
+
+test('changing mapDensity keeps existing sources and updates snapshot.mapDensity', () => {
+  const { store, f } = makeStore({ settings: { mapDensity: 'detailed' } });
+  const before = store.snapshot();
+  assert.equal(before.mapDensity, 'detailed');
+  assert.equal(f.made.length, 3);
+  store.reload(cleanSettings({ mapDensity: 'compact' }), ROOTS);
+  assert.equal(f.made.length, 3, 'mapDensity is VIEW_ONLY and keeps existing sources');
+  assert.equal(f.live().length, 3);
+  const compact = store.snapshot();
+  assert.equal(compact.mapDensity, 'compact');
+  store.reload(cleanSettings({ mapDensity: 'detailed' }), ROOTS);
+  assert.equal(f.made.length, 3);
+  assert.equal(store.snapshot().mapDensity, 'detailed');
 });
 
 test('reload makes new sources when roots or source settings change', () => {
   const { store, f } = makeStore();
-  const [oldClaude, oldCodex] = f.made;
+  const [oldClaude, oldCodex, oldMailbox] = f.made;
   store.reload(cleanSettings({}), { ...ROOTS, claude: '/home/ada/other-claude' });
-  assert.ok(oldClaude.closed && oldCodex.closed);
+  assert.ok(oldClaude.closed && oldCodex.closed && oldMailbox.closed);
   assert.equal(f.live().find((s) => s.name === 'claude').options.root, '/home/ada/other-claude');
 
-  store.reload(cleanSettings({ content: 'none', sources: { codex: { enabled: false } } }), { ...ROOTS, claude: '/home/ada/other-claude' });
+  store.reload(cleanSettings({ content: 'none', sources: { codex: { enabled: false }, mailbox: { enabled: false } } }), { ...ROOTS, claude: '/home/ada/other-claude' });
   assert.deepEqual(f.live().map((s) => s.name), ['claude']);
   assert.equal(f.live()[0].options.settings.content, 'none');
   assert.equal(store.snapshot().sources.codex.enabled, false);
@@ -266,7 +287,11 @@ test('dismissed notices hide until something newer happens, and are kept in the 
     poll: () => ({ ok: true, error: null, root: '/home/ada/.claude', sessions: [session(CLAUDE_KEY, { needs: { kind: 'question', text: null, at: askAt } })] }),
     detail: () => null,
   });
-  const factories = { claude: asking, codex: () => ({ poll: () => ({ ok: true, error: null, root: '/x', sessions: [] }) }) };
+  const factories = {
+    claude: asking,
+    codex: () => ({ poll: () => ({ ok: true, error: null, root: '/x', sessions: [] }) }),
+    mailbox: () => ({ poll: () => ({ ok: true, error: null, root: '/home/ada/mailbox', name: 'mailbox', tasks: [], events: [], relay: null }) }),
+  };
   let t0 = NOW;
   const now = () => (t0 += POLL_MS);
   const store = createStore({ settings: cleanSettings({}), roots: ROOTS, now, factories, stateDir: dir });
@@ -294,36 +319,62 @@ test('dismissed notices hide until something newer happens, and are kept in the 
   assert.deepEqual(fs.readdirSync(dir), ['dismissed.json']);
 });
 
-// ---- Open in PowerShell ----
+// ---- actions ----
 
-test('the snapshot offers the window buttons only when turned on and Pleni runs on Windows', () => {
+test('the snapshot enables core window actions on Windows, dispatchTask everywhere, and answers only when turned on', () => {
   const make = (settings, platform, demo = false) => createStore({ settings: cleanSettings(settings), roots: ROOTS, demo, now: clock(), factories: fakes().factories, platform });
-  const all = { actions: { openTerminal: true, rollover: true, newAgent: true, teleport: true, send: true } };
-  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, dispatchTask: false };
-  assert.deepEqual(make({}, 'win32').snapshot().actions, off);
-  assert.deepEqual(make({ actions: { openTerminal: true } }, 'win32').snapshot().actions, { ...off, openTerminal: true });
-  assert.deepEqual(make({ actions: { rollover: true } }, 'win32').snapshot().actions, { ...off, rollover: true });
-  assert.deepEqual(make({ actions: { newAgent: true } }, 'win32').snapshot().actions, { ...off, newAgent: true });
-  assert.deepEqual(make({ actions: { teleport: true } }, 'win32').snapshot().actions, { ...off, teleport: true });
-  assert.deepEqual(make({ actions: { send: true } }, 'win32').snapshot().actions, { ...off, send: true });
-  assert.deepEqual(make(all, 'win32').snapshot().actions, { ...all.actions, answers: false, dispatchTask: false });
-  assert.deepEqual(make(all, 'linux').snapshot().actions, off);
-  assert.deepEqual(make(all, 'darwin').snapshot().actions, off);
-  // Answering questions and Dispatch Task make no window, so they are not only for Windows.
-  assert.deepEqual(make({ actions: { answers: true } }, 'linux').snapshot().actions, { ...off, answers: true });
-  assert.deepEqual(make({ actions: { dispatchTask: true } }, 'win32').snapshot().actions, { ...off, dispatchTask: true });
-  assert.deepEqual(make({ actions: { dispatchTask: true } }, 'linux').snapshot().actions, { ...off, dispatchTask: true });
-  assert.deepEqual(make({ actions: { dispatchTask: true } }, 'win32', true).snapshot().actions, off);
+  assert.deepEqual(make({}, 'win32').snapshot().actions, {
+    openTerminal: true,
+    newAgent: true,
+    send: true,
+    answers: false,
+    dispatchTask: true,
+  });
+  assert.deepEqual(make({}, 'linux').snapshot().actions, {
+    openTerminal: false,
+    newAgent: false,
+    send: false,
+    answers: false,
+    dispatchTask: true,
+  });
+  assert.deepEqual(make({}, 'darwin').snapshot().actions, {
+    openTerminal: false,
+    newAgent: false,
+    send: false,
+    answers: false,
+    dispatchTask: true,
+  });
+  assert.deepEqual(make({ actions: { answers: true } }, 'win32').snapshot().actions, {
+    openTerminal: true,
+    newAgent: true,
+    send: true,
+    answers: true,
+    dispatchTask: true,
+  });
+  assert.deepEqual(make({ actions: { answers: true } }, 'linux').snapshot().actions, {
+    openTerminal: false,
+    newAgent: false,
+    send: false,
+    answers: true,
+    dispatchTask: true,
+  });
+  assert.deepEqual(make({}, 'win32', true).snapshot().actions, {
+    openTerminal: false,
+    newAgent: false,
+    send: false,
+    answers: false,
+    dispatchTask: false,
+  });
 });
 
-test('turning Open in PowerShell on keeps the sources and shows at once', () => {
+test('turning answers on keeps the sources and shows at once', () => {
   const f = fakes();
   const store = createStore({ settings: cleanSettings({}), roots: ROOTS, now: clock(), factories: f.factories, platform: 'win32' });
-  assert.equal(store.snapshot().actions.openTerminal, false);
-  store.reload(cleanSettings({ actions: { openTerminal: true } }), ROOTS);
-  assert.equal(store.snapshot().actions.openTerminal, true);
-  assert.equal(f.live().length, 2, 'the same sources are kept');
-  assert.equal(f.made.length, 2);
+  assert.equal(store.snapshot().actions.answers, false);
+  store.reload(cleanSettings({ actions: { answers: true } }), ROOTS);
+  assert.equal(store.snapshot().actions.answers, true);
+  assert.equal(f.live().length, 3, 'the same sources are kept');
+  assert.equal(f.made.length, 3);
 });
 
 test('session() gives the folder, state, name, model, effort and permission mode of a top-level Claude Code session or a Codex thread', () => {
@@ -333,7 +384,6 @@ test('session() gives the folder, state, name, model, effort and permission mode
   assert.deepEqual(store.session(CODEX_KEY), { id: CODEX_KEY.slice('codex:'.length), ...rest, model: 'gpt-6.1-sol' });
   assert.equal(store.session(`${CLAUDE_KEY}/a1b2c3`), null);
   assert.equal(store.session('grok:cccccccc-0000-4000-8000-000000000001'), null);
-  assert.equal(store.session('gemini:dddddddd-0000-4000-8000-000000000001'), null);
   assert.equal(store.session('antigravity:eeeeeeee-0000-4000-8000-000000000001'), null);
   assert.equal(store.session('claude:aaaaaaaa-0000-4000-8000-00000000ffff'), null);
   assert.equal(store.session(null), null);
@@ -345,24 +395,4 @@ test('the demo has no real sessions to open', () => {
   assert.equal(store.demo, true);
   for (const key of Object.values(DEMO_KEYS)) assert.equal(store.session(key), null);
   assert.equal(store.session(CLAUDE_KEY), null);
-});
-
-test('the Mail page gets the demo mail with the person, whole, and none without a mailbox', () => {
-  const store = createStore({ settings: {}, roots: {}, demo: true });
-  const mail = store.mail();
-  assert.equal(mail.name, 'Ada');
-  assert.equal(mail.readAt, null);
-  assert.ok(mail.messages.length >= 2);
-  assert.ok(mail.messages.every((m) => m.toYou || m.fromYou), 'only mail with the person');
-  assert.ok(mail.messages.some((m) => m.toYou && m.text.includes('\n')), 'whole text, line breaks kept');
-  assert.ok(store.mail({ all: true }).messages.length > mail.messages.length);
-  store.dismiss('you|mailread', 123);
-  assert.equal(store.mail().readAt, 123);
-  store.close();
-  const hidden = createStore({ settings: { content: 'none' }, roots: {}, demo: true });
-  assert.ok(hidden.mail().messages.every((m) => m.text === null));
-  hidden.close();
-  const none = createStore({ settings: {}, roots: {} });
-  assert.equal(none.mail(), null);
-  none.close();
 });

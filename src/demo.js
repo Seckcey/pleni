@@ -1,7 +1,6 @@
 // A made-up cast that moves on its own, for `node bin/pleni.js --demo`, screenshots and tests.
 // Everything is worked out from the clock passed in: the same time always gives the same data.
 import { cleanSettings } from './config.js';
-import { parseTasks } from './cloud.js';
 import { parsePulls } from './github.js';
 import { lastDays } from './usage.js';
 
@@ -34,9 +33,6 @@ const LOGIN = 'claude:9e8d7c6b-5a49-4382-a1b0-c9d8e7f6a5b4';
 const OFFLINE = 'codex:019a3e10-2f77-7c54-b15a-9e5162738495';
 const TILES = 'claude:3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f';
 const RATES = 'grok:01a13b20-5c6d-7e8f-9a0b-1c2d3e4f5a6b';
-const ROUNDING = 'kimi:7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
-const HELP_PAGES = 'gemini:4b5c6d7e-8f90-4a1b-9c2d-3e4f5a6b7c8d';
-const SCREENSHOTS = `${HELP_PAGES}/codebase_investigator-5e6f`;
 // An Antigravity CLI helper is a conversation of its own, with an id of its own.
 const CHECKOUT = 'antigravity:5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f';
 const SLOW_QUERIES = 'antigravity:6d7e8f9a-0b1c-4d2e-9f3a-4b5c6d7e8f90';
@@ -44,8 +40,8 @@ const FIELD_LEAD = 'claude:6e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b';
 const DOWNLOADS = 'claude:7f2a3b4c-5d6e-4f70-8a9b-0c1d2e3f4a5c';
 // Made-up GitHub repositories for the Pull requests view.
 const GITHUB = { billing: 'example/billing-service', field: 'example/field-app' };
-const TOOLS = ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity'];
-const ROOTS = { claude: '.claude', codex: '.codex', grok: '.grok', kimi: '.kimi-code', gemini: '.gemini', antigravity: '.gemini/antigravity-cli' };
+const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
+const ROOTS = { claude: '.claude', codex: '.codex', grok: '.grok', antigravity: '.gemini/antigravity-cli' };
 
 // The planner is HQ's orchestrator; the coordinator runs the Billing service project mailbox.
 export const DEMO_KEYS = Object.freeze({ planner: PLANNER, coordinator: COORDINATOR, fieldCoordinator: FIELD_LEAD });
@@ -111,7 +107,6 @@ const CAST = [
       ['Agent', 'Refund endpoint tests', 'Started a helper.'],
     ],
     texts: ['The invoice service is split in two. Refunds are next.', 'Tests pass. Moving the PDF code into its own module.'],
-    // A long session, so the demo shows "Roll over soon".
     context: { used: 690000, size: 780000, squeezes: 3, squeezedAgo: 140 },
   },
   {
@@ -159,34 +154,6 @@ const CAST = [
     model: 'grok-4.7', effort: 'high', status: 'ready', start: 35, end: 3,
     prompt: 'Find the sales tax changes coming next year in our three states.',
     last: 'Two of the three states change their rates next year. My notes are in docs/tax-rates.md.',
-  },
-  {
-    key: ROUNDING, kind: 'session', title: 'Currency rounding check', cwd: FIELD, branch: 'main', entrypoint: null,
-    model: 'k3', effort: 'max', status: 'working', start: 20,
-    prompt: 'Check that every price is rounded the same way.',
-    tools: [
-      ['Grep', 'Math.round', 'Found 14 matches in 6 files.'],
-      ['ReadFile', 'currency.ts', 'Read 210 lines.'],
-      ['Bash', 'Run the money tests', '52 passed, 0 failed.'],
-    ],
-    texts: ['Two screens round prices down instead of to the nearest cent.', 'The cart and the receipt now round the same way.'],
-  },
-  {
-    key: HELP_PAGES, kind: 'session', title: 'Help pages refresh', cwd: FIELD, branch: 'main', entrypoint: null,
-    model: 'gemini-3-pro-preview', effort: null, status: 'working', start: 28,
-    prompt: 'Bring the help pages up to date with the new login screen.',
-    tools: [
-      ['ReadFile', 'login-help.md', 'Read 64 lines.'],
-      ['Shell', 'Build the help pages', 'Built 12 pages.'],
-      ['WriteFile', 'login-help.md', 'Wrote 70 lines.'],
-    ],
-    texts: ['The login help page still shows the old buttons.', 'The help pages now match the new login screen.'],
-  },
-  {
-    key: SCREENSHOTS, parent: HELP_PAGES, kind: 'agent', title: 'Find the old screenshots', cwd: FIELD, branch: 'main',
-    entrypoint: null, model: 'gemini-3-flash-preview', effort: null, status: 'done', start: 24, end: 14,
-    prompt: 'Find every help page that shows the old login screen.',
-    last: 'Three help pages show the old login screen: login-help.md, first-run.md and faq.md.',
   },
   // Antigravity CLI names no model and no branch in its files.
   {
@@ -246,7 +213,6 @@ const SPAWNS = {
   [TESTS]: 'Write tests for the refund endpoint',
   [LAYOUT]: 'Lay out the new invoice PDF',
   [LEDGER]: 'Check the ledger migration',
-  [SCREENSHOTS]: 'Find the help pages with old screenshots',
   [SLOW_QUERIES]: 'Find the slow checkout queries',
 };
 
@@ -272,29 +238,6 @@ const MAIL_HISTORY = [
   { ago: 40, dir: 'down', taskId: 'T-103', file: 'assignment.md', title: 'Tax table update' },
   { ago: 32, dir: 'down', taskId: 'T-101', file: 'assignment.md', title: 'Split the invoice service' },
   { ago: 20, dir: 'up', taskId: 'T-103', file: 'questions.md', title: 'Q1: Which tax year should the table use?' },
-];
-
-// Agent mail (relay/bin/agent-mail.ps1), in HQ: sessions and the person write to each other by
-// name. HQ's relay wakes the orchestrator when mail waits for it. `read` is how many beats a message
-// waits.
-const MAIL_AGENTS = [
-  { key: 'orchestrator', name: 'Orchestrator', thread: PLANNER },
-  { key: 'sales-tax-research', name: 'Sales tax research', thread: null },
-  { key: 'ada', name: 'Ada', thread: null },
-];
-const MAIL_NAMES = new Map(MAIL_AGENTS.map((a) => [a.key, a.name]));
-const LETTERS = [
-  { ago: 34, from: 'orchestrator', to: 'sales-tax-research', text: 'Find the sales tax changes coming next year in our three states.' },
-  {
-    ago: 6, from: 'sales-tax-research', to: 'ada', unread: true,
-    text: 'Two of our three states change their sales tax next year:\n\n- North: 6.5% from January 1\n- South: 7% from July 1\n\nShould I update the tax table now, or wait for T-103?',
-  },
-  { ago: 52, from: 'ada', to: 'sales-tax-research', text: 'Please find the sales tax changes coming next year in our three states, and tell me before you change anything.' },
-];
-const LETTER_SCRIPT = [
-  { beat: 6, from: 'orchestrator', to: 'sales-tax-research', read: 4, text: 'Which of the rate changes start in January?' },
-  { beat: 10, from: 'sales-tax-research', to: 'orchestrator', read: 2, text: 'Both of them. The dates are in docs/tax-rates.md.' },
-  { beat: 18, from: 'ada', to: 'sales-tax-research', read: 3, text: 'Thanks. Wait for T-103 before you change the table.' },
 ];
 
 // The Billing service project mailbox's tasks.
@@ -346,27 +289,6 @@ export function createDemoSource({ now = Date.now } = {}) {
       const read = (name) => ({ ok: true, error: null, root: `${HOME}/${ROOTS[name]}`, sessions: sessions.filter((s) => s.platform === name) });
       return { ...Object.fromEntries(TOOLS.map((name) => [name, read(name)])), mailbox: hqMailbox(clock, past) };
     },
-    // The Mail page's messages, in the shape src/sources/mailbox.js gives them.
-    mail({ keys = [], all = false } = {}) {
-      const mine = new Set(keys);
-      return history(clockAt(now())).letters
-        .filter((m) => all || mine.has(m.to) || mine.has(m.from))
-        .sort((a, b) => b.at - a.at)
-        .slice(0, 100)
-        .map((m) => ({
-          id: `${m.to}/${m.unread ? 'new' : 'read'}/${m.at}-${m.from}`,
-          to: m.to,
-          toName: MAIL_NAMES.get(m.to) ?? null,
-          from: m.from,
-          fromName: MAIL_NAMES.get(m.from) ?? null,
-          at: m.at,
-          unread: m.unread,
-          text: m.text,
-          // The demo's mail is in HQ's mailbox.
-          box: 'hq',
-          boxName: 'HQ',
-        }));
-    },
     detail(key, since) {
       const member = BY_KEY.get(key);
       if (!member) return { events: [], next: null };
@@ -389,32 +311,6 @@ export function demoGithub(repos, now = Date.now()) {
       .sort()
       .map((repo) => ({ repo, at: now, error: null, pulls: parsePulls(JSON.stringify(PULLS[repo].map((p) => ghPull(p, now))), repo) })),
   };
-}
-
-// Made-up Codex cloud tasks, as `codex cloud list --json` writes them: every status once.
-const CLOUD_TASKS = [
-  { id: 'task_demo_a1', title: 'Add a refund note to the invoice email', status: 'pending', age: 4, env: 'billing-service', files: 2, added: 31, removed: 4, review: false, tries: 1 },
-  { id: 'task_demo_b2', title: 'Fix the rounding in the monthly invoice total', status: 'ready', age: 95, env: 'billing-service', files: 3, added: 120, removed: 14, review: true, tries: 2 },
-  { id: 'task_demo_c3', title: 'Show the sync time on the field app home screen', status: 'applied', age: 60 * 26, env: 'field-app', files: 1, added: 18, removed: 2, review: true, tries: 1 },
-  { id: 'task_demo_d4', title: 'Speed up the offline photo upload', status: 'error', age: 60 * 50, env: 'field-app', files: null, added: null, removed: null, review: false, tries: 3 },
-  { id: 'task_demo_e5', title: 'Write tests for the late fee rules', status: 'ready', age: 60 * 80, env: 'billing-service', files: 4, added: 210, removed: 0, review: false, tries: 1 },
-];
-
-// The answer GET /api/cloud gives in the demo, in the same shape as src/cloud.js gives it.
-export function demoCloud(now = Date.now()) {
-  const raw = CLOUD_TASKS.map((t) => ({
-    id: t.id,
-    url: `https://chatgpt.com/codex/tasks/${t.id}`,
-    title: t.title,
-    status: t.status,
-    updated_at: new Date(now - t.age * MIN).toISOString(),
-    environment_id: null,
-    environment_label: t.env,
-    summary: { files_changed: t.files, lines_added: t.added, lines_removed: t.removed },
-    is_review: t.review,
-    attempt_total: t.tries,
-  }));
-  return { at: now, tasks: parseTasks(JSON.stringify({ tasks: raw, cursor: null })), error: null };
 }
 
 // What GET /api/models gives in the demo, in the same shape as readCodexModels in src/models.js.
@@ -471,9 +367,9 @@ export function demoClaudeModels() {
 }
 
 // What GET /api/usage gives in the demo, in the same shape as createUsage().read() in src/usage.js:
-// made-up token counts for the last 7 days, limits for Claude Code (from its status line) and Codex
-// (from its files), and none for Grok, Kimi Code, Gemini CLI and Antigravity CLI, which counts no
-// tokens either. The same time always gives the same numbers.
+// made-up token counts for the last 7 days, limits for Codex (from its files), and none for
+// Claude Code, Grok and Antigravity CLI, which counts no tokens either. The same time always gives
+// the same numbers.
 export function demoUsage(now = Date.now()) {
   const win = lastDays(now);
   // [input, output, cacheRead, cacheWrite] per day, oldest first, in thousands of tokens.
@@ -481,8 +377,6 @@ export function demoUsage(now = Date.now()) {
     claude: [[310, 120, 5200, 410], [280, 96, 4100, 380], [0, 0, 0, 0], [0, 0, 0, 0], [350, 140, 6100, 450], [420, 170, 7300, 520], [190, 82, 3300, 260]],
     codex: [[150, 60, 900, 0], [220, 80, 1400, 0], [180, 70, 1100, 0], [0, 0, 0, 0], [260, 95, 1700, 0], [310, 120, 2100, 0], [140, 52, 800, 0]],
     grok: [[80, 30, 200, 20], [0, 0, 0, 0], [95, 38, 260, 24], [60, 22, 150, 12], [0, 0, 0, 0], [110, 44, 310, 30], [45, 18, 120, 9]],
-    kimi: [[0, 0, 0, 0], [120, 50, 640, 70], [140, 56, 700, 80], [0, 0, 0, 0], [90, 36, 480, 52], [0, 0, 0, 0], [75, 30, 400, 44]],
-    gemini: [[60, 22, 310, 0], [0, 0, 0, 0], [0, 0, 0, 0], [130, 48, 880, 0], [85, 31, 540, 0], [0, 0, 0, 0], [105, 40, 690, 0]],
     antigravity: Array.from({ length: 7 }, () => [0, 0, 0, 0]),
   };
   const tool = (name, limits, counted = true) => {
@@ -499,15 +393,7 @@ export function demoUsage(now = Date.now()) {
   return {
     at: now,
     tools: {
-      claude: tool('claude', {
-        at: now - 2 * MIN,
-        from: 'statusLine',
-        plan: null,
-        windows: [
-          { minutes: 300, usedPercent: 42, resetsAt: now + 95 * MIN },
-          { minutes: 10080, usedPercent: 18, resetsAt: now + 4 * DAY },
-        ],
-      }),
+      claude: tool('claude', null),
       codex: tool('codex', {
         at: now - 9 * MIN,
         from: 'files',
@@ -518,8 +404,6 @@ export function demoUsage(now = Date.now()) {
         ],
       }),
       grok: tool('grok', null),
-      kimi: tool('kimi', null),
-      gemini: tool('gemini', null),
       antigravity: tool('antigravity', null, false),
     },
   };
@@ -553,8 +437,6 @@ function ghPull(p, now) {
 // HQ's orchestrator comes from its relay (relay.plannerKey); the planner here is the same thread.
 export function demoSettings(settings) {
   const clean = cleanSettings(settings);
-  clean.sources.mailbox.planner = PLANNER;
-  clean.sources.mailbox.coordinator = COORDINATOR;
   // Always the two made-up projects: the demo never shows the person's own projects (its pictures
   // go on the website) and never changes them. The Codex worktree under HOME matches Field app by
   // its repository name, because its folder is not on this disk.
@@ -567,8 +449,6 @@ export function demoSettings(settings) {
   for (const [key, role] of [[PLANNER, 'superintendent'], [COORDINATOR, 'coordinator'], [FIELD_LEAD, 'coordinator'], [DOWNLOADS, 'worker']]) {
     clean.people[key] = { ...clean.people[key], role: clean.people[key]?.role || role };
   }
-  // The demo always shows the Cloud page, with made-up tasks: it runs nothing.
-  clean.codexCloud = { live: true };
   return clean;
 }
 
@@ -593,12 +473,6 @@ function history(clock) {
   const mail = ago(MAIL_HISTORY);
   const field = ago(FIELD_HISTORY);
   const own = ago(HQ_HISTORY);
-  const letters = LETTERS.map(({ ago: minutes, unread = false, ...rest }) => ({ ...rest, at: clock.mark - minutes * MIN, unread }));
-  // Each scripted letter and wake once, at the last time the loop sent it, so nothing shows twice.
-  for (const step of LETTER_SCRIPT) {
-    const beat = lastBeat(clock, step.beat);
-    if (beat >= 0) letters.push({ from: step.from, to: step.to, text: step.text, at: beat * BEAT_MS, unread: clock.beat - beat < step.read });
-  }
   const wakes = [];
   for (const step of PLANNER_WAKES) {
     const beat = lastBeat(clock, step.beat);
@@ -622,7 +496,7 @@ function history(clock) {
     }
     for (const { beat: when, ...step } of FIELD_SCRIPT) if (when === beat % LOOP_BEATS) field.push({ at, ...step });
   }
-  return { handoffs, mail, field, own, letters, wakes };
+  return { handoffs, mail, field, own, wakes };
 }
 
 // The newest beat at or before now on which a step of the loop came round (negative before the first).
@@ -676,8 +550,8 @@ function githubOf(cwd) {
 }
 
 // HQ's mailbox, in the shape src/sources/mailbox.js's createMailboxesSource gives it: its own board,
-// its relay (which wakes the orchestrator, for mail and for new items in the projects), the agent
-// mail, and the two project mailboxes, each with a relay and a coordinator of its own.
+// its relay (which wakes the orchestrator for new items in the projects), and the two project
+// mailboxes, each with a relay and a coordinator of its own.
 function hqMailbox(clock, past) {
   const billing = projectMailbox(clock, {
     name: 'billing', folder: PROJECTS[0].folder, tasks: TASKS, events: past.mail, coordinator: COORDINATOR,
@@ -689,10 +563,9 @@ function hqMailbox(clock, past) {
   const threadId = PLANNER.slice(PLANNER.indexOf(':') + 1);
   const plannerWakes = past.wakes.map((w) => ({ key: null, name: null, ...w, planner: true, threadId }));
   own.relay.plannerKey = PLANNER;
-  own.relay.wakes = [...relayWakes(past.letters), ...plannerWakes].sort((a, b) => b.at - a.at);
+  own.relay.wakes = plannerWakes.sort((a, b) => b.at - a.at);
   return {
     ...own,
-    mail: agentMail(past.letters),
     hq: {
       projects: [
         { id: PROJECTS[0].id, name: PROJECTS[0].name, mailbox: billing },
@@ -737,36 +610,7 @@ function projectMailbox(clock, { name, folder, tasks: list, events: all, coordin
       running: true, paused: false, halted: false, coordinatorKey: coordinator,
       lastAt: clock.beatAt, pausedAt: null, haltReason: null, alerts: null, wakes: [],
     },
-    mail: null,
   };
-}
-
-// HQ's relay wakes each agent it knows, a moment after mail comes for it.
-function relayWakes(letters) {
-  const woken = new Map(MAIL_AGENTS.filter((a) => a.thread).map((a) => [a.key, a.name]));
-  return letters
-    .filter((m) => woken.has(m.to))
-    .map((m) => ({ key: m.to, name: woken.get(m.to), at: m.at + 1000, endAt: m.unread ? null : m.at + 6000, running: m.unread, count: 1 }))
-    .sort((a, b) => b.at - a.at);
-}
-
-// The mail part of the mailbox, in the shape src/sources/mailbox.js gives it.
-function agentMail(letters) {
-  const messages = letters
-    .map((m) => ({ to: m.to, from: m.from, fromName: MAIL_NAMES.get(m.from), at: m.at, unread: m.unread, text: m.text }))
-    .sort((a, b) => b.at - a.at);
-  const agents = MAIL_AGENTS.map((a) => {
-    const waiting = messages.filter((m) => m.to === a.key && m.unread);
-    return {
-      key: a.key,
-      name: a.name,
-      unread: waiting.length,
-      since: waiting.length ? Math.min(...waiting.map((m) => m.at)) : null,
-      wakes: a.thread !== null,
-      threadId: a.thread ? a.thread.slice(a.thread.indexOf(':') + 1) : null,
-    };
-  });
-  return { owner: 'Ada', agents, messages };
 }
 
 // The side drawer's recent events, oldest first.

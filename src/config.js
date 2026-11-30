@@ -12,7 +12,8 @@ export const DEFAULTS = deepFreeze({
   displayName: 'You',
   titles: 'plain',
   content: 'snippets',
-  groupBy: 'none',
+  groupBy: 'project',
+  mapDensity: 'detailed',
   // The Map's AI tools button: a tile for each AI tool, with its sessions under it.
   toolTiles: false,
   window: { activeMinutes: 10, recentHours: 24, staleMinutes: 30 },
@@ -23,42 +24,43 @@ export const DEFAULTS = deepFreeze({
     claudeDesktop: { enabled: true, root: null },
     codex: { enabled: true, root: null },
     grok: { enabled: true, root: null },
-    kimi: { enabled: true, root: null },
-    gemini: { enabled: true, root: null },
     antigravity: { enabled: true, root: null },
-    mailbox: { enabled: false, root: null, planner: null, coordinator: null },
+    mailbox: { enabled: true, root: null },
   },
   people: {},
   projects: {},
   // The Projects page: [{ id, name, folders: [{ path, label }], repos: [{ repo, label }] }]. Only this computer can change it.
   projectList: [],
-  chain: [], // [{ match, reportsTo, role }] who reports to whom, by session name; first match wins
   remote: { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] },
-  // The window buttons, Send, and Dispatch, and whether Pleni's hooks or status line are in
-  // Claude Code's settings (answers: Connect and Disconnect in src/answers.js; limits: the status line of
-  // src/statusline.js).
-  actions: { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false, dispatchTask: false },
+  // Whether Pleni's hooks are in Claude Code's settings (answers: Connect and Disconnect in src/answers.js).
+  actions: { answers: false },
   // What a message sent from Pleni may do: 'read' (read files and answer) or 'edit' (also change files in its folder).
   send: { mode: 'read' },
   // How long Pleni holds a question from Claude Code before the session asks in its own window.
   answers: { waitMinutes: 10 },
   // Live pull request status through the GitHub CLI (gh), and the Merge button (this computer only).
   github: { live: false, merge: false, mergeMethod: 'squash' },
-  // The Cloud page lists the person's Codex cloud tasks through `codex cloud list` (this computer only).
-  codexCloud: { live: false },
-  // The Models page may change the model and effort lines in Codex's settings (this computer only).
-  models: { edit: false },
+  // The Models page may change the model and effort lines in Codex's and Claude Code's settings (this computer only).
+  models: { edit: true },
   alerts: { stoppedMinutes: 15 }, // a watched tile counts as stopped after this long without work
-  // "Roll over soon" when any limit is passed; 0 turns that limit off.
-  rollSoon: { memoryPercent: 70, squeezes: 2, days: 7 },
+  orchestrator: {
+    plannerModel: 'gpt-5.4',
+    plannerEffort: 'high',
+    coordinatorModel: 'gpt-5.4',
+    coordinatorEffort: 'high',
+  },
 });
 
 const TITLES = ['plain', 'military', 'company'];
 const CONTENT = ['snippets', 'none'];
 const GROUP_BY = ['project', 'none'];
+const MAP_DENSITY = ['detailed', 'compact'];
 const ROLES = ['superintendent', 'coordinator', 'lead', 'worker', 'hidden'];
 const MERGE_METHODS = ['squash', 'merge', 'rebase'];
 const SEND_MODES = ['read', 'edit'];
+const ORCHESTRATOR_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const ORCHESTRATOR_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$/;
+const KNOWN_PLATFORMS = new Set(['win32', 'darwin', 'linux', 'freebsd', 'openbsd', 'sunos', 'aix']);
 const RANGES = {
   port: [1024, 65535],
   activeMinutes: [1, 240],
@@ -66,12 +68,8 @@ const RANGES = {
   staleMinutes: [5, 1440],
   stoppedMinutes: [1, 1440],
   waitMinutes: [1, 60],
-  memoryPercent: [0, 100],
-  squeezes: [0, 100],
-  days: [0, 365],
 };
 const MAX_PEOPLE = 500;
-const MAX_CHAIN = 50;
 const MAX_NAME = 80;
 const MAX_PROJECTS = 200;
 // The Projects page. A project holds up to 20 folders and 20 repositories, and all projects
@@ -99,7 +97,7 @@ const MAX_REMOTE = 20;
 const MAX_LAN_ADDRESSES = 10;
 const MAX_TIER_WORDS = 50;
 const MAX_PATH = 4096;
-const NODE_KEY = /^(claude|codex|grok|kimi|gemini|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/;
+const NODE_KEY = /^(claude|codex|grok|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/;
 // A mailbox worker run: mailbox:<task id>/W<n>, or mailbox:<box>:<task id>/W<n> in a project
 // mailbox of an HQ, where <box> is the project's id (never "hq", which is HQ itself). It keeps no
 // session file of its own. A task id never holds ':'.
@@ -122,21 +120,23 @@ export function settingsFile(env = process.env, platform = process.platform, hom
   return pathFor(platform).join(configDir(env, platform, home), 'settings.json');
 }
 
-export function resolveRoots(settings, env = process.env, platform = process.platform, home = os.homedir()) {
-  const p = pathFor(platform);
+export function resolveRoots(settings, env = process.env, home = os.homedir(), platform = process.platform, defaultMailbox = null) {
+  let homeDir = home;
+  let plat = platform;
+  if (KNOWN_PLATFORMS.has(homeDir) && typeof plat === 'string' && !KNOWN_PLATFORMS.has(plat)) {
+    [plat, homeDir] = [homeDir, plat];
+  }
+  const p = pathFor(plat);
   const sources = isObject(settings?.sources) ? settings.sources : {};
   const pick = (name, fallback) => rootFor(sources[name]?.root, p) ?? fallback;
   return {
-    claude: pick('claude', envPath(env, 'CLAUDE_CONFIG_DIR', p) || p.join(home, '.claude')),
-    claudeDesktop: pick('claudeDesktop', desktopRoot(env, platform, home, p)),
-    codex: pick('codex', envPath(env, 'CODEX_HOME', p) || p.join(home, '.codex')),
-    grok: pick('grok', envPath(env, 'GROK_HOME', p) || p.join(home, '.grok')),
-    kimi: pick('kimi', envPath(env, 'KIMI_CODE_HOME', p) || p.join(home, '.kimi-code')),
-    // GEMINI_CLI_HOME names the home folder that holds .gemini, not .gemini itself.
-    gemini: pick('gemini', p.join(envPath(env, 'GEMINI_CLI_HOME', p) || home, '.gemini')),
+    claude: pick('claude', envPath(env, 'CLAUDE_CONFIG_DIR', p) || p.join(homeDir, '.claude')),
+    claudeDesktop: pick('claudeDesktop', desktopRoot(env, plat, homeDir, p)),
+    codex: pick('codex', envPath(env, 'CODEX_HOME', p) || p.join(homeDir, '.codex')),
+    grok: pick('grok', envPath(env, 'GROK_HOME', p) || p.join(homeDir, '.grok')),
     // Antigravity CLI keeps its files in .gemini/antigravity-cli; no environment variable moves it.
-    antigravity: pick('antigravity', p.join(home, '.gemini', 'antigravity-cli')),
-    mailbox: pick('mailbox', null),
+    antigravity: pick('antigravity', p.join(homeDir, '.gemini', 'antigravity-cli')),
+    mailbox: pick('mailbox', defaultMailbox),
   };
 }
 
@@ -160,6 +160,7 @@ export function cleanSettings(raw) {
     titles: oneOf(r.titles, TITLES, DEFAULTS.titles),
     content: oneOf(r.content, CONTENT, DEFAULTS.content),
     groupBy: oneOf(r.groupBy, GROUP_BY, DEFAULTS.groupBy),
+    mapDensity: oneOf(r.mapDensity, MAP_DENSITY, DEFAULTS.mapDensity),
     toolTiles: cleanBool(r.toolTiles, DEFAULTS.toolTiles),
     window: cleanWindow(r.window),
     showReviewers: cleanBool(r.showReviewers, DEFAULTS.showReviewers),
@@ -168,16 +169,14 @@ export function cleanSettings(raw) {
     people: cleanPeople(r.people),
     projects: cleanProjects(r.projects),
     projectList: cleanProjectList(r.projectList),
-    chain: cleanChain(r.chain),
     remote: cleanRemote(r.remote),
     actions: cleanActions(r.actions),
     send: { mode: oneOf(r.send?.mode, SEND_MODES, DEFAULTS.send.mode) },
     answers: { waitMinutes: cleanInt(r.answers?.waitMinutes, DEFAULTS.answers.waitMinutes, RANGES.waitMinutes) },
     github: cleanGithub(r.github),
-    codexCloud: { live: cleanBool(r.codexCloud?.live, DEFAULTS.codexCloud.live) },
     models: { edit: cleanBool(r.models?.edit, DEFAULTS.models.edit) },
     alerts: cleanAlerts(r.alerts),
-    rollSoon: cleanRollSoon(r.rollSoon),
+    orchestrator: cleanOrchestrator(r.orchestrator),
   };
 }
 
@@ -242,7 +241,7 @@ function cleanTiers(raw) {
 function cleanSources(raw) {
   const s = isObject(raw) ? raw : {};
   const out = {};
-  for (const name of ['claude', 'claudeDesktop', 'codex', 'grok', 'kimi', 'gemini', 'antigravity']) {
+  for (const name of ['claude', 'claudeDesktop', 'codex', 'grok', 'antigravity']) {
     const src = isObject(s[name]) ? s[name] : {};
     out[name] = { enabled: cleanBool(src.enabled, DEFAULTS.sources[name].enabled), root: cleanRoot(src.root) };
   }
@@ -250,8 +249,6 @@ function cleanSources(raw) {
   out.mailbox = {
     enabled: cleanBool(m.enabled, DEFAULTS.sources.mailbox.enabled),
     root: cleanRoot(m.root),
-    planner: cleanKeyOrName(m.planner),
-    coordinator: cleanKeyOrName(m.coordinator),
   };
   return out;
 }
@@ -262,9 +259,9 @@ function cleanPeople(raw) {
     const label = cleanText(value.label, 80);
     if (label) entry.label = label;
     if (ROLES.includes(value.role)) entry.role = value.role;
-    // Who this session reports to, chosen by the person: a node key or 'you'.
+    // Who this session reports to, chosen by the person: a node key, project tile, or 'you'.
     const boss = typeof value.reportsTo === 'string' ? value.reportsTo.trim() : '';
-    if (boss && boss !== key && isNodeKey(boss) && !boss.startsWith('project:')) entry.reportsTo = boss;
+    if (boss && boss !== key && isNodeKey(boss)) entry.reportsTo = boss;
     // "Tell me if this stops working" in the tile's side panel.
     if (value.watch === true) entry.watch = true;
     // "Answer its questions in Pleni" in a Claude Code session's side panel.
@@ -386,14 +383,7 @@ function cleanRemote(raw) {
 function cleanActions(raw) {
   const a = isObject(raw) ? raw : {};
   return {
-    openTerminal: cleanBool(a.openTerminal, DEFAULTS.actions.openTerminal),
-    rollover: cleanBool(a.rollover, DEFAULTS.actions.rollover),
-    newAgent: cleanBool(a.newAgent, DEFAULTS.actions.newAgent),
-    teleport: cleanBool(a.teleport, DEFAULTS.actions.teleport),
-    send: cleanBool(a.send, DEFAULTS.actions.send),
     answers: cleanBool(a.answers, DEFAULTS.actions.answers),
-    limits: cleanBool(a.limits, DEFAULTS.actions.limits),
-    dispatchTask: cleanBool(a.dispatchTask, DEFAULTS.actions.dispatchTask),
   };
 }
 
@@ -407,14 +397,21 @@ function cleanGithub(raw) {
   };
 }
 
-function cleanRollSoon(raw) {
-  const r = isObject(raw) ? raw : {};
-  const d = DEFAULTS.rollSoon;
+export function cleanOrchestrator(raw) {
+  const o = isObject(raw) ? raw : {};
+  const d = DEFAULTS.orchestrator;
   return {
-    memoryPercent: cleanInt(r.memoryPercent, d.memoryPercent, RANGES.memoryPercent),
-    squeezes: cleanInt(r.squeezes, d.squeezes, RANGES.squeezes),
-    days: cleanInt(r.days, d.days, RANGES.days),
+    plannerModel: cleanModelName(o.plannerModel, d.plannerModel),
+    plannerEffort: oneOf(o.plannerEffort, ORCHESTRATOR_EFFORTS, d.plannerEffort),
+    coordinatorModel: cleanModelName(o.coordinatorModel, d.coordinatorModel),
+    coordinatorEffort: oneOf(o.coordinatorEffort, ORCHESTRATOR_EFFORTS, d.coordinatorEffort),
   };
+}
+
+function cleanModelName(value, fallback) {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return ORCHESTRATOR_MODEL.test(trimmed) ? trimmed : fallback;
 }
 
 function cleanAlerts(raw) {
@@ -450,32 +447,6 @@ function cleanBool(value, fallback) {
 
 function oneOf(value, allowed, fallback) {
   return allowed.includes(value) ? value : fallback;
-}
-
-// A rule: a session whose name contains `match` reports to the newest session whose name contains
-// `reportsTo`, or to the person when it is 'you'. `role` (optional) sets its rank.
-function cleanChain(raw) {
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  for (const rule of raw) {
-    if (out.length >= MAX_CHAIN) break;
-    if (!isObject(rule)) continue;
-    const match = cleanText(rule.match, MAX_NAME);
-    if (!match) continue;
-    const to = cleanText(rule.reportsTo, MAX_NAME);
-    const reportsTo = !to || /^(you|me)$/i.test(to) ? 'you' : to;
-    const role = ROLES.includes(rule.role) && rule.role !== 'hidden' ? rule.role : null;
-    out.push({ match, reportsTo, role });
-  }
-  return out;
-}
-
-// A node key, or a session name to look for (the newest session whose name contains it).
-function cleanKeyOrName(value) {
-  if (typeof value !== 'string') return null;
-  const key = value.trim();
-  if (isNodeKey(key)) return key;
-  return cleanText(key, MAX_NAME) || null;
 }
 
 function cleanRoot(value, max = MAX_PATH) {

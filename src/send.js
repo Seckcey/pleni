@@ -1,12 +1,11 @@
 // "Send a message": the person types one message to an idle Claude Code session or Codex thread in
-// Pleni, as if they typed it in the session itself. It is off until the person turns it on
-// (settings.actions.send), works on Windows only for now, and the server allows it only for a
-// request made on this computer. For each message Pleni starts the tool once, hidden, in the
-// session's folder: `claude -p --resume <id>` or `codex exec resume <id> -`. The message goes to
-// the program's standard input, never onto a command line, so no shell can read any of it as a
-// command, whatever it says. Pleni keeps no copy of it: the session's own file has it, like any
-// other turn. Its record of sends (sent.jsonl, next to the settings) says when, to which session and
-// how it ended, never what was said.
+// Pleni, as if they typed it in the session itself. Works on Windows only for now, and the server
+// allows it only for an authorized control session. For each message Pleni starts the tool once,
+// hidden, in the session's folder: `claude -p --resume <id>` or `codex exec resume <id> -`. The
+// message goes to the program's standard input, never onto a command line, so no shell can read any
+// of it as a command, whatever it says. Pleni keeps no copy of it: the session's own file has it,
+// like any other turn. Its record of sends (sent.jsonl, next to the settings) says when, to which
+// session and how it ended, never what was said.
 import { spawn as nodeSpawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -211,10 +210,9 @@ export function sendMode(settings) {
   return settings?.send?.mode === 'edit' ? 'edit' : 'read';
 }
 
-// The checks the page's question and a send share: the switch, Windows, a main Claude Code session
-// or Codex thread that is on the map, and not the demo.
+// The checks the page's question and a send share: Windows, a main Claude Code session or Codex
+// thread that is on the map, and not the demo.
 export function sendHead(key, settings, store, platform) {
-  if (settings?.actions?.send !== true) return refuse(403, SEND_MESSAGES.off);
   if (platform !== 'win32') return refuse(409, SEND_MESSAGES.windowsOnly);
   const text = typeof key === 'string' ? key : '';
   const match = SEND_KEY.exec(text);

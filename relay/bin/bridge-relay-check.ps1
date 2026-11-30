@@ -159,17 +159,19 @@ $OwnStub = Join-Path (Split-Path -Parent $HereDir) 'tests\stub-claude.js'
 $StubCodex = Join-Path (Split-Path -Parent $HereDir) 'tests\stub-codex.js'
 $StubGemini = Join-Path (Split-Path -Parent $HereDir) 'tests\stub-gemini.js'
 $StubAgy = Join-Path (Split-Path -Parent $HereDir) 'tests\stub-agy.js'
+$StubGrok = Join-Path (Split-Path -Parent $HereDir) 'tests\stub-grok.js'
 $AgentMail = Join-Path $HereDir 'agent-mail.ps1'
 $SpawnWorker = Join-Path $HereDir 'spawn-worker.ps1'
 if (-not $RelayScript) { $RelayScript = $OwnRelay }
 if (-not $StubCli) { $StubCli = $OwnStub }
-foreach ($f in @($RelayScript, $StubCli, $StubCodex, $StubGemini, $StubAgy, $AgentMail, $SpawnWorker, $PsExe)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Stop-Setup "not found: $f" } }
+foreach ($f in @($RelayScript, $StubCli, $StubCodex, $StubGemini, $StubAgy, $StubGrok, $AgentMail, $SpawnWorker, $PsExe)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Stop-Setup "not found: $f" } }
 if (-not (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue)) { Stop-Setup 'node.exe not found (the stub CLI needs it)' }
 $RelayScript = (Resolve-Path -LiteralPath $RelayScript).Path
 $StubCli = (Resolve-Path -LiteralPath $StubCli).Path
 $StubCodex = (Resolve-Path -LiteralPath $StubCodex).Path
 $StubGemini = (Resolve-Path -LiteralPath $StubGemini).Path
 $StubAgy = (Resolve-Path -LiteralPath $StubAgy).Path
+$StubGrok = (Resolve-Path -LiteralPath $StubGrok).Path
 $DummyOpenAiKey = 'sk-relay-check-dummy-openai'   # set for every relay run; the Codex stub reports whether it saw it
 $DummyGeminiKey = 'relay-check-dummy-gemini-key'  # set for every run; it must pass through to Gemini and be written nowhere
 # The unattended coordinator may run this harness (bridge-relay.ps1 allows it), so it only ever executes the relay and
@@ -699,6 +701,21 @@ function Get-AgyCalls([hashtable]$Fx, [string]$Phase) {
 
 function Get-RunningAgyStubs([hashtable]$Fx) { return @(Get-ChildItem -LiteralPath $Fx.stub -Filter 'agy-running-*' -File -ErrorAction SilentlyContinue).Count }
 
+function Set-GrokStubMode([hashtable]$Fx, [string]$Mode) { [IO.File]::WriteAllText((Join-Path $Fx.stub 'grok-mode.txt'), $Mode, $Utf8) }
+
+function Get-GrokCalls([hashtable]$Fx, [string]$Phase) {
+    $f = Join-Path $Fx.stub 'grok-calls.jsonl'
+    if (-not (Test-Path -LiteralPath $f)) { return }
+    foreach ($l in ((Read-Shared $f) -split "`n")) {
+        $l = $l.Trim()
+        if (-not $l) { continue }
+        try { $c = ConvertFrom-Json -InputObject $l } catch { continue }
+        if (-not $Phase -or $c.phase -eq $Phase) { $c }
+    }
+}
+
+function Get-RunningGrokStubs([hashtable]$Fx) { return @(Get-ChildItem -LiteralPath $Fx.stub -Filter 'grok-running-*' -File -ErrorAction SilentlyContinue).Count }
+
 function Test-SaidText([string]$Out, [string]$Text) {
     # Like Test-Said, for plain text with no pattern in it.
     return (($Out -replace '\s+', '').Contains(($Text -replace '\s+', '')))
@@ -1174,6 +1191,7 @@ try {
         $allow = @($j.allowedTools)
         $deny = @($j.disallowedTools)
         Check ($deny -contains 'Bash(agy*)') 'disallowedTools lacks Bash(agy*), so the coordinator could start Antigravity CLI itself'
+        Check ($deny -contains 'Bash(grok*)') 'disallowedTools lacks Bash(grok*), so the coordinator could start Grok CLI itself'
         $root = [IO.Path]::GetFullPath($fx.mb).TrimEnd('\')
         $fwd = $root -replace '\\', '/'
         $ps = 'powershell -NoProfile -ExecutionPolicy Bypass -File '
@@ -2498,7 +2516,7 @@ try {
         # Refusals in one round, each a note for the next coordinator turn: an unknown tool, a tool that worker_tools does
         # not list, a worker that still runs (its run.json names this test's own process), and the launcher's refusal in
         # its own words, whole.
-        Write-StartRequest $fx 'W2' @{ 'Tool' = 'grok' }
+        Write-StartRequest $fx 'W2' @{ 'Tool' = 'llama' }
         Write-StartRequest $fx 'W3' @{ 'Tool' = 'codex' }
         Write-Brief $fx 'W4' 'implementation' 'claude'
         Write-Text (Join-Path $fx.workers 'W4.run.json') (ConvertTo-Json -InputObject @{ task = $fx.task; worker = 'W4'; state = 'running'; pid = $PID } -Compress)
@@ -4057,6 +4075,142 @@ try {
         $null = Invoke-Relay $fx 'Once' $null
         Check (@(Get-ClaudeAgentCalls $fx).Count -eq 2) 'a message that still waits woke its agent again after 500 newer notes'
         Check (@(Get-MailNotes $fx 'sergeant-wren').Count -ge 2) 'the notes of messages that still wait were pruned'
+    }
+
+    Invoke-Scenario '37 workers in Grok: off until worker_tools lists it, subscription-only key stripping, commits changes, state succeeded, review/error/limit, and start requests' {
+        $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $git) { throw 'git.exe not found: a Grok worker needs a Git worktree' }
+        $fx = New-WorkerFixture 'wk4'
+        $fx.repo = Join-Path $fx.dir 'repo-main'
+        $gitExit = 1
+        $gitPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            Remove-Item -LiteralPath $fx.wt -Recurse -Force
+            $null = & $git.Path init -q $fx.repo 2>$null
+            $gitExit = $LASTEXITCODE
+            if ($gitExit -eq 0) {
+                $null = & $git.Path -C $fx.repo config user.email 'ada@example.com' 2>$null
+                $null = & $git.Path -C $fx.repo config user.name 'Ada' 2>$null
+                $null = & $git.Path -C $fx.repo commit -q --allow-empty -m 'start' 2>$null
+                $gitExit = $LASTEXITCODE
+            }
+            if ($gitExit -eq 0) {
+                $null = & $git.Path -C $fx.repo worktree add -q -b "claude/$($fx.task)" $fx.wt 2>$null
+                $gitExit = $LASTEXITCODE
+            }
+        } finally { $ErrorActionPreference = $gitPreference }
+        if ($gitExit -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $fx.wt '.git') -PathType Leaf)) { throw "git worktree add failed for $($fx.wt)" }
+
+        # Off until worker_tools lists 'grok'.
+        Set-WorkerSettings $fx @{ grok_exe = $StubGrok }
+        Write-Brief $fx 'W1' 'implementation' 'grok'
+        $r = Invoke-Spawn $fx @('-Worker', 'W1', '-Tool', 'grok')
+        Check ($r.code -ne 0 -and (Test-Said $r.out 'Grok workers are off') -and (Test-Said $r.out 'worker_tools')) "-Tool grok was not refused when omitted from worker_tools: $(Get-Tail $r.out)"
+        Check (-not (Test-Path -LiteralPath (Join-Path $fx.workers 'W1.run.json')) -and @(Get-GrokCalls $fx '').Count -eq 0) 'a refused Grok worker started or wrote a run.json'
+
+        # Rejects .ps1 grok_exe and Effort max cleanly.
+        $psStub = Join-Path $fx.dir 'bad-grok.ps1'
+        Write-Text $psStub '# not allowed'
+        Set-WorkerSettings $fx @{ worker_tools = @('claude', 'grok'); grok_exe = $psStub }
+        $r = Invoke-Spawn $fx @('-Worker', 'W1', '-Tool', 'grok')
+        Check ($r.code -ne 0 -and (Test-Said $r.out 'grok_exe') -and (Test-Said $r.out 'not a PowerShell script')) "a .ps1 grok_exe was not refused cleanly: $(Get-Tail $r.out)"
+
+        Set-WorkerSettings $fx @{ worker_tools = @('claude', 'grok'); grok_exe = $StubGrok }
+        $r = Invoke-Spawn $fx @('-Worker', 'W1', '-Tool', 'grok', '-Effort', 'max')
+        Check ($r.code -ne 0 -and (Test-Said $r.out 'Refusing') -and (Test-Said $r.out 'no max effort')) "-Tool grok -Effort max was not refused cleanly: $(Get-Tail $r.out)"
+
+        # Strictly subscription-only: set dummy XAI_API_KEY, GROK_API_KEY and other provider keys, verify stub never sees them.
+        $dummyXaiKey = 'xai-relay-check-dummy-key'
+        $dummyGrokKey = 'grok-relay-check-dummy-key'
+        $prevEnv = @{}
+        foreach ($n in @('XAI_API_KEY', 'GROK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY')) {
+            $prevEnv[$n] = [Environment]::GetEnvironmentVariable($n, 'Process')
+        }
+        $env:XAI_API_KEY = $dummyXaiKey
+        $env:GROK_API_KEY = $dummyGrokKey
+        $env:OPENAI_API_KEY = $DummyOpenAiKey
+        $env:ANTHROPIC_API_KEY = $DummyKey
+        $env:GEMINI_API_KEY = $DummyGeminiKey
+        try {
+            Set-GrokStubMode $fx 'write'
+            $r = Invoke-Spawn $fx @('-Worker', 'W1', '-Tool', 'grok')
+            Check ($r.code -eq 0 -and (Test-Said $r.out 'Launched W1 \(implementation, Grok\)') -and (Test-SaidText $r.out "Grok's default model")) "the Grok launch line did not succeed as expected: $(Get-Tail $r.out)"
+            $led = Join-Path $fx.workers 'runs.md'
+            Check (Wait-Until { (Test-Path -LiteralPath $led) -and (Read-Shared $led) -match '\| W1 \|' } 60) 'the Grok worker run did not finish with a line in runs.md'
+            Set-GrokStubMode $fx 'ok'
+
+            $calls = @(Get-GrokCalls $fx 'start')
+            $s = Get-RunJson $fx 'W1'
+            Check ($calls.Count -eq 1) "expected 1 Grok worker call, got $($calls.Count)"
+            if ($calls.Count -ge 1 -and $s) {
+                $c = $calls[0]
+                Check (-not $c.xai_key_present) 'Grok worker inherited XAI_API_KEY or GROK_API_KEY'
+                Check (-not $c.other_keys_present) 'Grok worker inherited OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY'
+                Check ($c.cwd_flag -eq $fx.wt -and $c.cwd -eq $fx.wt -and $c.permission_mode -eq 'acceptEdits' -and $c.output_format -eq 'streaming-json' -and
+                    $c.disable_web_search -and $c.effort -eq 'high' -and [string]$c.prompt -match 'W1-brief\.md') 'Grok worker arguments or cwd did not match expected headless flags'
+                Check ($s.tool -eq 'grok' -and $s.billing -eq 'grok-own-login' -and $s.state -eq 'succeeded' -and $s.exit_code -eq 0 -and
+                    $s.session_id -eq $c.session_id -and $s.effort -eq 'high' -and $s.commit) "W1.run.json did not record succeeded Grok run cleanly (state '$($s.state)', billing '$($s.billing)', commit '$($s.commit)')"
+                Check ($s.tokens -and $s.tokens.input -eq 1200 -and $s.tokens.output -eq 300 -and $s.tokens.cached -eq 800 -and $s.tokens.total -eq 1500) 'W1.run.json did not record Grok usage tokens'
+            }
+            $tip = ''
+            $gitPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                $tip = ((& $git.Path -C $fx.wt log -1 --format=%H%n%s 2>$null) | Out-String).Trim()
+            } finally { $ErrorActionPreference = $gitPreference }
+            Check ($s -and $s.commit -and $tip.StartsWith([string]$s.commit) -and $tip -match 'W1: changes from the Grok worker run') "the launcher did not commit the Grok worker's change (commit '$($s.commit)', head '$tip')"
+            Check ((Read-Shared $led) -match '\| W1 \| implementation \| succeeded \| 0 \| .*\| grok \| 1500 \(in 1200, out 300, cached 800\) \|') 'runs.md has no Grok line with state succeeded and tokens'
+
+            # Review worker runs in workers dir with --permission-mode plan, -m, and --reasoning-effort low, without committing.
+            Write-Brief $fx 'W2' 'review' 'grok'
+            $r = Invoke-Spawn $fx @('-Worker', 'W2', '-Tool', 'grok', '-Type', 'review', '-Model', 'grok-4.7', '-Effort', 'low', '-Foreground')
+            Check ($r.code -eq 0) "Grok review worker exited $($r.code)"
+            $calls = @(Get-GrokCalls $fx 'start')
+            $s2 = Get-RunJson $fx 'W2'
+            if ($calls.Count -ge 2) {
+                $c2 = $calls[1]
+                Check (-not $c2.xai_key_present -and $c2.cwd_flag -eq $fx.workers -and $c2.cwd -eq $fx.workers -and
+                    $c2.permission_mode -eq 'plan' -and $c2.model -eq 'grok-4.7' -and $c2.effort -eq 'low') 'Grok review worker did not use workers dir, plan mode, model and effort'
+            }
+            Check ($s2 -and $s2.state -eq 'succeeded' -and $s2.model -eq 'grok-4.7' -and $s2.effort -eq 'low' -and -not $s2.commit) 'W2.run.json did not record Grok review worker cleanly'
+
+            # Failure mode exit:1 records failed state and commits nothing.
+            Set-GrokStubMode $fx 'exit:1'
+            Write-Brief $fx 'W3' 'implementation' 'grok'
+            $null = Invoke-Spawn $fx @('-Worker', 'W3', '-Tool', 'grok', '-Foreground')
+            Set-GrokStubMode $fx 'ok'
+            $s3 = Get-RunJson $fx 'W3'
+            Check ($s3 -and $s3.state -eq 'failed' -and $s3.exit_code -eq 1 -and -not $s3.commit) 'exit:1 Grok worker did not record failed state'
+
+            # Start request W4-start.md via bridge-relay.ps1 launches grok worker cleanly.
+            Set-WorkerSettings $fx @{ worker_tools = @('claude', 'grok'); grok_exe = $StubGrok; start_requests = $true }
+            Initialize-Fixture $fx
+            Write-Brief $fx 'W4' 'implementation' 'grok'
+            Write-StartRequest $fx 'W4' @{ 'Tool' = 'grok'; 'Type' = 'implementation'; 'Effort' = 'high' }
+            $r = Invoke-Relay $fx 'Once' $null
+            Check ($r.code -eq 0) "relay -Once for Grok start request exited $($r.code): $(Get-Tail $r.out)"
+            $rec4 = Get-StartRecord $fx 'W4'
+            Check ($rec4 -and $rec4.state -eq 'started') "W4-start.md for Tool: grok was not started (state '$($rec4.state)', msg '$($rec4.message)')"
+            Check (Wait-Until { $rj = Get-RunJson $fx 'W4'; [bool]($rj -and $rj.state -and $rj.state -ne 'running') } 60) 'W4 Grok worker did not finish'
+            $s4 = Get-RunJson $fx 'W4'
+            Check ($s4 -and $s4.tool -eq 'grok' -and $s4.billing -eq 'grok-own-login' -and $s4.state -eq 'succeeded') "W4.run.json did not record succeeded Grok run (state '$($s4.state)')"
+
+            # Daily cap: worker_runs_per_day overrides default 12; after 4 runs today, limit 4 refuses W5.
+            Write-Text (Join-Path $fx.mb 'bin\cost-limits.json') '{"worker_runs_per_day":{"grok":4}}'
+            Write-Brief $fx 'W5' 'implementation' 'grok'
+            $r = Invoke-Spawn $fx @('-Worker', 'W5', '-Tool', 'grok', '-Foreground')
+            Check ($r.code -ne 0 -and (Test-Said $r.out 'today already had 4 Grok worker run') -and (Test-Said $r.out 'worker_runs_per_day')) "the daily Grok limit did not refuse the fifth run: $(Get-Tail $r.out)"
+            Check (-not (Test-Path -LiteralPath (Join-Path $fx.workers 'W5.run.json'))) 'a daily-capped Grok worker wrote a run.json'
+        } finally {
+            foreach ($n in @($prevEnv.Keys)) {
+                [Environment]::SetEnvironmentVariable($n, $prevEnv[$n], 'Process')
+            }
+        }
+        foreach ($k in @($dummyXaiKey, $dummyGrokKey, $DummyKey, $DummyOpenAiKey, $DummyGeminiKey)) {
+            $leak = Test-NoKeyText $fx $k
+            Check (-not $leak) "a dummy key's text was written to: $leak"
+        }
     }
 } catch {
     $script:Fail++

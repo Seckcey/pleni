@@ -28,9 +28,24 @@ const UUID = '0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
 test('defaults are complete and frozen', () => {
   assert.equal(DEFAULTS.version, 1);
   assert.equal(DEFAULTS.port, 8790);
+  assert.equal(DEFAULTS.groupBy, 'project');
+  assert.equal(DEFAULTS.mapDensity, 'detailed');
   assert.ok(Object.isFrozen(DEFAULTS));
   assert.ok(Object.isFrozen(DEFAULTS.sources.mailbox));
   assert.ok(Object.isFrozen(DEFAULTS.modelTiers.senior));
+  assert.ok(Object.isFrozen(DEFAULTS.orchestrator));
+  assert.deepEqual(DEFAULTS.sources.mailbox, { enabled: true, root: null });
+  assert.deepEqual(DEFAULTS.actions, { answers: false });
+  assert.deepEqual(DEFAULTS.models, { edit: true });
+  assert.deepEqual(DEFAULTS.orchestrator, {
+    plannerModel: 'gpt-5.4',
+    plannerEffort: 'high',
+    coordinatorModel: 'gpt-5.4',
+    coordinatorEffort: 'high',
+  });
+  assert.equal('chain' in DEFAULTS, false);
+  assert.equal('rollSoon' in DEFAULTS, false);
+  assert.equal('codexCloud' in DEFAULTS, false);
 });
 
 test('cleanSettings fills in defaults for empty or wrong input', () => {
@@ -58,6 +73,7 @@ test('cleanSettings keeps good values', () => {
     titles: 'military',
     content: 'none',
     groupBy: 'none',
+    mapDensity: 'compact',
     toolTiles: true,
     window: { activeMinutes: 15, recentHours: 48, staleMinutes: 60 },
     showReviewers: true,
@@ -67,24 +83,25 @@ test('cleanSettings keeps good values', () => {
       claudeDesktop: { enabled: true, root: null },
       codex: { enabled: true, root: null },
       grok: { enabled: true, root: null },
-      kimi: { enabled: true, root: null },
-      gemini: { enabled: false, root: null },
       antigravity: { enabled: false, root: null },
-      mailbox: { enabled: true, root, planner: `codex:${UUID}`, coordinator: `claude:${UUID}` },
+      mailbox: { enabled: false, root },
     },
     people: { you: { label: 'Ada' }, [`claude:${UUID}`]: { label: 'Builder', role: 'coordinator', watch: true, answer: true }, relay: { watch: true } },
     projects: { pleni: { label: 'Pleni', hidden: false } },
     projectList: [{ id: 'abcd1234ef56', name: 'App', folders: [{ path: '/home/ada/code/app', label: 'Web app' }], repos: [{ repo: 'example/app', label: null }] }],
-    chain: [{ match: 'Sergeant', reportsTo: 'Colonel', role: 'coordinator' }, { match: 'Colonel', reportsTo: 'you', role: null }],
     remote: { hosts: ['box.example.ts.net'], tailscaleUsers: ['ada@example.com'], lan: true, lanAddresses: ['192.168.1.23'] },
-    actions: { openTerminal: true, rollover: true, newAgent: true, teleport: true, send: true, answers: true, limits: true, dispatchTask: false },
+    actions: { answers: true },
     send: { mode: 'edit' },
     answers: { waitMinutes: 25 },
     github: { live: true, merge: true, mergeMethod: 'rebase' },
-    codexCloud: { live: true },
-    models: { edit: true },
+    models: { edit: false },
     alerts: { stoppedMinutes: 20 },
-    rollSoon: { memoryPercent: 80, squeezes: 0, days: 10 },
+    orchestrator: {
+      plannerModel: 'gpt-6.1-astra',
+      plannerEffort: 'xhigh',
+      coordinatorModel: 'opus',
+      coordinatorEffort: 'medium',
+    },
   };
   assert.deepEqual(cleanSettings(raw), raw);
 });
@@ -103,10 +120,11 @@ test('the chosen Wi-Fi addresses keep only IPv4 addresses, once each, the newest
   assert.deepEqual(addresses('192.168.1.23'), []);
 });
 
-test('the Models page may change Codex settings only when turned on with a real true', () => {
-  assert.deepEqual(cleanSettings({}).models, { edit: false });
-  for (const edit of ['true', 1, null, {}]) assert.deepEqual(cleanSettings({ models: { edit } }).models, { edit: false });
-  assert.deepEqual(cleanSettings({ models: 'on' }).models, { edit: false });
+test('the Models page may change Codex settings by default unless turned off with a real false', () => {
+  assert.deepEqual(cleanSettings({}).models, { edit: true });
+  for (const edit of ['true', 'false', 0, 1, null, {}]) assert.deepEqual(cleanSettings({ models: { edit } }).models, { edit: true });
+  assert.deepEqual(cleanSettings({ models: 'on' }).models, { edit: true });
+  assert.deepEqual(cleanSettings({ models: { edit: false, extra: 1 } }).models, { edit: false });
   assert.deepEqual(cleanSettings({ models: { edit: true, extra: 1 } }).models, { edit: true });
 });
 
@@ -126,19 +144,29 @@ test('alerts: the stopped time stays in range, and only a real true watches a ti
   assert.deepEqual(people, { [`codex:${UUID}`]: { label: 'Planner', watch: true } });
 });
 
-test('the window buttons stay off unless each is turned on with a real true', () => {
-  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, limits: false, dispatchTask: false };
+test('actions only tracks answers (off unless turned on with a real true) and drops removed action flags', () => {
+  const off = { answers: false };
   assert.deepEqual(cleanSettings({}).actions, off);
   for (const value of ['true', 1, null, {}, []]) {
-    assert.deepEqual(cleanSettings({ actions: { openTerminal: value, rollover: value, newAgent: value, teleport: value, send: value, answers: value, limits: value, dispatchTask: value } }).actions, off, String(value));
+    assert.deepEqual(cleanSettings({ actions: { answers: value } }).actions, off, String(value));
   }
   assert.deepEqual(cleanSettings({ actions: 'on' }).actions, off);
-  assert.deepEqual(cleanSettings({ actions: { openTerminal: true, other: true } }).actions, { ...off, openTerminal: true });
-  assert.deepEqual(cleanSettings({ actions: { rollover: true } }).actions, { ...off, rollover: true });
-  assert.deepEqual(cleanSettings({ actions: { newAgent: true } }).actions, { ...off, newAgent: true });
-  assert.deepEqual(cleanSettings({ actions: { teleport: true } }).actions, { ...off, teleport: true });
-  assert.deepEqual(cleanSettings({ actions: { send: true } }).actions, { ...off, send: true });
-  assert.deepEqual(cleanSettings({ actions: { dispatchTask: true } }).actions, { ...off, dispatchTask: true });
+  assert.deepEqual(
+    cleanSettings({
+      actions: {
+        answers: true,
+        openTerminal: true,
+        rollover: true,
+        newAgent: true,
+        teleport: true,
+        send: true,
+        limits: true,
+        dispatchTask: true,
+        other: true,
+      },
+    }).actions,
+    { answers: true },
+  );
 });
 
 test('Pleni holds a question 1 to 60 minutes, 10 by default, and only a real true answers for a session', () => {
@@ -171,12 +199,43 @@ test('GitHub stays off unless turned on with a real true, and merges one of thre
   for (const method of ['admin', 'SQUASH', '--squash', 1]) assert.equal(cleanSettings({ github: { mergeMethod: method } }).github.mergeMethod, 'squash', String(method));
 });
 
-test('Codex cloud tasks stay off unless turned on with a real true', () => {
-  assert.deepEqual(cleanSettings({}).codexCloud, { live: false });
-  assert.ok(Object.isFrozen(DEFAULTS.codexCloud));
-  for (const live of ['true', 1, null, {}, []]) assert.deepEqual(cleanSettings({ codexCloud: { live } }).codexCloud, { live: false }, String(live));
-  assert.deepEqual(cleanSettings({ codexCloud: 'on' }).codexCloud, { live: false });
-  assert.deepEqual(cleanSettings({ codexCloud: { live: true, other: 1 } }).codexCloud, { live: true });
+test('orchestrator keeps valid model and effort choices and legacy removed sections are dropped', () => {
+  assert.deepEqual(cleanSettings({}).orchestrator, {
+    plannerModel: 'gpt-5.4',
+    plannerEffort: 'high',
+    coordinatorModel: 'gpt-5.4',
+    coordinatorEffort: 'high',
+  });
+  for (const effort of ['low', 'medium', 'high', 'xhigh']) {
+    const out = cleanSettings({ orchestrator: { plannerEffort: effort, coordinatorEffort: effort } }).orchestrator;
+    assert.equal(out.plannerEffort, effort);
+    assert.equal(out.coordinatorEffort, effort);
+  }
+  const cleaned = cleanSettings({
+    orchestrator: {
+      plannerModel: '  gpt-6.0:fast  ',
+      plannerEffort: 'extreme',
+      coordinatorModel: 'bad model name',
+      coordinatorEffort: 99,
+      extra: 1,
+    },
+    chain: [{ match: 'Sergeant', reportsTo: 'you' }],
+    rollSoon: { memoryPercent: 80 },
+    codexCloud: { live: true },
+    sources: { kimi: { enabled: true }, gemini: { enabled: true }, mailbox: { planner: 'x', coordinator: 'y' } },
+  });
+  assert.deepEqual(cleaned.orchestrator, {
+    plannerModel: 'gpt-6.0:fast',
+    plannerEffort: 'high',
+    coordinatorModel: 'gpt-5.4',
+    coordinatorEffort: 'high',
+  });
+  assert.equal('chain' in cleaned, false);
+  assert.equal('rollSoon' in cleaned, false);
+  assert.equal('codexCloud' in cleaned, false);
+  assert.equal('kimi' in cleaned.sources, false);
+  assert.equal('gemini' in cleaned.sources, false);
+  assert.deepEqual(cleaned.sources.mailbox, { enabled: true, root: null });
 });
 
 test('cleanSettings clamps and rounds numbers', () => {
@@ -224,8 +283,9 @@ test('cleanSettings drops unknown keys', () => {
   assert.deepEqual(Object.keys(settings), Object.keys(DEFAULTS));
   assert.deepEqual(Object.keys(settings.window), ['activeMinutes', 'recentHours', 'staleMinutes']);
   assert.deepEqual(Object.keys(settings.modelTiers), ['senior', 'junior']);
-  assert.deepEqual(Object.keys(settings.sources), ['claude', 'claudeDesktop', 'codex', 'grok', 'kimi', 'gemini', 'antigravity', 'mailbox']);
+  assert.deepEqual(Object.keys(settings.sources), ['claude', 'claudeDesktop', 'codex', 'grok', 'antigravity', 'mailbox']);
   assert.deepEqual(settings.sources.claude, { enabled: true, root: null });
+  assert.deepEqual(settings.sources.mailbox, { enabled: true, root: null });
   assert.deepEqual(settings.remote, { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] });
   assert.deepEqual(settings.people, { you: { label: 'Ada' } });
   assert.deepEqual(settings.projects, { pleni: { hidden: true } });
@@ -236,6 +296,7 @@ test('cleanSettings replaces wrong types with defaults', () => {
     titles: 'royal',
     content: 5,
     groupBy: ['project'],
+    mapDensity: ['compact'],
     toolTiles: 'yes',
     window: 'soon',
     showReviewers: 'yes',
@@ -271,8 +332,7 @@ test('isNodeKey accepts only real node keys', () => {
     `codex:${UUID}`,
     `claude:${UUID}/a1b2c3d4e5f6`,
     `claude:${UUID}/agent_one-2`,
-    `gemini:${UUID}`,
-    `gemini:${UUID}/codebase_investigator-a1b2`,
+    `grok:${UUID}`,
     `antigravity:${UUID}`,
     'project:pleni',
     'project:My Project (old)',
@@ -292,6 +352,8 @@ test('isNodeKey accepts only real node keys', () => {
     `claude:${UUID}/Agent`,
     `claude:${UUID}/a/b`,
     `other:${UUID}`,
+    `kimi:${UUID}`,
+    `gemini:${UUID}`,
     `gemini:${UUID}/Agent.One`,
     `antigravity:${UUID.toUpperCase()}`,
     `agy:${UUID}`,
@@ -317,10 +379,7 @@ test('cleanSettings validates node keys, roles and entry limits', () => {
   };
   for (let i = 0; i < 600; i++) people[`claude:${String(i).padStart(8, '0')}`] = { role: 'worker' };
 
-  const settings = cleanSettings({
-    people,
-    sources: { mailbox: { planner: 'someone', coordinator: ` claude:${UUID} ` } },
-  });
+  const settings = cleanSettings({ people });
   assert.deepEqual(settings.people.you, { role: 'superintendent' });
   assert.deepEqual(settings.people[`codex:${UUID}`], { label: 'Planner' });
   assert.deepEqual(settings.people[`claude:${UUID}`], { role: 'hidden' });
@@ -328,9 +387,6 @@ test('cleanSettings validates node keys, roles and entry limits', () => {
   assert.equal('project:pleni' in settings.people, false);
   assert.equal('project:other' in settings.people, false);
   assert.equal(Object.keys(settings.people).length, 500);
-  // A text that is not a key is a session name to look for.
-  assert.equal(settings.sources.mailbox.planner, 'someone');
-  assert.equal(settings.sources.mailbox.coordinator, `claude:${UUID}`);
 });
 
 test('cleanSettings validates project names and handles odd keys safely', () => {
@@ -391,8 +447,6 @@ test('resolveRoots uses platform defaults', () => {
     claudeDesktop: '/home/ada/.config/Claude',
     codex: '/home/ada/.codex',
     grok: '/home/ada/.grok',
-    kimi: '/home/ada/.kimi-code',
-    gemini: '/home/ada/.gemini',
     antigravity: '/home/ada/.gemini/antigravity-cli',
     mailbox: null,
   });
@@ -401,8 +455,6 @@ test('resolveRoots uses platform defaults', () => {
     claudeDesktop: '/Users/ada/Library/Application Support/Claude',
     codex: '/Users/ada/.codex',
     grok: '/Users/ada/.grok',
-    kimi: '/Users/ada/.kimi-code',
-    gemini: '/Users/ada/.gemini',
     antigravity: '/Users/ada/.gemini/antigravity-cli',
     mailbox: null,
   });
@@ -411,8 +463,6 @@ test('resolveRoots uses platform defaults', () => {
     claudeDesktop: 'C:\\Users\\ada\\AppData\\Roaming\\Claude',
     codex: 'C:\\Users\\ada\\.codex',
     grok: 'C:\\Users\\ada\\.grok',
-    kimi: 'C:\\Users\\ada\\.kimi-code',
-    gemini: 'C:\\Users\\ada\\.gemini',
     antigravity: 'C:\\Users\\ada\\.gemini\\antigravity-cli',
     mailbox: null,
   });
@@ -449,8 +499,6 @@ test('resolveRoots prefers roots from settings', () => {
     claudeDesktop: '/data/desktop',
     codex: '/opt/codex',
     grok: '/home/ada/.grok',
-    kimi: '/home/ada/.kimi-code',
-    gemini: '/home/ada/.gemini',
     antigravity: '/home/ada/.gemini/antigravity-cli',
     mailbox: '/data/mailbox',
   });
@@ -515,89 +563,62 @@ test('loadSettings gives defaults and an error for a broken file', (t) => {
   assert.equal(typeof folder.error, 'string');
 });
 
-test('cleanSettings cleans chain rules', () => {
-  const rules = [
-    { match: '  Sergeant  ', reportsTo: ' Colonel ', role: 'coordinator' },
-    { match: 'Colonel', reportsTo: 'me', role: 'hidden' },
-    { match: 'Lead', reportsTo: '', role: 'boss' },
-    { match: '', reportsTo: 'x' },
-    'junk',
-    { match: 'x'.repeat(200), reportsTo: 'y'.repeat(200) },
-  ];
-  assert.deepEqual(cleanSettings({ chain: rules }).chain, [
-    { match: 'Sergeant', reportsTo: 'Colonel', role: 'coordinator' },
-    { match: 'Colonel', reportsTo: 'you', role: null },
-    { match: 'Lead', reportsTo: 'you', role: null },
-    { match: 'x'.repeat(80), reportsTo: 'y'.repeat(80), role: null },
-  ]);
-  assert.equal(cleanSettings({ chain: Array.from({ length: 80 }, (_, i) => ({ match: `m${i}`, reportsTo: 'you' })) }).chain.length, 50);
-  assert.deepEqual(cleanSettings({ chain: 'nope' }).chain, []);
-});
-
 test('node keys include the relay and mailbox worker runs, and people keep a valid reportsTo', () => {
   for (const key of ['relay', 'mailbox:T-20261013-02-business/W1', 'mailbox:T-1/W12']) assert.equal(isNodeKey(key), true, key);
   for (const key of ['relay2', 'mailbox:T-1', 'mailbox:T-1/X1', 'mailbox:/W1', 'mailbox:T 1/W1']) assert.equal(isNodeKey(key), false, key);
   const k = `claude:${UUID}`;
+  const badProject = `codex:${UUID}/a2`;
   const people = cleanSettings({ people: {
     [k]: { reportsTo: 'relay' },
     relay: { reportsTo: `codex:${UUID}`, label: 'Pleni relay' },
     'mailbox:T-1/W1': { reportsTo: 'you' },
     [`codex:${UUID}`]: { reportsTo: `codex:${UUID}` },
     [`codex:${UUID}/a1`]: { reportsTo: 'project:alpha' },
+    [badProject]: { reportsTo: 'project:' },
   } }).people;
   assert.deepEqual(people[k], { reportsTo: 'relay' });
   assert.deepEqual(people.relay, { label: 'Pleni relay', reportsTo: `codex:${UUID}` });
   assert.deepEqual(people['mailbox:T-1/W1'], { reportsTo: 'you' });
   assert.equal(people[`codex:${UUID}`], undefined, 'not itself');
-  assert.equal(people[`codex:${UUID}/a1`], undefined, 'not a project');
+  assert.deepEqual(people[`codex:${UUID}/a1`], { reportsTo: 'project:alpha' });
+  assert.equal(people[badProject], undefined, 'invalid project key dropped');
 });
 
-test('Grok, Kimi Code, Gemini CLI and Antigravity CLI have their own folders, environment variables and node keys', () => {
+test('mapDensity defaults to detailed and accepts only detailed or compact', () => {
+  assert.equal(DEFAULTS.mapDensity, 'detailed');
+  assert.equal(cleanSettings({}).mapDensity, 'detailed');
+  for (const value of ['detailed', 'compact']) {
+    assert.equal(cleanSettings({ mapDensity: value }).mapDensity, value);
+  }
+  for (const bad of ['COMPACT', 'tiny', '', null, 42, {}, []]) {
+    assert.equal(cleanSettings({ mapDensity: bad }).mapDensity, 'detailed', String(bad));
+  }
+});
+
+test('Grok and Antigravity CLI have their own folders, environment variables and node keys', () => {
   const home = path.resolve(os.tmpdir(), 'home-ada');
   const roots = resolveRoots(cleanSettings({}), {}, process.platform, home);
   assert.equal(roots.grok, path.join(home, '.grok'));
-  assert.equal(roots.kimi, path.join(home, '.kimi-code'));
-  assert.equal(roots.gemini, path.join(home, '.gemini'));
   const grokHome = path.resolve(os.tmpdir(), 'grok-home');
-  const kimiHome = path.resolve(os.tmpdir(), 'kimi-home');
-  const geminiHome = path.resolve(os.tmpdir(), 'gemini-home');
-  const fromEnv = resolveRoots(cleanSettings({}), { GROK_HOME: grokHome, KIMI_CODE_HOME: kimiHome, GEMINI_CLI_HOME: geminiHome }, process.platform, home);
+  const fromEnv = resolveRoots(cleanSettings({}), { GROK_HOME: grokHome }, process.platform, home);
   assert.equal(fromEnv.grok, grokHome);
-  assert.equal(fromEnv.kimi, kimiHome);
-  // GEMINI_CLI_HOME names the home folder; Gemini CLI keeps its files in .gemini inside it.
-  assert.equal(fromEnv.gemini, path.join(geminiHome, '.gemini'));
-  assert.equal(resolveRoots(cleanSettings({}), { GEMINI_CLI_HOME: 'C:\\Users\\ada\\work' }, 'win32', 'C:\\Users\\ada').gemini, 'C:\\Users\\ada\\work\\.gemini');
-  assert.equal(resolveRoots(cleanSettings({}), { GEMINI_CLI_HOME: '  ' }, 'linux', '/home/ada').gemini, '/home/ada/.gemini');
-  const own = path.resolve(os.tmpdir(), 'my-gemini');
-  assert.equal(resolveRoots(cleanSettings({ sources: { gemini: { root: own } } }), { GEMINI_CLI_HOME: geminiHome }, process.platform, home).gemini, own);
-  const off = cleanSettings({ sources: { grok: { enabled: false }, kimi: { enabled: false, root: 'not absolute' }, gemini: { enabled: false, root: 'not absolute' } } });
+  const off = cleanSettings({ sources: { grok: { enabled: false, root: 'not absolute' } } });
   assert.deepEqual(off.sources.grok, { enabled: false, root: null });
-  assert.deepEqual(off.sources.kimi, { enabled: false, root: null });
-  assert.deepEqual(off.sources.gemini, { enabled: false, root: null });
   assert.deepEqual(cleanSettings({}).sources.grok, { enabled: true, root: null });
-  assert.deepEqual(cleanSettings({}).sources.gemini, { enabled: true, root: null });
-  for (const key of [`grok:${UUID}`, `kimi:${UUID}`, `kimi:${UUID}/agent-0`, `gemini:${UUID}`, `gemini:${UUID}/helper-1`, `antigravity:${UUID}`]) assert.equal(isNodeKey(key), true, key);
-  assert.equal(isNodeKey(`other:${UUID}`), false);
+  for (const key of [`grok:${UUID}`, `antigravity:${UUID}`]) assert.equal(isNodeKey(key), true, key);
+  for (const key of [`kimi:${UUID}`, `gemini:${UUID}`, `other:${UUID}`]) assert.equal(isNodeKey(key), false, key);
 });
 
 test('Antigravity CLI keeps its files in .gemini/antigravity-cli, which no environment variable moves', () => {
   const home = path.resolve(os.tmpdir(), 'home-ada');
   assert.equal(resolveRoots(cleanSettings({}), {}, process.platform, home).antigravity, path.join(home, '.gemini', 'antigravity-cli'));
-  // GEMINI_CLI_HOME moves Gemini CLI's folder, not Antigravity CLI's.
-  const env = { GEMINI_CLI_HOME: path.resolve(os.tmpdir(), 'gemini-home') };
+  const env = { GEMINI_CLI_HOME: path.resolve(os.tmpdir(), 'ignored-home'), KIMI_CODE_HOME: path.resolve(os.tmpdir(), 'ignored-kimi') };
   assert.equal(resolveRoots(cleanSettings({}), env, process.platform, home).antigravity, path.join(home, '.gemini', 'antigravity-cli'));
   assert.equal(resolveRoots(cleanSettings({}), {}, 'win32', 'C:\\Users\\ada').antigravity, 'C:\\Users\\ada\\.gemini\\antigravity-cli');
   const own = path.resolve(os.tmpdir(), 'my-antigravity');
   assert.equal(resolveRoots(cleanSettings({ sources: { antigravity: { root: own } } }), env, process.platform, home).antigravity, own);
   assert.deepEqual(cleanSettings({}).sources.antigravity, { enabled: true, root: null });
   assert.deepEqual(cleanSettings({ sources: { antigravity: { enabled: false, root: 'not absolute' } } }).sources.antigravity, { enabled: false, root: null });
-});
-
-test('rollSoon limits are whole numbers in range, and 0 turns one off', () => {
-  assert.deepEqual(cleanSettings({}).rollSoon, { memoryPercent: 70, squeezes: 2, days: 7 });
-  assert.deepEqual(cleanSettings({ rollSoon: { memoryPercent: 150, squeezes: -3, days: 3.6 } }).rollSoon, { memoryPercent: 100, squeezes: 0, days: 4 });
-  assert.deepEqual(cleanSettings({ rollSoon: { memoryPercent: '80', squeezes: null } }).rollSoon, { memoryPercent: 70, squeezes: 2, days: 7 });
-  assert.deepEqual(cleanSettings({ rollSoon: 'soon' }).rollSoon, { memoryPercent: 70, squeezes: 2, days: 7 });
 });
 
 // A project in the shape Pleni saves, with one folder and maybe one repository.

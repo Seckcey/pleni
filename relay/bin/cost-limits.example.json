@@ -7,7 +7,8 @@
   "worker_runs_per_day": {
     "codex": 12,
     "gemini": 4,
-    "antigravity": 4
+    "antigravity": 4,
+    "grok": 12
   },
   "relay_max_worker_starts_per_day": 12,
   "gemini_max_session_turns": 30,

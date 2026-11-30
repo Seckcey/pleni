@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { cleanSettings } from '../src/config.js';
 import { PULSE_MS, buildSnapshot, inFolder, modelLabel, modelTier, projectName } from '../src/model.js';
 
@@ -18,7 +17,7 @@ const PLANNER = 'codex:bbbbbbbb-0000-4000-8000-000000000001';
 const CHILD = 'codex:bbbbbbbb-0000-4000-8000-000000000002';
 const REVIEWER = 'codex:bbbbbbbb-0000-4000-8000-000000000003';
 const OTHER = 'claude:cccccccc-0000-4000-8000-000000000001';
-const GEMINI = 'gemini:dddddddd-0000-4000-8000-000000000001';
+const GROK = 'grok:dddddddd-0000-4000-8000-000000000001';
 const AGY = 'antigravity:eeeeeeee-0000-4000-8000-000000000001';
 const AGY_HELPER = 'antigravity:eeeeeeee-0000-4000-8000-000000000002';
 
@@ -53,13 +52,13 @@ function session(key, extra = {}) {
   };
 }
 
-function snap({ settings = {}, claude = [], codex = [], gemini = null, antigravity = null, mailbox = null, now = NOW, dismissed = null } = {}) {
+function snap({ settings = {}, claude = [], codex = [], grok = null, antigravity = null, mailbox = null, now = NOW, dismissed = null } = {}) {
   return buildSnapshot({
     now,
     settings: cleanSettings({ groupBy: 'project', ...settings }),
     claude: { ok: true, error: null, root: '/home/ada/.claude', sessions: claude },
     codex: { ok: true, error: null, root: '/home/ada/.codex', sessions: codex },
-    ...(gemini ? { gemini: { ok: true, error: null, root: '/home/ada/.gemini', sessions: gemini } } : {}),
+    ...(grok ? { grok: { ok: true, error: null, root: '/home/ada/.grok', sessions: grok } } : {}),
     ...(antigravity ? { antigravity: { ok: true, error: null, root: '/home/ada/.gemini/antigravity-cli', sessions: antigravity } } : {}),
     mailbox,
     dismissed,
@@ -73,6 +72,10 @@ function node(snapshot, key) {
 function edgeTo(snapshot, key, kind) {
   return snapshot.edges.find((e) => e.to === key && (!kind || e.kind === kind));
 }
+
+const ALPHA_PROJ = { id: 'projalpha1', name: 'alpha', folders: [{ path: '/home/ada/code/alpha', label: null }], repos: [] };
+const BETA_PROJ = { id: 'projbeta01', name: 'beta', folders: [{ path: '/home/ada/code/beta', label: null }], repos: [] };
+const GAMMA_PROJ = { id: 'projgamma1', name: 'gamma', folders: [{ path: '/home/ada/code/gamma', label: null }], repos: [] };
 
 // A typical cast: a Claude lead with a helper, a nested helper and a Codex planner with a child.
 function cast() {
@@ -171,12 +174,6 @@ test('modelLabel makes short readable names', () => {
     ['codex-auto-review', 'Codex Auto Review'],
     ['o3', 'o3'],
     ['grok-4.7', 'Grok 4.7'],
-    ['k3', 'Kimi K3'],
-    ['kimi-code/k3', 'Kimi K3'],
-    ['kimi-k2-turbo-preview', 'Kimi K2 Turbo Preview'],
-    ['kimi-for-coding-highspeed', 'Kimi For Coding Highspeed'],
-    ['gemini-3-pro-preview', 'Gemini 3 Pro Preview'],
-    ['gemini-2.5-flash', 'Gemini 2.5 Flash'],
   ];
   for (const [model, label] of cases) assert.equal(modelLabel(model), label, model);
   for (const model of [null, undefined, '', '<synthetic>', 7]) assert.equal(modelLabel(model), null);
@@ -196,7 +193,7 @@ test('modelTier matches whole words from the tier lists', () => {
 });
 
 test('the tree runs from the person through projects to sessions and sub-agents', () => {
-  const s = snap({ ...cast() });
+  const s = snap({ ...cast(), settings: { projectList: [ALPHA_PROJ, BETA_PROJ] } });
   assert.deepEqual(s.nodes.map((n) => n.key), [
     'you',
     'project:alpha',
@@ -223,7 +220,7 @@ test('the tree runs from the person through projects to sessions and sub-agents'
 });
 
 test('edges join every node to its parent', () => {
-  const s = snap({ ...cast() });
+  const s = snap({ ...cast(), settings: { projectList: [ALPHA_PROJ, BETA_PROJ] } });
   assert.equal(s.edges.length, s.nodes.length - 1);
   assert.equal(edgeTo(s, 'project:alpha').kind, 'contains');
   assert.equal(edgeTo(s, LEAD).kind, 'contains');
@@ -237,25 +234,38 @@ test('edges join every node to its parent', () => {
 
 test('a sub-agent whose parent is not listed hangs under its project', () => {
   const { claude } = cast();
-  const s = snap({ claude: claude.filter((x) => x.key !== LEAD) });
+  const s = snap({ claude: claude.filter((x) => x.key !== LEAD), settings: { projectList: [ALPHA_PROJ] } });
   assert.equal(node(s, HELPER).parent, 'project:alpha');
   assert.equal(edgeTo(s, HELPER).kind, 'contains');
   assert.equal(node(s, NESTED).parent, HELPER);
 });
 
-test('a sub-agent with no folder uses its parent project', () => {
-  const s = snap({
+test('a sub-agent with no folder tracks its parent project label and inherits placement when parent is visible', () => {
+  const hiddenParent = snap({
     claude: [
       session(LEAD, { cwd: '/home/ada/code/gamma', archived: true }),
       session(HELPER, { parentKey: LEAD, kind: 'agent', cwd: null }),
     ],
+    settings: { projectList: [GAMMA_PROJ] },
   });
-  assert.equal(node(s, HELPER).parent, 'project:gamma');
-  assert.equal(node(s, HELPER).project, 'gamma');
+  assert.equal(node(hiddenParent, HELPER).parent, 'you');
+  assert.equal(node(hiddenParent, HELPER).project, 'gamma');
+
+  const liveParent = snap({
+    claude: [
+      session(LEAD, { cwd: '/home/ada/code/gamma', archived: false }),
+      session(HELPER, { parentKey: LEAD, kind: 'agent', cwd: null }),
+    ],
+    settings: { projectList: [GAMMA_PROJ] },
+  });
+  assert.equal(node(liveParent, LEAD).parent, 'project:gamma');
+  assert.equal(node(liveParent, HELPER).parent, LEAD);
+  assert.deepEqual(node(liveParent, HELPER).projectIds, ['projgamma1']);
+  assert.equal(node(liveParent, HELPER).project, 'gamma');
 });
 
 test('groupBy none puts sessions straight under the person', () => {
-  const s = snap({ ...cast(), settings: { groupBy: 'none' } });
+  const s = snap({ ...cast(), settings: { groupBy: 'none', projectList: [ALPHA_PROJ, BETA_PROJ] } });
   assert.equal(s.nodes.filter((n) => n.kind === 'project').length, 0);
   assert.equal(node(s, LEAD).parent, 'you');
   assert.equal(node(s, OTHER).parent, 'you');
@@ -298,6 +308,7 @@ test('settings rename projects and people', () => {
     ...cast(),
     settings: {
       displayName: 'Ada',
+      projectList: [ALPHA_PROJ, BETA_PROJ],
       projects: { alpha: { label: 'Alpha app' } },
       people: { [LEAD]: { label: 'Main lead' } },
     },
@@ -321,7 +332,7 @@ test('ranks follow the plain theme', () => {
   const s = snap({
     ...cast(),
     codex: [...cast().codex, session(REVIEWER, { parentKey: PLANNER, kind: 'reviewer', model: 'codex-auto-review' })],
-    settings: { showReviewers: true, people: { [PLANNER]: { role: 'superintendent' }, [OTHER]: { role: 'coordinator' } } },
+    settings: { showReviewers: true, projectList: [ALPHA_PROJ, BETA_PROJ], people: { [PLANNER]: { role: 'superintendent' }, [OTHER]: { role: 'coordinator' } } },
   });
   assert.equal(node(s, 'you').rank, null);
   assert.equal(node(s, 'project:alpha').rank, null);
@@ -371,7 +382,7 @@ test('ranks follow the company theme', () => {
 });
 
 test('nodes carry tier, model label and session fields', () => {
-  const s = snap({ ...cast() });
+  const s = snap({ ...cast(), settings: { projectList: [ALPHA_PROJ, BETA_PROJ] } });
   const lead = node(s, LEAD);
   assert.equal(lead.tier, 'senior');
   assert.equal(lead.modelLabel, 'Opus 5.5');
@@ -381,7 +392,7 @@ test('nodes carry tier, model label and session fields', () => {
   assert.deepEqual(Object.keys(lead), [
     'key', 'parent', 'platform', 'kind', 'title', 'subtitle', 'rank', 'role', 'tier', 'model', 'modelLabel',
     'effort', 'workerType', 'chosen', 'status', 'startedAt', 'lastAt', 'activity', 'lastText', 'needs', 'project', 'projectLabel', 'projectIds', 'entrypoint',
-    'hidden', 'archived', 'named', 'placement', 'memory', 'rollSoon', 'github', 'mail', 'watched', 'answering',
+    'hidden', 'archived', 'named', 'placement', 'memory', 'github', 'watched', 'answering',
   ]);
   assert.deepEqual(Object.keys(node(s, 'you')), Object.keys(lead));
   assert.deepEqual(Object.keys(node(s, 'project:alpha')), Object.keys(lead));
@@ -589,7 +600,7 @@ test('a loop of parent links with hand-offs still finishes', () => {
     ],
   });
   assert.equal(s.events.length, 2);
-  assert.equal(s.nodes.length, 4);
+  assert.equal(s.nodes.length, 3);
 });
 
 test('hand-offs to an unknown codex agent path keep the known side', () => {
@@ -643,6 +654,7 @@ test('a loop of parent links does not lose sessions', () => {
       session(OTHER, { parentKey: LEAD, kind: 'agent' }),
       session(HELPER, { parentKey: LEAD, kind: 'agent' }),
     ],
+    settings: { projectList: [ALPHA_PROJ] },
   });
   assert.equal(s.nodes.length, 5);
   assert.equal(node(s, LEAD).parent, 'project:alpha');
@@ -683,7 +695,7 @@ test('mailbox notices: a relay alert, a paused relay and a note for the person',
       { file: 'NEEDS-OLD.md', count: 1, at: NOW - 30 * HOUR, text: 'Older than the window' },
     ],
   });
-  const settings = { sources: { mailbox: { enabled: true, planner: PLANNER } } };
+  const settings = { sources: { mailbox: { enabled: true } } };
   const find = (s, kind) => s.attention.find((a) => a.kind === kind);
   const s = snap({ ...cast(), mailbox: box, settings });
   assert.deepEqual(find(s, 'alert'), { key: 'relay', kind: 'alert', text: 'The relay wrote an alert: Coordinator turn R1 ended with an error.', at: NOW - 10 * MIN, id: 'relay|alert' });
@@ -717,7 +729,7 @@ test('a halted relay says why, once, and how to go on', () => {
   const box = mailbox({
     relay: relayState({ halted: true, haltReason: '3 consecutive dispatch failures; last: no login', alerts: { count: 1, at: NOW - MIN, text: 'Relay halted after 3 failures.' } }),
   });
-  const settings = { sources: { mailbox: { enabled: true, planner: PLANNER } } };
+  const settings = { sources: { mailbox: { enabled: true } } };
   const relayItems = (s) => s.attention.filter((a) => a.key === 'relay');
   assert.deepEqual(relayItems(snap({ ...cast(), mailbox: box, settings })), [{
     key: 'relay',
@@ -737,7 +749,7 @@ test('a watched session or relay that stops working shows as stopped', () => {
   const people = { [LEAD]: { watch: true }, [PLANNER]: { watch: true }, [CHILD]: { watch: true }, [OTHER]: { watch: true }, relay: { watch: true } };
   const box = mailbox({ relay: relayState({ running: false, lastAt: NOW - 40 * MIN }) });
   const stopped = (s) => s.attention.filter((a) => a.kind === 'stopped');
-  const s = snap({ ...sessions, mailbox: box, settings: { people, sources: { mailbox: { enabled: true, planner: PLANNER } } } });
+  const s = snap({ ...sessions, mailbox: box, settings: { people, sources: { mailbox: { enabled: true } } } });
   assert.deepEqual(stopped(s), [
     { key: LEAD, kind: 'stopped', text: 'Billing API refactor has done no work for 15 minutes or more.', at: NOW - 20 * MIN, id: `${LEAD}|stopped` },
     { key: 'relay', kind: 'stopped', text: 'The relay has not run for 15 minutes or more, so nothing wakes the coordinator.', at: NOW - 40 * MIN, id: 'relay|stopped' },
@@ -747,7 +759,7 @@ test('a watched session or relay that stops working shows as stopped', () => {
   assert.equal(node(s, HELPER).watched, false);
   assert.equal(node(s, 'you').watched, false);
 
-  const longer = snap({ ...sessions, mailbox: box, settings: { people, alerts: { stoppedMinutes: 30 }, sources: { mailbox: { enabled: true, planner: PLANNER } } } });
+  const longer = snap({ ...sessions, mailbox: box, settings: { people, alerts: { stoppedMinutes: 30 }, sources: { mailbox: { enabled: true } } } });
   assert.deepEqual(stopped(longer).map((a) => a.key), ['relay'], 'twenty minutes is not yet thirty');
   assert.match(stopped(longer)[0].text, /30 minutes/);
 
@@ -758,7 +770,7 @@ test('a watched session or relay that stops working shows as stopped', () => {
   const stuck = mailbox({ relay: relayState({ running: true, lastAt: NOW - 40 * MIN }) });
   assert.equal(stopped(snap({ ...sessions, mailbox: stuck, settings: { people } })).some((a) => a.key === 'relay'), true, 'a stuck relay is stopped');
 
-  const one = snap({ ...sessions, mailbox: box, settings: { people, alerts: { stoppedMinutes: 1 }, sources: { mailbox: { enabled: true, planner: PLANNER } } } });
+  const one = snap({ ...sessions, mailbox: box, settings: { people, alerts: { stoppedMinutes: 1 }, sources: { mailbox: { enabled: true } } } });
   assert.equal(stopped(one)[0].text, 'Billing API refactor has done no work for 1 minute or more.');
 });
 
@@ -771,7 +783,8 @@ test('a relay worker run cannot be watched', () => {
 });
 
 test('mailbox events light the line from the planner through the relay to the coordinator', () => {
-  const s = snap({ ...cast(), mailbox: mailbox(), settings: { sources: { mailbox: { enabled: true, planner: PLANNER } } } });
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ plannerKey: PLANNER }) });
+  const s = snap({ ...cast(), mailbox: box, settings: { sources: { mailbox: { enabled: true } } } });
   assert.equal(node(s, 'relay').parent, PLANNER);
   assert.equal(node(s, LEAD).parent, 'relay');
   const legs = s.edges.filter((e) => e.kind === 'mailbox').map((e) => [e.from, e.to]);
@@ -794,11 +807,7 @@ test('mailbox events light the line from the planner through the relay to the co
   assert.equal(s.tasks.length, 3);
 });
 
-test('a set coordinator wins over the one the relay names, and without a planner only the relay leg shows', () => {
-  const settings = { sources: { mailbox: { enabled: true, planner: PLANNER, coordinator: OTHER } } };
-  const s = snap({ ...cast(), mailbox: mailbox(), settings });
-  assert.equal(s.edges.find((e) => e.kind === 'mailbox' && e.from === 'relay').to, OTHER);
-
+test('without a planner only the relay leg shows', () => {
   const none = snap({ ...cast(), mailbox: mailbox() });
   assert.deepEqual(none.edges.filter((e) => e.kind === 'mailbox').map((e) => [e.from, e.to]), [['relay', LEAD]]);
   assert.equal(node(none, 'relay').parent, 'you');
@@ -865,7 +874,7 @@ test('content none removes snippets but keeps tool names', () => {
     }),
     session(HELPER, { parentKey: LEAD, kind: 'agent' }),
   ];
-  const s = snap({ claude, mailbox: mailbox(), settings: { content: 'none', sources: { mailbox: { enabled: true, planner: LEAD } } } });
+  const s = snap({ claude, mailbox: mailbox(), settings: { content: 'none', sources: { mailbox: { enabled: true } } } });
   assert.equal(node(s, LEAD).lastText, null);
   assert.deepEqual(node(s, LEAD).activity, { tool: 'Bash', detail: null, at: NOW });
   assert.equal(edgeTo(s, HELPER).downLabel, null);
@@ -935,7 +944,7 @@ test('activity, hand-off, mailbox and attention text are plain words too', () =>
   const box = mailbox();
   box.tasks[0].title = '__Split__ the [service](https://example.com/t1)';
   box.events[0].title = '**Q1** Which `tax` year?';
-  const s = snap({ claude, mailbox: box, settings: { sources: { mailbox: { enabled: true, planner: PLANNER } } } });
+  const s = snap({ claude, mailbox: box, settings: { sources: { mailbox: { enabled: true } } } });
   assert.deepEqual(node(s, LEAD).activity, { tool: 'Bash', detail: 'Run npm test', at: NOW });
   assert.equal(edgeTo(s, HELPER).downLabel, 'Write the refund tests');
   assert.ok(s.events.some((e) => e.from === LEAD && e.to === HELPER && e.text === 'Write the refund tests'));
@@ -1008,7 +1017,7 @@ test('a role a source knows sets the rank unless the person chose one', () => {
   assert.equal(node(chosen, LEAD).role, 'superintendent');
 });
 
-// ---- chain of command ----
+// ---- mailbox placement and workers ----
 
 const COLONEL_OLD = 'codex:dddddddd-0000-4000-8000-000000000001';
 const COLONEL = 'codex:dddddddd-0000-4000-8000-000000000002';
@@ -1016,10 +1025,6 @@ const SGT_A = 'codex:dddddddd-0000-4000-8000-000000000003';
 const SGT_CLAUDE = 'codex:dddddddd-0000-4000-8000-000000000004';
 const CLAUDE_SGT = 'claude:dddddddd-0000-4000-8000-000000000005';
 const WORKER = 'codex:dddddddd-0000-4000-8000-000000000006';
-const CHAIN = [
-  { match: 'Colonel', reportsTo: 'you', role: 'superintendent' },
-  { match: 'Sergeant', reportsTo: 'Colonel', role: 'coordinator' },
-];
 
 function army(extra = {}) {
   return {
@@ -1035,22 +1040,9 @@ function army(extra = {}) {
   };
 }
 
-test('chain rules put sessions under the newest boss whose name matches, with the rule rank', () => {
-  const s = snap({ ...army(), settings: { titles: 'military', groupBy: 'none', chain: CHAIN } });
-  assert.equal(node(s, COLONEL).parent, 'you');
-  assert.equal(node(s, COLONEL_OLD).parent, 'you');
-  assert.equal(node(s, SGT_A).parent, COLONEL, 'the newest Colonel, not the replaced one');
-  assert.equal(node(s, SGT_CLAUDE).parent, COLONEL);
-  assert.equal(node(s, WORKER).parent, SGT_A, 'no rule: the source parent stays');
-  assert.equal(node(s, COLONEL).rank, 'Colonel');
-  assert.equal(node(s, SGT_A).rank, 'Sergeant');
-  assert.equal(node(s, SGT_CLAUDE).rank, 'Sergeant');
-  assert.equal(edgeTo(s, SGT_A).from, COLONEL);
-});
-
-test('the mailbox runs planner -> relay -> coordinator, the planner found by name, one line each', () => {
-  const box = mailbox({ relay: { running: true, paused: false, halted: false, coordinatorKey: CLAUDE_SGT } });
-  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', chain: CHAIN, sources: { mailbox: { enabled: true, planner: 'Sergeant Claude' } } } });
+test('the mailbox runs planner -> relay -> coordinator, one line each', () => {
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ coordinatorKey: CLAUDE_SGT, plannerKey: SGT_CLAUDE }) });
+  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none' } });
   assert.equal(node(s, 'relay').parent, SGT_CLAUDE);
   assert.equal(node(s, 'relay').status, 'working');
   assert.equal(node(s, CLAUDE_SGT).parent, 'relay');
@@ -1063,52 +1055,36 @@ test('the mailbox runs planner -> relay -> coordinator, the planner found by nam
 });
 
 test('a coordinator in Codex sits under the relay by its codex: key, one line into the relay', () => {
-  const box = mailbox({ relay: { running: true, paused: false, halted: false, coordinatorKey: SGT_A } });
-  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', chain: CHAIN, sources: { mailbox: { enabled: true, planner: 'Sergeant Claude' } } } });
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ coordinatorKey: SGT_A, plannerKey: SGT_CLAUDE }) });
+  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none' } });
   assert.equal(node(s, 'relay').parent, SGT_CLAUDE);
-  assert.equal(node(s, SGT_A).parent, 'relay', 'the mailbox wins over the Sergeant chain rule');
+  assert.equal(node(s, SGT_A).parent, 'relay');
   assert.equal(s.edges.filter((e) => e.to === 'relay').length, 1);
   const lines = s.edges.filter((e) => e.to === SGT_A);
   assert.equal(lines.length, 1);
   assert.equal(lines[0].kind, 'mailbox');
 });
 
-test('a rule whose boss is missing, or that would make a loop, does no harm', () => {
-  const lonely = snap({ ...army(), settings: { groupBy: 'none', chain: [{ match: 'Sergeant', reportsTo: 'Nobody here', role: null }] } });
-  assert.equal(node(lonely, SGT_A).parent, 'you');
-  assert.equal(node(lonely, SGT_CLAUDE).parent, COLONEL, 'keeps its source parent');
-  const loop = snap({ ...army(), settings: { groupBy: 'none', chain: [{ match: 'Colonel', reportsTo: 'Sergeant Lark' }, { match: 'Sergeant Lark', reportsTo: 'Colonel' }] } });
-  const keys = loop.nodes.map((n) => n.key);
-  for (const k of [COLONEL, SGT_A]) assert.ok(keys.includes(k));
-  // Every node still reaches the person.
-  for (const n of loop.nodes) {
-    let at = n;
-    for (let i = 0; at && at.key !== 'you' && i < 20; i++) at = node(loop, at.parent);
-    assert.equal(at?.key, 'you', n.key);
-  }
-});
-
-test('a choice by the person beats rules and the mailbox, and a missing boss falls back', () => {
+test('a choice by the person moves tiles manually, and a missing boss falls back', () => {
   const people = { [SGT_A]: { reportsTo: 'you' }, [WORKER]: { reportsTo: COLONEL } };
-  const s = snap({ ...army(), settings: { groupBy: 'none', chain: CHAIN, people } });
+  const s = snap({ ...army(), settings: { groupBy: 'none', people } });
   assert.equal(node(s, SGT_A).parent, 'you');
   assert.equal(node(s, SGT_A).placement, 'manual');
   assert.equal(node(s, WORKER).parent, COLONEL);
-  assert.equal(node(s, SGT_CLAUDE).placement, 'rule');
-  assert.equal(node(s, COLONEL_OLD).placement, 'rule');
-  const gone = snap({ ...army(), settings: { groupBy: 'none', chain: CHAIN, people: { [SGT_A]: { reportsTo: 'codex:eeeeeeee-0000-4000-8000-000000000009' } } } });
-  assert.equal(node(gone, SGT_A).parent, COLONEL, 'an unknown boss leaves the rule in charge');
-  assert.equal(node(gone, SGT_A).placement, 'rule');
+  assert.equal(node(s, SGT_CLAUDE).placement, 'auto');
+  const gone = snap({ ...army(), settings: { groupBy: 'none', people: { [WORKER]: { reportsTo: 'codex:eeeeeeee-0000-4000-8000-000000000009' } } } });
+  assert.equal(node(gone, WORKER).parent, SGT_A, 'an unknown boss leaves the source parent in charge');
+  assert.equal(node(gone, WORKER).placement, 'auto');
 });
 
 test('relay workers hang under the coordinator and light their line when they start and finish', () => {
-  const box = mailbox({ relay: { running: true, paused: false, halted: false, coordinatorKey: CLAUDE_SGT } });
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ coordinatorKey: CLAUDE_SGT, plannerKey: SGT_CLAUDE }) });
   box.tasks[0].workers = [
     { id: 'W1', state: 'finished', model: 'claude-opus-5-5', startedAt: NOW - 20 * MIN, finishedAt: NOW - MIN, worktree: '/home/ada/work/T-1/billing' },
     { id: 'W2', state: 'running', model: 'claude-sonnet-5-5', startedAt: NOW - 30000, finishedAt: null, worktree: null },
     { id: 'bad', state: 'running' },
   ];
-  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', chain: CHAIN, sources: { mailbox: { enabled: true, planner: 'Sergeant Claude' } } } });
+  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none' } });
   const w1 = node(s, 'mailbox:T-1/W1');
   const w2 = node(s, 'mailbox:T-1/W2');
   assert.equal(w1.parent, CLAUDE_SGT);
@@ -1128,7 +1104,7 @@ test('relay workers hang under the coordinator and light their line when they st
 
 test('a relay worker with a saved session shows as that session, under the coordinator', () => {
   const OWN = 'claude:dddddddd-0000-4000-8000-0000000000aa';
-  const box = mailbox({ relay: { running: true, paused: false, halted: false, coordinatorKey: CLAUDE_SGT } });
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ coordinatorKey: CLAUDE_SGT, plannerKey: SGT_CLAUDE }) });
   box.tasks[0].workers = [
     { id: 'W1', state: 'running', model: null, startedAt: NOW - MIN, finishedAt: null, worktree: null, tool: null, sessionId: OWN.slice('claude:'.length) },
     { id: 'W2', state: 'finished', model: null, startedAt: NOW - HOUR, finishedAt: NOW - 30 * MIN, worktree: null, sessionId: 'dddddddd-0000-4000-8000-0000000000bb' },
@@ -1137,7 +1113,7 @@ test('a relay worker with a saved session shows as that session, under the coord
     session(CLAUDE_SGT, { title: null, entrypoint: 'sdk-cli' }),
     session(OWN, { title: 'You are Claude worker W1 (implementation).', entrypoint: 'sdk-cli', status: 'working' }),
   ];
-  const s = snap({ ...army({ claude }), mailbox: box, settings: { groupBy: 'none', chain: CHAIN, sources: { mailbox: { enabled: true, planner: 'Sergeant Claude' } } } });
+  const s = snap({ ...army({ claude }), mailbox: box, settings: { groupBy: 'none' } });
   const own = node(s, OWN);
   assert.equal(own.parent, CLAUDE_SGT);
   assert.equal(own.title, 'W1 · T-1: Split the service');
@@ -1152,14 +1128,14 @@ test('a relay worker with a saved session shows as that session, under the coord
 test('a relay worker in another AI tool shows as that tool\'s session, or with that tool\'s mark', () => {
   const ID = 'dddddddd-0000-4000-8000-0000000000c1';
   const CODEX_OWN = `codex:${ID}`;
-  const GEMINI_OWN = 'gemini:dddddddd-0000-4000-8000-0000000000c3';
-  const box = mailbox({ relay: { running: true, paused: false, halted: false, coordinatorKey: CLAUDE_SGT } });
+  const GROK_OWN = 'grok:dddddddd-0000-4000-8000-0000000000c3';
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ coordinatorKey: CLAUDE_SGT, plannerKey: SGT_CLAUDE }) });
   const run = (id, tool, sessionId, finishedAt = NOW - 10 * MIN) => ({ id, state: 'finished', model: null, startedAt: NOW - HOUR, finishedAt, worktree: null, tool, sessionId });
   const ARCHIVED = 'codex:dddddddd-0000-4000-8000-0000000000c4';
   box.tasks[0].workers = [
     run('W1', 'codex', ID, null),
-    run('W2', 'gemini', 'dddddddd-0000-4000-8000-0000000000c2'),
-    run('W3', 'gemini', GEMINI_OWN.slice('gemini:'.length)),
+    run('W2', 'grok', 'dddddddd-0000-4000-8000-0000000000c2'),
+    run('W3', 'grok', GROK_OWN.slice('grok:'.length)),
     run('W4', 'claude', ID),
     run('W5', 'robot', ID),
     run('W6', 'codex', ARCHIVED.slice('codex:'.length)),
@@ -1170,21 +1146,21 @@ test('a relay worker in another AI tool shows as that tool\'s session, or with t
     session(CODEX_OWN, { title: 'You are Codex worker W1 (implementation).', entrypoint: 'exec', status: 'working' }),
     session(ARCHIVED, { title: 'You are Codex worker W6 (implementation).', entrypoint: 'exec', status: 'done', archived: true }),
   ];
-  const gemini = [session(GEMINI_OWN, { title: 'You are Gemini worker W3 (review).', status: 'idle' })];
-  const s = snap({ ...army(), codex, gemini, mailbox: box, settings: { groupBy: 'none', chain: CHAIN, sources: { mailbox: { enabled: true, planner: 'Sergeant Claude' } } } });
+  const grok = [session(GROK_OWN, { title: 'You are Grok worker W3 (review).', status: 'idle' })];
+  const s = snap({ ...army(), codex, grok, mailbox: box, settings: { groupBy: 'none' } });
   const own = node(s, CODEX_OWN);
   assert.equal(own.parent, CLAUDE_SGT);
   assert.equal(own.platform, 'codex');
   assert.equal(own.title, 'W1 · T-1: Split the service');
   assert.equal(own.role, 'worker', 'a worker shown as its own session keeps the worker rank');
   assert.equal(own.rank, 'Agent');
-  assert.equal(node(s, GEMINI_OWN).role, 'worker');
+  assert.equal(node(s, GROK_OWN).role, 'worker');
   assert.equal(edgeTo(s, CODEX_OWN).active, 'down');
   assert.equal(s.nodes.some((n) => n.key === 'mailbox:T-1/W1'), false, 'no second tile for the same worker');
-  assert.equal(node(s, GEMINI_OWN).parent, CLAUDE_SGT, 'a Gemini worker that Pleni can see is its own session');
-  assert.equal(node(s, GEMINI_OWN).title, 'W3 · T-1: Split the service');
+  assert.equal(node(s, GROK_OWN).parent, CLAUDE_SGT, 'a Grok worker that Pleni can see is its own session');
+  assert.equal(node(s, GROK_OWN).title, 'W3 · T-1: Split the service');
   const w2 = node(s, 'mailbox:T-1/W2');
-  assert.equal(w2.platform, 'gemini', 'a Gemini worker that Pleni cannot see keeps its tool on the run-note tile');
+  assert.equal(w2.platform, 'grok', 'a Grok worker that Pleni cannot see keeps its tool on the run-note tile');
   assert.equal(w2.parent, CLAUDE_SGT);
   assert.equal(node(s, 'mailbox:T-1/W4').platform, 'claude', 'a Claude worker never takes the Codex thread with the same id');
   assert.equal(node(s, 'mailbox:T-1/W5').platform, 'relay', 'a tool that Pleni does not read gets the mailbox mark');
@@ -1197,14 +1173,14 @@ test('a relay worker in another AI tool shows as that tool\'s session, or with t
 
 test('a relay worker in Antigravity CLI shows as its conversation, or keeps a run-note tile with that tool\'s mark', () => {
   const OWN = 'antigravity:eeeeeeee-0000-4000-8000-0000000000d1';
-  const box = mailbox({ relay: { running: true, paused: false, halted: false, coordinatorKey: CLAUDE_SGT } });
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ coordinatorKey: CLAUDE_SGT, plannerKey: SGT_CLAUDE }) });
   const run = (id, sessionId, extra = {}) => ({ id, state: 'finished', model: null, startedAt: NOW - HOUR, finishedAt: NOW - 10 * MIN, worktree: null, tool: 'antigravity', sessionId, ...extra });
   box.tasks[0].workers = [
     run('W1', OWN.slice('antigravity:'.length), { state: 'running', startedAt: NOW - MIN, finishedAt: null }),
     run('W2', 'eeeeeeee-0000-4000-8000-0000000000d2'),
   ];
   const antigravity = [session(OWN, { title: 'You are Antigravity worker W1 (implementation).', model: null, status: 'working' })];
-  const s = snap({ ...army(), antigravity, mailbox: box, settings: { groupBy: 'none', chain: CHAIN, sources: { mailbox: { enabled: true, planner: 'Sergeant Claude' } } } });
+  const s = snap({ ...army(), antigravity, mailbox: box, settings: { groupBy: 'none' } });
   const own = node(s, OWN);
   assert.equal(own.parent, CLAUDE_SGT, 'an Antigravity CLI worker that Pleni can see is its own conversation, under the coordinator');
   assert.equal(own.platform, 'antigravity');
@@ -1219,84 +1195,46 @@ test('a relay worker in Antigravity CLI shows as its conversation, or keeps a ru
 
 test('a report from a session moved under a boss lights that line upward', () => {
   const codex = army().codex.map((x) => (x.key === SGT_A ? { ...x, links: [{ at: NOW - 30000, dir: 'down', other: COLONEL, label: 'Done with the update' }] } : x));
-  const s = snap({ codex, claude: [], settings: { groupBy: 'none', chain: CHAIN } });
+  const s = snap({ codex, claude: [], settings: { groupBy: 'none', people: { [SGT_A]: { reportsTo: COLONEL } } } });
   const line = edgeTo(s, SGT_A);
   assert.equal(line.from, COLONEL);
   assert.equal(line.active, 'up');
   assert.ok(s.events.some((e) => e.kind === 'report' && e.from === SGT_A && e.to === COLONEL));
 });
 
-test('coordinators stay listed when quiet, and rules leave helpers under the session that started them', () => {
-  const old = NOW - 3 * 24 * HOUR;
-  const codex = army().codex.map((x) => (x.key === COLONEL ? { ...x, lastAt: old, startedAt: old, role: 'coordinator' }
-    : x.key === COLONEL_OLD ? { ...x, lastAt: old - HOUR, startedAt: old - HOUR } : x));
-  const helper = session(`${CLAUDE_SGT}/a1b2c3d4e5f60009`, { title: 'Code review helper', parentKey: CLAUDE_SGT, kind: 'agent', spawned: true });
-  const s = snap({ codex, claude: [session(CLAUDE_SGT, { title: 'Claude Code lead' }), helper], settings: { groupBy: 'none', chain: [...CHAIN, { match: 'Code', reportsTo: 'Sergeant Claude', role: null }] } });
-  assert.ok(node(s, COLONEL), 'the quiet Colonel is still on the map');
-  assert.equal(node(s, COLONEL_OLD), undefined, 'a replaced, quiet Colonel thread drops off');
-  assert.equal(node(s, SGT_A).parent, COLONEL);
-  assert.equal(node(s, helper.key).parent, CLAUDE_SGT, 'the rule does not pull a helper out');
-  assert.equal(node(s, CLAUDE_SGT).parent, SGT_CLAUDE, 'the rule still sorts the session');
-  const quietOther = snap({ codex: [session(SGT_A, { title: 'Plain thread', lastAt: old, startedAt: old })], settings: { groupBy: 'none' } });
-  assert.equal(quietOther.nodes.some((n) => n.key === SGT_A), false, 'an ordinary quiet thread still drops off');
-});
-
-test('a quiet coordinator stays only when a rule names it or something listed works for it', () => {
-  const old = NOW - 3 * 24 * HOUR;
-  const QUIET_A = 'codex:dddddddd-0000-4000-8000-0000000000a1';
-  const QUIET_B = 'codex:dddddddd-0000-4000-8000-0000000000b1';
-  const WORKS = 'codex:dddddddd-0000-4000-8000-0000000000b2';
-  const codex = [
-    session(QUIET_A, { title: 'Project Coordinator - Paperclip', role: 'coordinator', lastAt: old, startedAt: old }),
-    session(QUIET_B, { title: 'Project Coordinator - Waypoint', role: 'coordinator', lastAt: old, startedAt: old }),
-    session(WORKS, { title: 'Fix the map', parentKey: QUIET_B, kind: 'agent' }),
-  ];
-  const s = snap({ codex, settings: { groupBy: 'none' } });
-  assert.equal(node(s, QUIET_A), undefined);
-  assert.equal(node(s, WORKS).parent, QUIET_B);
-  const named = snap({ codex, settings: { groupBy: 'none', chain: [{ match: 'Paperclip', reportsTo: 'you', role: null }] } });
-  assert.ok(node(named, QUIET_A));
-});
-
-test('a rule does not pull the relay coordinator or its workers off the relay', () => {
-  const box = mailbox({ relay: { running: true, paused: false, halted: false, coordinatorKey: CLAUDE_SGT } });
+test('the relay coordinator and its workers hang under the relay unless the person moves them', () => {
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ coordinatorKey: CLAUDE_SGT, plannerKey: SGT_CLAUDE }) });
   box.tasks[0].workers = [{ id: 'W1', state: 'running', model: null, startedAt: NOW - MIN, finishedAt: null, worktree: null }];
-  const people = { [CLAUDE_SGT]: { label: 'Sergeant Claude Code' }, relay: { label: 'Pleni relay' } };
-  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', titles: 'military', chain: CHAIN, people, sources: { mailbox: { enabled: true, planner: 'Sergeant Claude' } } } });
+  const people = { [CLAUDE_SGT]: { label: 'Sergeant Claude Code', role: 'coordinator' }, relay: { label: 'Pleni relay' } };
+  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', titles: 'military', people } });
   assert.equal(node(s, CLAUDE_SGT).parent, 'relay');
-  assert.equal(node(s, CLAUDE_SGT).rank, 'Sergeant', 'the rule still gives its rank');
+  assert.equal(node(s, CLAUDE_SGT).rank, 'Sergeant');
   assert.equal(node(s, 'relay').title, 'Pleni relay');
   assert.equal(node(s, 'mailbox:T-1/W1').parent, CLAUDE_SGT);
-  // The person can still move it.
-  const moved = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', chain: CHAIN, people: { [CLAUDE_SGT]: { reportsTo: COLONEL } }, sources: { mailbox: { enabled: true, planner: 'Sergeant Claude' } } } });
+  const moved = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', people: { [CLAUDE_SGT]: { reportsTo: COLONEL } } } });
   assert.equal(node(moved, CLAUDE_SGT).parent, COLONEL);
 });
 
 test('a coordinator put right under its planner stays below the relay, which sits between them', () => {
-  const box = mailbox({ relay: { running: true, paused: false, halted: false, coordinatorKey: CLAUDE_SGT } });
+  const box = mailbox({ hq: { projects: [] }, relay: relayState({ coordinatorKey: CLAUDE_SGT, plannerKey: SGT_CLAUDE }) });
   box.tasks[0].workers = [{ id: 'W1', state: 'running', model: null, startedAt: NOW - MIN, finishedAt: null, worktree: null }];
-  const mailboxOn = { enabled: true, planner: 'Sergeant Claude' };
-  // Sergeant Claude Code was moved under **Sergeant Claude before the relay had a tile of its own.
   const people = { [CLAUDE_SGT]: { label: 'Sergeant Claude Code', reportsTo: SGT_CLAUDE }, relay: { label: 'Pleni relay' } };
-  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', chain: CHAIN, people, sources: { mailbox: mailboxOn } } });
+  const s = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', people } });
   assert.equal(node(s, 'relay').parent, SGT_CLAUDE);
   assert.equal(node(s, CLAUDE_SGT).parent, 'relay', 'planner -> relay -> coordinator');
   assert.equal(node(s, CLAUDE_SGT).placement, 'manual', 'it is still the person\'s choice');
   assert.equal(node(s, 'mailbox:T-1/W1').parent, CLAUDE_SGT, 'the worker stays under the coordinator');
   assert.deepEqual(s.edges.filter((e) => e.kind === 'mailbox').map((e) => [e.from, e.to]), [[SGT_CLAUDE, 'relay'], ['relay', CLAUDE_SGT]]);
-  // A relay placed by a rule instead of the planner setting works the same way.
-  const ruled = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', chain: [...CHAIN, { match: 'Pleni relay', reportsTo: 'Sergeant Claude', role: null }], people, sources: { mailbox: { enabled: true } } } });
-  assert.equal(node(ruled, 'relay').parent, SGT_CLAUDE);
-  assert.equal(node(ruled, CLAUDE_SGT).parent, 'relay');
-  // Under the person, with no planner, the choice is kept: there is no boss for the relay to stand in front of.
-  const home = snap({ ...army(), mailbox: box, settings: { groupBy: 'none', people: { [CLAUDE_SGT]: { reportsTo: 'you' } }, sources: { mailbox: { enabled: true } } } });
+  const byPeople = snap({
+    ...army(),
+    mailbox: mailbox({ relay: relayState({ coordinatorKey: CLAUDE_SGT }) }),
+    settings: { groupBy: 'none', people: { ...people, relay: { label: 'Pleni relay', reportsTo: SGT_CLAUDE } } },
+  });
+  assert.equal(node(byPeople, 'relay').parent, SGT_CLAUDE);
+  assert.equal(node(byPeople, CLAUDE_SGT).parent, 'relay');
+  const home = snap({ ...army(), mailbox: mailbox({ relay: relayState({ coordinatorKey: CLAUDE_SGT }) }), settings: { groupBy: 'none', people: { [CLAUDE_SGT]: { reportsTo: 'you' } } } });
   assert.equal(node(home, 'relay').parent, 'you');
   assert.equal(node(home, CLAUDE_SGT).parent, 'you');
-});
-
-test('a whole-name match wins over a longer name that contains it', () => {
-  const s = snap({ ...army(), claude: [session(CLAUDE_SGT, { title: 'Sergeant Claude Code', lastAt: NOW })], settings: { groupBy: 'none', chain: [{ match: 'Fix the updater', reportsTo: 'Sergeant Claude', role: null }] } });
-  assert.equal(node(s, WORKER).parent, SGT_CLAUDE, '"Sergeant Claude" means "**Sergeant Claude", not "Sergeant Claude Code"');
 });
 
 test('attention items carry an id, and dismissed ones stay hidden until a newer one', () => {
@@ -1327,16 +1265,14 @@ test('a model picked by its exact name beats the words', () => {
 
 test('the snapshot says which window buttons the page may offer', () => {
   const build = (actions) => buildSnapshot({ now: NOW, settings: cleanSettings({}), actions }).actions;
-  const off = { openTerminal: false, rollover: false, newAgent: false, teleport: false, send: false, answers: false, dispatchTask: false };
+  const off = { openTerminal: false, newAgent: false, send: false, answers: false, dispatchTask: false };
   assert.deepEqual(build(undefined), off);
   assert.deepEqual(build({ openTerminal: true }), { ...off, openTerminal: true });
-  assert.deepEqual(build({ rollover: true }), { ...off, rollover: true });
   assert.deepEqual(build({ newAgent: true }), { ...off, newAgent: true });
-  assert.deepEqual(build({ teleport: true }), { ...off, teleport: true });
   assert.deepEqual(build({ send: true }), { ...off, send: true });
   assert.deepEqual(build({ answers: true }), { ...off, answers: true });
   assert.deepEqual(build({ dispatchTask: true }), { ...off, dispatchTask: true });
-  assert.deepEqual(build({ openTerminal: 'yes', rollover: 1, newAgent: {}, teleport: 'on', send: 'yes', dispatchTask: 'yes' }), off);
+  assert.deepEqual(build({ openTerminal: 'yes', newAgent: {}, send: 'yes', answers: 'on', dispatchTask: 'yes', rollover: true, teleport: true }), off);
 });
 
 test('hiddenSessions names the recent sessions the person hid, which are not on the map', () => {
@@ -1362,7 +1298,7 @@ test('hiddenSessions names the recent sessions the person hid, which are not on 
   assert.deepEqual(snap({ claude }).hiddenSessions, []);
 });
 
-test('rollSoon gives plain reasons when a main session passes a limit, and memory gives the numbers', () => {
+test('memory gives the numbers for a main session, and helpers keep null', () => {
   const day = 24 * HOUR;
   const full = 'claude:dddddddd-0000-4000-8000-000000000201';
   const fresh = 'claude:dddddddd-0000-4000-8000-000000000202';
@@ -1374,343 +1310,12 @@ test('rollSoon gives plain reasons when a main session passes a limit, and memor
   ];
   const codex = [session(thread, { context: { used: 200000, size: 272000, squeezes: 2, squeezesAtLeast: true, squeezedAt: null } })];
   const s = snap({ claude, codex });
-  assert.deepEqual(node(s, full).rollSoon, ['Memory 87% full', 'Squeezed 3 times', '9 days old']);
   assert.deepEqual(node(s, full).memory, { used: 680000, size: 780000, percent: 87, squeezes: 3, squeezesAtLeast: false, squeezedAt: NOW - HOUR });
-  assert.equal(node(s, fresh).rollSoon, null);
+  assert.equal('rollSoon' in node(s, full), false);
   assert.equal(node(s, fresh).memory.percent, null, 'no size known yet');
-  assert.equal(node(s, `${full}/a1b2c3d4e5f60001`).memory, null, 'helpers are not rolled over');
-  assert.deepEqual(node(s, thread).rollSoon, ['Memory 74% full', 'Squeezed twice or more']);
-  // Each limit can be changed or turned off with 0.
-  const off = snap({ claude, codex, settings: { rollSoon: { memoryPercent: 0, squeezes: 4, days: 10 } } });
-  assert.equal(node(off, full).rollSoon, null);
-  assert.equal(node(off, thread).rollSoon, null);
+  assert.equal(node(s, `${full}/a1b2c3d4e5f60001`).memory, null, 'helpers keep null');
+  assert.deepEqual(node(s, thread).memory, { used: 200000, size: 272000, percent: 74, squeezes: 2, squeezesAtLeast: true, squeezedAt: null });
   assert.equal(node(snap({ claude: [session(fresh)] }), fresh).memory, null, 'a source without numbers');
-});
-
-// ---- agent mail ----
-
-const BOSS = 'codex:eeeeeeee-0000-4000-8000-000000000001';
-const SERGEANT = 'codex:eeeeeeee-0000-4000-8000-000000000002';
-const SERGEANT_TWO = 'codex:eeeeeeee-0000-4000-8000-000000000003';
-
-function mailTeam() {
-  return [
-    session(BOSS, { title: 'Colonel', model: 'gpt-5.5' }),
-    session(SERGEANT, { title: 'Sergeant Ada', model: 'gpt-5.5' }),
-    session(SERGEANT_TWO, { title: '**Sergeant Bo**', model: 'gpt-5.5' }),
-  ];
-}
-
-// A mailbox with agent mail, as the mailbox source reports it.
-function mailState(mail = {}) {
-  return { ok: true, error: null, root: '/home/ada/mailbox', name: 'mailbox', tasks: [], events: [], notes: [], relay: null, mail: { owner: 'Ada', agents: [], messages: [], ...mail } };
-}
-
-function agent(key, name, extra = {}) {
-  return { key, name, unread: 0, since: null, wakes: false, threadId: null, ...extra };
-}
-
-test('agent mail: each tile shows what waits for it and whether the relay wakes it', () => {
-  const box = mailState({
-    agents: [
-      agent('sergeant-ada', 'Sergeant Ada', { unread: 2, since: NOW - 5 * MIN, wakes: true, threadId: SERGEANT.slice(6) }),
-      agent('colonel', 'Colonel'),
-      agent('sergeant-bo', 'Sergeant Bo', { unread: 1, since: NOW - MIN }),
-      agent('sergeant', 'Sergeant', { unread: 4, since: NOW - MIN }),
-      agent('ada', 'Ada', { unread: 1, since: NOW - 2 * MIN }),
-    ],
-  });
-  const s = snap({ codex: mailTeam(), mailbox: box });
-  assert.deepEqual(node(s, SERGEANT).mail, { name: 'Sergeant Ada', unread: 2, since: NOW - 5 * MIN, wakes: true, toYou: 0 });
-  assert.deepEqual(node(s, BOSS).mail, { name: 'Colonel', unread: 0, since: null, wakes: false, toYou: 0 });
-  assert.deepEqual(node(s, SERGEANT_TWO).mail, { name: 'Sergeant Bo', unread: 1, since: NOW - MIN, wakes: false, toYou: 0 }, 'the marks around a name do not count');
-  assert.deepEqual(node(s, 'you').mail, { name: 'Ada', unread: 1, since: NOW - 2 * MIN, wakes: false, toYou: 0 }, "the relay's owner_name is the person");
-  assert.equal(node(s, 'project:alpha').mail, null);
-  assert.ok(s.nodes.every((n) => n.mail === null || n.mail.unread !== 4), 'a name must match a whole title');
-
-  const named = snap({ codex: mailTeam(), mailbox: mailState({ owner: null, agents: [agent('owner', 'Owner', { unread: 1 }), agent('commander-ada', 'Commander Ada', { unread: 2 })] }), settings: { displayName: 'Commander Ada' } });
-  assert.equal(node(named, 'you').mail.unread, 3, "'Owner' and the name in Settings are the person too");
-  assert.equal(snap({ codex: mailTeam() }).nodes.every((n) => n.mail === null), true, 'no mailbox, no mail');
-});
-
-test('agent mail: the thread the relay wakes beats the newest tile with that name', () => {
-  const OLD_ONE = 'codex:eeeeeeee-0000-4000-8000-000000000009';
-  const codex = [...mailTeam(), session(OLD_ONE, { title: 'Sergeant Ada', lastAt: NOW - 20 * MIN })];
-  const byName = snap({ codex, mailbox: mailState({ agents: [agent('sergeant-ada', 'Sergeant Ada', { unread: 1 })] }) });
-  assert.equal(node(byName, SERGEANT).mail.unread, 1, 'the newest tile with the name');
-  assert.equal(node(byName, OLD_ONE).mail, null);
-  const byThread = snap({ codex, mailbox: mailState({ agents: [agent('sergeant-ada', 'Sergeant Ada', { unread: 1, wakes: true, threadId: OLD_ONE.slice(6) })] }) });
-  assert.equal(node(byThread, OLD_ONE).mail.unread, 1);
-  assert.equal(node(byThread, SERGEANT).mail, null);
-});
-
-const CLAUDE_AGENT = 'claude:ffffffff-0000-4000-8000-000000000001';
-const GEMINI_AGENT = 'gemini:ffffffff-0000-4000-8000-000000000002';
-const AGY_AGENT = 'antigravity:ffffffff-0000-4000-8000-000000000003';
-
-test('agent mail: an agent in any AI tool finds its tile by the session the relay wakes', () => {
-  const sessions = {
-    claude: [
-      session(CLAUDE_AGENT, { title: 'Mail desk helper', lastAt: NOW - 20 * MIN }),
-      session('claude:ffffffff-0000-4000-8000-0000000000aa', { title: 'Mail desk', lastAt: NOW - MIN }),
-    ],
-    gemini: [session(GEMINI_AGENT, { title: 'Night shift', platform: 'gemini', lastAt: NOW - 20 * MIN })],
-    antigravity: [session(AGY_AGENT, { title: 'Far desk', platform: 'antigravity', lastAt: NOW - 20 * MIN })],
-    codex: mailTeam(),
-  };
-  const snapWith = (agents) => snap({ ...sessions, mailbox: mailState({ agents }) });
-  const box = [
-    agent('mail-desk', 'Mail desk', { unread: 1, since: NOW - MIN, wakes: true, tool: 'claude', sessionKey: CLAUDE_AGENT }),
-    agent('night-shift', 'Night shift owl', { unread: 2, since: NOW - 2 * MIN, wakes: true, tool: 'gemini', sessionKey: GEMINI_AGENT }),
-    agent('far-desk', 'Far desk', { unread: 3, since: NOW - 3 * MIN, wakes: true, tool: 'antigravity', sessionKey: null }),
-  ];
-  const s = snapWith(box);
-  assert.deepEqual(node(s, CLAUDE_AGENT).mail, { name: 'Mail desk', unread: 1, since: NOW - MIN, wakes: true, toYou: 0 }, 'the session it wakes, not the newer tile with the same name');
-  assert.equal(node(s, 'claude:ffffffff-0000-4000-8000-0000000000aa').mail, null);
-  assert.deepEqual(node(s, GEMINI_AGENT).mail, { name: 'Night shift owl', unread: 2, since: NOW - 2 * MIN, wakes: true, toYou: 0 }, 'a Gemini CLI session, whatever the agent is called');
-  // A tool Pleni does not know is never an agent's session: with a made-up key, a thread or an Antigravity tile.
-  assert.equal(node(s, AGY_AGENT).mail.unread, 3, 'with no session key, only the tile with the same name is found, as always');
-  for (const odd of [{ sessionKey: AGY_AGENT, tool: 'antigravity' }, { sessionKey: AGY_AGENT.replace('antigravity', 'grok'), tool: 'grok' }, { sessionKey: 'mailbox:T-1/W1', tool: 'x' }, { sessionKey: null, tool: 'grok', threadId: SERGEANT.slice(6) }]) {
-    const t = snapWith([agent('zed-desk', 'Zed', { unread: 1, wakes: true, ...odd })]);
-    assert.ok(t.nodes.every((n) => n.mail === null), JSON.stringify(odd));
-  }
-  // A session that is not on the map falls back to the name, as a missing Codex thread always did.
-  const away = snapWith([agent('mail-desk', 'Mail desk', { unread: 1, wakes: true, tool: 'claude', sessionKey: 'claude:ffffffff-0000-4000-8000-0000000000ee' })]);
-  assert.equal(node(away, 'claude:ffffffff-0000-4000-8000-0000000000aa').mail.unread, 1);
-  // A mailbox from before tools came has neither field: the Codex thread, then the name, as before.
-  const old = snapWith([agent('sergeant-ada', 'Sergeant Ada', { unread: 1, wakes: true, threadId: SERGEANT.slice(6) }), agent('colonel', 'Colonel')]);
-  assert.equal(node(old, SERGEANT).mail.unread, 1);
-  assert.equal(node(old, BOSS).mail.name, 'Colonel');
-  // The planner's mail name: a Codex agent entry with its thread.
-  const planner = snapWith([agent('orchestrator', 'Orchestrator', { unread: 1, wakes: true, threadId: SERGEANT_TWO.slice(6), tool: 'codex', sessionKey: SERGEANT_TWO })]);
-  assert.equal(node(planner, SERGEANT_TWO).mail.unread, 1);
-});
-
-test('agent mail: a message from another mailbox finds its sender among that mailbox\'s agents', () => {
-  const HQ_BOT = 'claude:ffffffff-0000-4000-8000-0000000000b1';
-  const NOTES_BOT = 'gemini:ffffffff-0000-4000-8000-0000000000b2';
-  const HQ_SAME_NAME = 'codex:ffffffff-0000-4000-8000-0000000000b3';
-  const ORCH = 'codex:ffffffff-0000-4000-8000-0000000000b4';
-  const sessions = {
-    claude: [session(HQ_BOT, { title: 'Desk bot' })],
-    gemini: [session(NOTES_BOT, { title: 'Notes bot', platform: 'gemini' })],
-    codex: [session(HQ_SAME_NAME, { title: 'Helper', lastAt: NOW - 30 * MIN }), session(ORCH, { title: 'Orchestrator' })],
-  };
-  const notes = mailbox({
-    relay: relayState({ coordinatorKey: null }),
-    mail: {
-      owner: 'Ada',
-      agents: [agent('helper', 'Notes bot', { wakes: true, tool: 'gemini', sessionKey: NOTES_BOT })],
-      messages: [],
-    },
-  });
-  const hqMail = {
-    owner: 'Ada',
-    agents: [
-      agent('orchestrator', 'Orchestrator', { unread: 2, since: NOW - 3 * MIN, wakes: true, tool: 'codex', sessionKey: ORCH, threadId: ORCH.slice(6) }),
-      agent('helper', 'Helper', { wakes: true, tool: 'claude', sessionKey: HQ_BOT }),
-    ],
-    messages: [
-      { to: 'orchestrator', from: 'helper', fromName: 'Notes bot', fromBox: 'notes', at: NOW - 2 * MIN, unread: true, text: 'From the notes box.' },
-      { to: 'orchestrator', from: 'helper', fromName: 'Helper', at: NOW - 3 * MIN, unread: true, text: 'From HQ.' },
-      { to: 'orchestrator', from: 'helper', fromName: 'Helper', fromBox: 'hq', at: NOW - 4 * MIN, unread: true, text: 'A line that names its own box.' },
-      { to: 'orchestrator', from: 'helper', fromName: 'Helper', fromBox: 'ghost', at: NOW - 5 * MIN, unread: true, text: 'A box that is not in HQ.' },
-    ],
-  };
-  const hq = { ...mailbox({ relay: relayState({ coordinatorKey: null, plannerKey: ORCH }), mail: hqMail }), hq: { projects: [{ id: 'notes', name: 'Notes', mailbox: notes }], skipped: [] } };
-  const s = snap({ ...sessions, mailbox: hq, settings: { sources: { mailbox: { enabled: true } } } });
-  const mail = s.events.filter((e) => e.kind === 'mail').map((e) => [e.text, e.from, e.to]);
-  assert.deepEqual(mail, [
-    ['From the notes box.', NOTES_BOT, ORCH],
-    ['From HQ.', HQ_BOT, ORCH],
-    ['A line that names its own box.', HQ_BOT, ORCH],
-    ['A box that is not in HQ.', HQ_BOT, ORCH],
-  ], "the notes box's sender is its own agent, not the HQ agent with the same mail name");
-  const line = s.edges.find((e) => [e.from, e.to].includes(NOTES_BOT) && [e.from, e.to].includes(ORCH));
-  assert.deepEqual([line.from, line.to, line.kind, line.lastUp, line.upLabel, line.active], [ORCH, NOTES_BOT, 'message', NOW - 2 * MIN, 'From the notes box.', 'up'], 'the line is drawn from the sender in the other box');
-  // A line from a box that is not in the snapshot, or a mailbox with no such agent, keeps the old way.
-  const lone = { ...mailbox({ mail: hqMail, relay: relayState({ coordinatorKey: null }) }) };
-  const alone = snap({ ...sessions, mailbox: lone, settings: { sources: { mailbox: { enabled: true } } } });
-  assert.deepEqual(alone.events.filter((e) => e.kind === 'mail').map((e) => e.from), [HQ_BOT, HQ_BOT, HQ_BOT, HQ_BOT]);
-});
-
-test('the answer command adds -Box when the message came from another mailbox', () => {
-  // The page is a browser module, so only the one function is cut out of it and run here.
-  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const start = source.indexOf('function mailAnswerCommand(');
-  const end = source.indexOf('\n}\n', start);
-  assert.ok(start > 0 && end > start, 'the function is in the page');
-  const run = (roots, ...args) => vm.runInNewContext(`${source.slice(start, end + 2)}\nmailAnswerCommand(...args)`, { S: { roots }, args });
-  const roots = { mailbox: 'C:\\Users\\ada\\hq\\' };
-  const own = "& 'C:\\Users\\ada\\hq\\bin\\agent-mail.ps1' -Send -From 'Ada' -To 'Notes bot'";
-  assert.equal(run(roots, 'Ada', 'Notes bot'), `${own} -Text 'your answer'`, 'no box: the command is as it was');
-  assert.equal(run(roots, 'Ada', 'Notes bot', 'hq', null), `${own} -Text 'your answer'`);
-  assert.equal(run(roots, 'Ada', 'Notes bot', 'hq', 'hq'), `${own} -Text 'your answer'`, 'mail from the same mailbox needs no -Box');
-  assert.equal(run(roots, 'Ada', 'Notes bot', 'hq', 'notes'), `${own} -Box 'notes' -Text 'your answer'`, 'the answer goes back to the sender\'s mailbox');
-  assert.equal(run(roots, 'Ada', 'Notes bot', null, 'hq'), `${own} -Box 'hq' -Text 'your answer'`, 'a lone mailbox answers a message from HQ with -Box hq');
-  assert.equal(run(roots, 'Ada', "O'Hara", 'notes', 'hq'), ".\\bin\\agent-mail.ps1 -Send -From 'Ada' -To 'O''Hara' -Box 'hq' -Text 'your answer'", 'a project mailbox\'s command runs in its own folder');
-  assert.equal(run({}, 'Ada', 'Bo', null, 'hq'), ".\\bin\\agent-mail.ps1 -Send -From 'Ada' -To 'Bo' -Box 'hq' -Text 'your answer'");
-});
-
-test('agent mail lights the line between sender and receiver and goes in the feed', () => {
-  const box = mailState({
-    agents: [agent('colonel', 'Colonel'), agent('sergeant-ada', 'Sergeant Ada', { unread: 1 })],
-    messages: [
-      { to: 'colonel', from: 'sergeant-bo', fromName: 'Sergeant Bo', at: NOW - 30000, unread: false, text: 'Done.' },
-      { to: 'sergeant-ada', from: 'colonel', fromName: 'Colonel', at: NOW - MIN, unread: true, text: '## Plan\nCheck the **build**.' },
-      { to: 'colonel', from: 'sergeant-ada', fromName: 'Sergeant Ada', at: NOW - 3 * HOUR, unread: false, text: 'Old report.' },
-      { to: 'nobody', from: 'stranger', fromName: 'Stranger', at: NOW - MIN, unread: true, text: 'Not on the map.' },
-    ],
-  });
-  const settings = { people: { [SERGEANT]: { reportsTo: BOSS } } };
-  const s = snap({ codex: mailTeam(), mailbox: box, settings });
-  const down = s.edges.find((e) => e.from === BOSS && e.to === SERGEANT);
-  assert.deepEqual(down, {
-    from: BOSS, to: SERGEANT, kind: 'spawn', lastDown: NOW - MIN, lastUp: NOW - 3 * HOUR, downLabel: 'Plan Check the build.', upLabel: 'Old report.', active: 'down',
-  });
-  const across = s.edges.find((e) => e.kind === 'message');
-  assert.deepEqual(across, {
-    from: BOSS, to: SERGEANT_TWO, kind: 'message', lastDown: null, lastUp: NOW - 30000, downLabel: null, upLabel: 'Done.', active: 'up',
-  }, 'tiles side by side get a line of their own while mail moves');
-  assert.deepEqual(s.events.filter((e) => e.kind === 'mail'), [
-    { at: NOW - 30000, kind: 'mail', from: SERGEANT_TWO, to: BOSS, text: 'Done.', fromName: 'Sergeant Bo', toName: 'Colonel' },
-    { at: NOW - MIN, kind: 'mail', from: BOSS, to: SERGEANT, text: 'Plan Check the build.', fromName: 'Colonel', toName: 'Sergeant Ada' },
-    { at: NOW - 3 * HOUR, kind: 'mail', from: SERGEANT, to: BOSS, text: 'Old report.', fromName: 'Sergeant Ada', toName: 'Colonel' },
-  ]);
-
-  const later = snap({ codex: mailTeam(), mailbox: box, settings, now: NOW + PULSE_MS });
-  assert.equal(later.edges.some((e) => e.kind === 'message'), false, 'the line across goes once the mail stops moving');
-  const none = snap({ codex: mailTeam(), mailbox: box, settings: { ...settings, content: 'none' } });
-  assert.ok(none.events.filter((e) => e.kind === 'mail').every((e) => e.text === null));
-  assert.equal(none.edges.find((e) => e.from === BOSS && e.to === SERGEANT).downLabel, null);
-});
-
-test('agent mail: an older message does not dim a line a newer hand-off lit', () => {
-  const lead = session(BOSS, { title: 'Colonel', links: [{ other: SERGEANT, dir: 'down', at: NOW - MIN, label: 'Newer hand-off' }] });
-  const box = mailState({ messages: [{ to: 'sergeant-ada', from: 'colonel', fromName: 'Colonel', at: NOW - 10 * MIN, unread: false, text: 'Older mail' }] });
-  const s = snap({ codex: [lead, session(SERGEANT, { title: 'Sergeant Ada', parentKey: BOSS, kind: 'agent' })], mailbox: box });
-  const e = s.edges.find((x) => x.from === BOSS && x.to === SERGEANT);
-  assert.equal(e.lastDown, NOW - MIN);
-  assert.equal(e.downLabel, 'Newer hand-off');
-});
-
-test('mail for the person goes under Needs you, one notice for each tile that sent some', () => {
-  const box = mailState({
-    agents: [agent('ada', 'Ada', { unread: 4, since: NOW - 4 * MIN })],
-    messages: [
-      { to: 'ada', from: 'sergeant-ada', fromName: 'Sergeant Ada', at: NOW - 2 * MIN, unread: true, text: 'First.' },
-      { to: 'ada', from: 'sergeant-ada', fromName: 'Sergeant Ada', at: NOW - MIN, unread: true, text: 'Merge **PR 4**?' },
-      { to: 'ada', from: 'stranger', fromName: 'Stranger', at: NOW - 3 * MIN, unread: true, text: 'Hello' },
-      { to: 'ada', from: 'other', fromName: 'Other One', at: NOW - 4 * MIN, unread: true, text: 'Hi' },
-      { to: 'ada', from: 'colonel', fromName: 'Colonel', at: NOW - 5 * MIN, unread: false, text: 'Read already.' },
-    ],
-  });
-  const mailItems = (s) => s.attention.filter((a) => a.kind === 'mail');
-  const s = snap({ codex: mailTeam(), mailbox: box });
-  assert.deepEqual(mailItems(s), [
-    { key: SERGEANT, kind: 'mail', text: 'Sergeant Ada sent you 2 messages. The newest: Merge PR 4?', at: NOW - MIN, id: `${SERGEANT}|mail` },
-    { key: 'you', kind: 'mail', text: 'Stranger and Other One sent you 2 messages. The newest: Hello', at: NOW - 3 * MIN, id: 'you|mail' },
-  ]);
-  assert.equal(node(s, SERGEANT).mail.toYou, 2);
-  assert.equal(node(s, SERGEANT).mail.unread, 0);
-  assert.deepEqual(s.events.find((e) => e.fromName === 'Stranger'), { at: NOW - 3 * MIN, kind: 'mail', from: null, to: 'you', text: 'Hello', fromName: 'Stranger', toName: 'Ada' });
-
-  const none = snap({ codex: mailTeam(), mailbox: box, settings: { content: 'none' } });
-  assert.deepEqual(mailItems(none).map((a) => a.text), ['Sergeant Ada sent you 2 messages.', 'Stranger and Other One sent you 2 messages.']);
-  const one = snap({ codex: mailTeam(), mailbox: mailState({ messages: [box.mail.messages[1]] }) });
-  assert.equal(mailItems(one)[0].text, 'Sergeant Ada sent you mail: Merge PR 4?');
-
-  const dismissed = snap({ codex: mailTeam(), mailbox: box, dismissed: { [`${SERGEANT}|mail`]: NOW - MIN } });
-  assert.deepEqual(mailItems(dismissed).map((a) => a.key), ['you'], 'a dismissed notice stays hidden');
-  const newer = mailState({ messages: [...box.mail.messages, { to: 'ada', from: 'sergeant-ada', fromName: 'Sergeant Ada', at: NOW - 1000, unread: true, text: 'Again.' }] });
-  assert.equal(mailItems(snap({ codex: mailTeam(), mailbox: newer, dismissed: { [`${SERGEANT}|mail`]: NOW - MIN } })).length, 2, 'until newer mail comes');
-});
-
-test('odd agent mail is skipped', () => {
-  const odd = [
-    mailState({ agents: 'nonsense', messages: 'nonsense' }),
-    mailState({ agents: [null, { key: 'Bad Key', unread: 3 }, { key: '', unread: 1 }, { key: 'ada', unread: -1 }, { key: 'ada', unread: 'two' }], messages: [null, { to: 1, from: 'x', at: NOW }, { to: 'ada', from: 'x', at: 'soon' }, { to: 'ada', from: null, at: NOW }] }),
-    { ...mailState(), mail: 'nonsense' },
-    { ...mailState(), mail: null },
-  ];
-  for (const box of odd) {
-    const s = snap({ codex: mailTeam(), mailbox: box });
-    assert.equal(s.events.some((e) => e.kind === 'mail'), false);
-    assert.equal(s.attention.some((a) => a.kind === 'mail'), false);
-    assert.ok(s.nodes.every((n) => n.mail === null || n.mail.unread === 0));
-  }
-});
-
-test('mail with the person lights a line from the person, down when they sent it', () => {
-  const box = mailState({
-    agents: [agent('ada', 'Ada'), agent('sergeant-ada', 'Sergeant Ada')],
-    messages: [
-      { to: 'sergeant-ada', from: 'ada', fromName: 'Ada', at: NOW - 60000, unread: false, text: 'Test of agent mail.' },
-      { to: 'ada', from: 'sergeant-ada', fromName: 'Sergeant Ada', at: NOW - 30000, unread: true, text: 'Got it.' },
-    ],
-  });
-  const s = snap({ codex: mailTeam(), mailbox: box });
-  assert.deepEqual(s.edges.find((e) => e.from === 'you' && e.kind === 'message'), {
-    from: 'you', to: SERGEANT, kind: 'message', lastDown: NOW - 60000, lastUp: NOW - 30000, downLabel: 'Test of agent mail.', upLabel: 'Got it.', active: 'both',
-  });
-  // A session right under the person: the tree line itself lights.
-  const flat = snap({ codex: mailTeam(), mailbox: box, settings: { groupBy: 'none' } });
-  const line = flat.edges.find((e) => e.from === 'you' && e.to === SERGEANT);
-  assert.equal(line.kind, 'contains');
-  assert.equal(line.active, 'both');
-  assert.ok(flat.edges.filter((e) => e.kind === 'contains' && e.to !== SERGEANT).every((e) => e.active === null), 'other tree lines stay dark');
-});
-
-test('a relay wake lights the line from the relay to the agent and goes in the feed', () => {
-  const relay = { running: true, paused: false, halted: false, coordinatorKey: null, lastAt: NOW - 5000, pausedAt: null, haltReason: null, alerts: null };
-  const box = {
-    ...mailState({ agents: [agent('sergeant-ada', 'Sergeant Ada', { wakes: true, threadId: SERGEANT.slice(6) })] }),
-    relay: {
-      ...relay,
-      wakes: [
-        { key: 'sergeant-ada', name: 'Sergeant Ada', at: NOW - 20000, endAt: null, running: true, count: 2 },
-        { key: 'sergeant-zed', name: 'Sergeant Zed', at: NOW - 3 * HOUR, endAt: NOW - 3 * HOUR + 60000, running: false, count: 1 },
-      ],
-    },
-  };
-  const s = snap({ codex: mailTeam(), mailbox: box });
-  assert.deepEqual(s.edges.find((e) => e.from === 'relay' && e.to === SERGEANT), {
-    from: 'relay', to: SERGEANT, kind: 'message', lastDown: NOW - 20000, lastUp: null, downLabel: 'Woke it to read 2 new messages', upLabel: null, active: 'down',
-  });
-  assert.deepEqual(s.events.filter((e) => e.kind === 'wake'), [
-    { at: NOW - 20000, kind: 'wake', from: 'relay', to: SERGEANT, text: 'To read 2 new messages.', toName: 'Sergeant Ada' },
-    { at: NOW - 3 * HOUR, kind: 'wake', from: 'relay', to: null, text: 'To read 1 new message.', toName: 'Sergeant Zed' },
-  ]);
-  const later = snap({ codex: mailTeam(), mailbox: box, now: NOW + PULSE_MS });
-  assert.equal(later.edges.find((e) => e.from === 'relay' && e.to === SERGEANT), undefined, 'the line goes once the wake is old');
-  // The relay hangs under the agent it wakes (a planner, say): their tree line lights.
-  const under = snap({ codex: mailTeam(), mailbox: box, settings: { people: { relay: { reportsTo: SERGEANT } } } });
-  const tree = under.edges.find((e) => e.from === SERGEANT && e.to === 'relay');
-  assert.equal(tree.active, 'up');
-  assert.equal(tree.upLabel, 'Woke it to read 2 new messages');
-  assert.equal(snap({ codex: mailTeam(), mailbox: { ...box, relay: null } }).events.some((e) => e.kind === 'wake'), false, 'no relay tile, no wakes');
-});
-
-test('mail the person marked as read in Pleni stops counting as new', () => {
-  const box = mailState({
-    agents: [agent('ada', 'Ada', { unread: 2, since: NOW - 4 * MIN })],
-    messages: [
-      { to: 'ada', from: 'sergeant-ada', fromName: 'Sergeant Ada', at: NOW - 4 * MIN, unread: true, text: 'Older.' },
-      { to: 'ada', from: 'sergeant-ada', fromName: 'Sergeant Ada', at: NOW - MIN, unread: true, text: 'Newer.' },
-    ],
-  });
-  const before = snap({ codex: mailTeam(), mailbox: box });
-  assert.deepEqual(before.mail, { name: 'Ada', unread: 2, lastAt: NOW - MIN });
-  assert.equal(node(before, SERGEANT).mail.toYou, 2);
-  const half = snap({ codex: mailTeam(), mailbox: box, dismissed: { 'you|mailread': NOW - 4 * MIN } });
-  assert.equal(node(half, 'you').mail.unread, 1);
-  assert.equal(node(half, 'you').mail.since, NOW - MIN);
-  assert.equal(node(half, SERGEANT).mail.toYou, 1);
-  assert.equal(half.attention.find((a) => a.kind === 'mail').text, 'Sergeant Ada sent you mail: Newer.');
-  const all = snap({ codex: mailTeam(), mailbox: box, dismissed: { 'you|mailread': NOW - MIN } });
-  assert.deepEqual(all.mail, { name: 'Ada', unread: 0, lastAt: NOW - MIN });
-  assert.equal(all.attention.some((a) => a.kind === 'mail'), false);
-  assert.equal(snap({ codex: mailTeam() }).mail, null, 'no mailbox, no mail');
 });
 
 // ---- projects ----
@@ -1844,14 +1449,14 @@ test('a helper with no folder takes the project ids of its boss', () => {
   assert.deepEqual(node(s, OTHER).projectIds, []);
 });
 
-test('a session with no folder and no parent key takes the project ids of the boss a chain rule gave it', () => {
+test('a session with no folder and no parent key takes the project ids of the boss the person gave it', () => {
   const colonel = 'codex:dddddddd-0000-4000-8000-000000000012';
   const sergeant = 'codex:dddddddd-0000-4000-8000-000000000013';
   const s = snap({
     settings: {
       projectList: [APP, BETA],
       groupBy: 'none',
-      chain: [{ match: 'Colonel', reportsTo: 'you', role: null }, { match: 'Sergeant', reportsTo: 'Colonel', role: null }],
+      people: { [sergeant]: { reportsTo: colonel } },
     },
     codex: [
       session(colonel, { title: '***Colonel - Suite', cwd: '/home/ada/code/app' }),
@@ -1866,7 +1471,7 @@ test('every node has projectIds, and the other tiles have none', () => {
   const s = snap({ settings: { projectList: [APP] }, ...cast() });
   for (const n of s.nodes) assert.ok(Array.isArray(n.projectIds), n.key);
   assert.deepEqual(node(s, 'you').projectIds, []);
-  assert.deepEqual(node(s, 'project:alpha').projectIds, []);
+  assert.deepEqual(node(s, 'project:App').projectIds, []);
 });
 
 test('the snapshot lists the projects without their folders', () => {
@@ -1952,7 +1557,7 @@ test('inFolder tidies ".." in a typed folder, but never climbs above a drive', (
 
 // ---- AI tool tiles (settings.toolTiles) ----
 
-function toolSnap({ settings = {}, claude = [], codex = [], grok, kimi, gemini, antigravity, mailbox = null } = {}) {
+function toolSnap({ settings = {}, claude = [], codex = [], grok, antigravity, mailbox = null } = {}) {
   const found = (root, sessions) => (sessions === null ? null : { ok: true, error: null, root, sessions });
   return buildSnapshot({
     now: NOW,
@@ -1960,8 +1565,6 @@ function toolSnap({ settings = {}, claude = [], codex = [], grok, kimi, gemini, 
     claude: found('/home/ada/.claude', claude),
     codex: found('/home/ada/.codex', codex),
     grok,
-    kimi,
-    gemini,
     antigravity,
     mailbox,
   });
@@ -1971,9 +1574,7 @@ test('AI tool tiles: each tool that is on and found has a tile under you, with i
   const s = toolSnap({
     ...cast(),
     settings: { groupBy: 'project' },
-    grok: { ok: true, error: null, root: '/home/ada/.grok', sessions: [] },
-    kimi: { ok: false, error: 'Pleni could not find the Kimi Code folder.', root: '/home/ada/.kimi-code', sessions: [] },
-    gemini: { ok: true, error: null, root: '/home/ada/.gemini', sessions: [session(GEMINI, { title: 'Docs pass', model: 'gemini-3-pro-preview' })] },
+    grok: { ok: true, error: null, root: '/home/ada/.grok', sessions: [session(GROK, { title: 'Docs pass', model: 'grok-4.7' })] },
     // Antigravity CLI names no model, and its helper is a conversation of its own.
     antigravity: {
       ok: true,
@@ -1991,12 +1592,11 @@ test('AI tool tiles: each tool that is on and found has a tile under you, with i
     ['tool:antigravity', 'Antigravity CLI', 'antigravity', 'you', '2 sessions'],
     ['tool:claude', 'Claude Code', 'claude', 'you', '4 sessions'],
     ['tool:codex', 'Codex', 'codex', 'you', '2 sessions'],
-    ['tool:gemini', 'Gemini CLI', 'gemini', 'you', '1 session'],
-    ['tool:grok', 'Grok', 'grok', 'you', 'No sessions now'],
+    ['tool:grok', 'Grok', 'grok', 'you', '1 session'],
   ]);
-  assert.equal(node(s, GEMINI).parent, 'tool:gemini');
-  assert.equal(node(s, GEMINI).modelLabel, 'Gemini 3 Pro Preview');
-  assert.deepEqual(s.sources.gemini, { enabled: true, ok: true, error: null, count: 1 });
+  assert.equal(node(s, GROK).parent, 'tool:grok');
+  assert.equal(node(s, GROK).modelLabel, 'Grok 4.7');
+  assert.deepEqual(s.sources.grok, { enabled: true, ok: true, error: null, count: 1 });
   assert.equal(node(s, AGY).parent, 'tool:antigravity');
   assert.equal(node(s, AGY).platform, 'antigravity');
   assert.equal(node(s, AGY).modelLabel, null);
@@ -2013,14 +1613,14 @@ test('AI tool tiles: each tool that is on and found has a tile under you, with i
 });
 
 test('AI tool tiles are off unless the person turns them on', () => {
-  const s = snap(cast());
+  const s = snap({ ...cast(), settings: { projectList: [ALPHA_PROJ, BETA_PROJ] } });
   assert.equal(s.toolTiles, false);
   assert.equal(s.nodes.some((n) => n.kind === 'tool'), false);
   assert.equal(node(s, LEAD).parent, 'project:alpha');
 });
 
 test('AI tool tiles: the mailbox chain still goes planner, relay, coordinator', () => {
-  const s = toolSnap({ ...cast(), mailbox: mailbox(), settings: { sources: { mailbox: { enabled: true, planner: PLANNER } } } });
+  const s = toolSnap({ ...cast(), mailbox: mailbox({ hq: { projects: [] }, relay: relayState({ plannerKey: PLANNER }) }), settings: { sources: { mailbox: { enabled: true } } } });
   assert.equal(node(s, PLANNER).parent, 'tool:codex');
   assert.equal(node(s, 'relay').parent, PLANNER);
   assert.equal(node(s, LEAD).parent, 'relay');
@@ -2039,4 +1639,69 @@ test('AI tool tiles: a tool that is off has no tile, unless something on the map
   const s = toolSnap({ claude: null, codex: cast().codex, mailbox: box, settings: { sources: { mailbox: { enabled: true } } } });
   assert.equal(node(s, 'mailbox:T-1/W1').parent, 'tool:claude');
   assert.equal(node(s, 'tool:claude').subtitle, '1 session');
+});
+
+test('strict Pleni projects: unconfigured folders hang directly under you with no auto project tiles', () => {
+  const s = buildSnapshot({
+    now: NOW,
+    settings: cleanSettings({}),
+    claude: { ok: true, error: null, root: '/home/ada/.claude', sessions: [session(LEAD, { cwd: '/home/ada/code/alpha' }), session(OTHER, { cwd: '/home/ada/code/beta' })] },
+    codex: { ok: true, error: null, root: '/home/ada/.codex', sessions: [session(PLANNER, { cwd: '/home/ada/code/gamma' })] },
+  });
+  assert.equal(s.nodes.some((n) => n.kind === 'project'), false);
+  assert.equal(node(s, LEAD).parent, 'you');
+  assert.equal(node(s, OTHER).parent, 'you');
+  assert.equal(node(s, PLANNER).parent, 'you');
+});
+
+test('strict Pleni projects: configured projectList creates tiles under you even with zero sessions', () => {
+  const emptyProj = { id: 'projempty1', name: 'Empty App', folders: [{ path: '/home/ada/code/empty', label: null }], repos: [] };
+  const s = snap({
+    settings: { projectList: [APP, emptyProj] },
+    claude: [
+      session(LEAD, { cwd: '/home/ada/code/app/web' }),
+      session(OTHER, { cwd: '/home/ada/code/unlisted' }),
+    ],
+  });
+  assert.equal(node(s, 'project:App').parent, 'you');
+  assert.equal(node(s, 'project:App').subtitle, '1 session');
+  assert.equal(node(s, LEAD).parent, 'project:App');
+  assert.equal(node(s, 'project:Empty App').parent, 'you');
+  assert.equal(node(s, 'project:Empty App').subtitle, 'No sessions now');
+  assert.equal(node(s, OTHER).parent, 'you');
+  assert.equal(node(s, 'project:unlisted'), undefined);
+});
+
+test('manual placement moves any session under a configured project tile or back under you', () => {
+  const s = snap({
+    settings: {
+      projectList: [APP, BETA_PROJ],
+      people: {
+        [OTHER]: { reportsTo: 'project:App' },
+        [LEAD]: { reportsTo: 'you' },
+        [PLANNER]: { reportsTo: 'project:missing' },
+      },
+    },
+    claude: [
+      session(LEAD, { cwd: '/home/ada/code/app/web' }),
+      session(OTHER, { cwd: '/home/ada/elsewhere' }),
+    ],
+    codex: [
+      session(PLANNER, { cwd: '/home/ada/elsewhere' }),
+    ],
+  });
+  assert.equal(node(s, OTHER).parent, 'project:App');
+  assert.equal(node(s, OTHER).placement, 'manual');
+  assert.equal(node(s, 'project:App').subtitle, '1 session');
+  assert.equal(node(s, LEAD).parent, 'you');
+  assert.equal(node(s, LEAD).placement, 'manual');
+  assert.equal(node(s, PLANNER).parent, 'you');
+  assert.equal(node(s, PLANNER).placement, 'auto');
+});
+
+test('buildSnapshot exposes mapDensity from settings', () => {
+  const def = buildSnapshot({ now: NOW, settings: cleanSettings({}) });
+  assert.equal(def.mapDensity, 'detailed');
+  const compact = buildSnapshot({ now: NOW, settings: cleanSettings({ mapDensity: 'compact' }) });
+  assert.equal(compact.mapDensity, 'compact');
 });

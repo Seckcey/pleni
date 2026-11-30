@@ -1,7 +1,6 @@
 // Usage: how many tokens each AI tool used in the last 7 days, and Codex's plan limits, read from
 // the session files the tools already keep on this computer. Read-only. No login keys, no calls to
 // any server. Only numbers and de-duplication keys are kept in memory, never text from a session.
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { stripBom } from './jsonl.js';
@@ -21,11 +20,9 @@ const NEWLINE = 0x0a;
 const SYNTHETIC = '<synthetic>';
 const ROLLOUT = /^rollout-.*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 const DATE_DIR = /^\d{1,4}$/;
-const GEMINI_FILE = /^session-.*\.jsonl?$/;
-const GEMINI_ID = /^[0-9a-f-]{8,64}$/i;
 
-export const TOOLS = ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity'];
-const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', kimi: 'Kimi Code', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI' };
+export const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
+const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity CLI' };
 // The Antigravity CLI files that Pleni reads hold no token counts, so Pleni has none to count.
 const UNCOUNTED = new Set(['antigravity']);
 
@@ -479,159 +476,14 @@ async function followGrok(cand, state, budget, ledger, win) {
   }
 }
 
-// ---- Kimi Code ----
-
-function kimiLine(ledger, win) {
-  return (rec) => {
-    if (rec.type !== 'usage.record') return;
-    const body = isObject(rec.usage) ? rec : isObject(rec.payload) ? rec.payload : null;
-    if (!body || !isObject(body.usage)) return;
-    const ts = millis(rec.time);
-    if (dayIndex(win, ts) < 0) return;
-    const u = body.usage;
-    const n = [num(u.inputOther), num(u.output), num(u.inputCacheRead), num(u.inputCacheCreation)];
-    const key = `${ts}|${text(body.agentId) ?? ''}|${text(body.model) ?? ''}|${n.join('|')}`;
-    ledger.add(key, ts, n[0], n[1], n[2], n[3]);
-  };
-}
-
-// sessions/<folder>/<session>/agents/<agent>/wire.jsonl: the main agent and every helper.
-async function kimiFiles(root, win, budget, limits) {
-  const found = [];
-  const base = path.join(root, 'sessions');
-  for (const folder of await listDir(base)) {
-    if (!folder.isDirectory() || folder.name.startsWith('.')) continue; // .index-cache is Kimi's own
-    for (const session of await listDir(path.join(base, folder.name))) {
-      if (!session.isDirectory()) continue;
-      const agents = path.join(base, folder.name, session.name, 'agents');
-      for (const agent of await listDir(agents)) {
-        if (!agent.isDirectory()) continue;
-        const cand = await candidate(path.join(agents, agent.name, 'wire.jsonl'), win);
-        if (cand) found.push(cand);
-      }
-    }
-  }
-  return newestFiles(found, limits.maxFiles, budget);
-}
-
-// ---- Gemini CLI ----
-
-// A reply's `tokens`: { input, output, cached, thoughts, tool, total }. As with Codex, `input` holds
-// the cached part, so that is taken out. Thinking counts as written back and tool-use prompts as
-// sent, the way Gemini adds up its own total. A message is keyed by its id: Gemini CLI writes a
-// message again when it changes, and an older project folder may hold a copy of the session.
-function geminiAdd(ledger, win, msg) {
-  if (!isObject(msg) || msg.type !== 'gemini' || !isObject(msg.tokens)) return;
-  const key = text(msg.id);
-  const ts = millis(msg.timestamp);
-  if (!key || dayIndex(win, ts) < 0) return;
-  const t = msg.tokens;
-  const cached = num(t.cached);
-  ledger.add(key, ts, Math.max(0, num(t.input) - cached) + num(t.tool), num(t.output) + num(t.thoughts), cached, 0);
-}
-
-// One line of a session log: a message, or the older $set that gives the whole list at once.
-function geminiLine(ledger, win) {
-  return (rec) => {
-    if (isObject(rec.$set) && Array.isArray(rec.$set.messages)) {
-      for (const msg of rec.$set.messages) geminiAdd(ledger, win, msg);
-    } else {
-      geminiAdd(ledger, win, rec);
-    }
-  };
-}
-
-// The older one-object session file is written again whole, so it is read again when it changes.
-async function followGeminiJson(cand, state, budget, ledger, win) {
-  if (cand.size > MAX_JSON_BYTES || cand.size > budget.bytes) {
-    budget.cut = true;
-    return;
-  }
-  if (state.size === cand.size && state.mtimeMs === cand.mtimeMs) return;
-  let raw;
-  try {
-    raw = JSON.parse(stripBom(await fsp.readFile(cand.file, 'utf8')));
-  } catch {
-    return; // caught half-written: tried again next time
-  }
-  budget.bytes -= cand.size;
-  state.size = cand.size;
-  state.mtimeMs = cand.mtimeMs;
-  for (const msg of Array.isArray(raw?.messages) ? raw.messages : []) geminiAdd(ledger, win, msg);
-}
-
-// tmp/<project>/chats/session-*.jsonl (and the older session-*.json), and
-// tmp/<project>/chats/<session id>/*.jsonl for each helper. Nothing else in the folder is read.
-async function geminiFiles(root, win, budget, limits) {
-  const found = [];
-  const base = path.join(root, 'tmp');
-  for (const folder of await listDir(base)) {
-    if (!folder.isDirectory() || folder.name.startsWith('.')) continue;
-    const chats = path.join(base, folder.name, 'chats');
-    for (const entry of await listDir(chats)) {
-      const full = path.join(chats, entry.name);
-      if (entry.isFile() && GEMINI_FILE.test(entry.name)) {
-        const cand = await candidate(full, win);
-        if (cand) found.push(cand);
-      } else if (entry.isDirectory() && GEMINI_ID.test(entry.name)) {
-        for (const helper of await listDir(full)) {
-          if (!helper.isFile() || !helper.name.endsWith('.jsonl')) continue;
-          const cand = await candidate(path.join(full, helper.name), win);
-          if (cand) found.push(cand);
-        }
-      }
-    }
-  }
-  return newestFiles(found, limits.maxFiles, budget);
-}
-
-// ---- Claude Code's limits, from Pleni's status line (src/statusline.js) ----
-
-const MAX_LIMITS_BYTES = 64 * 1024;
-const LIMIT_NAMES = new Set(['five_hour', 'seven_day', 'spend_limit']);
-
-// What claude-limits.json in `dir` (Pleni's settings folder) holds, as { at, from: 'statusLine',
-// plan: null, windows: [{ name, minutes, usedPercent, resetsAt }] }, or null when it is not there,
-// too big, or has no valid window. Only numbers are used.
-export function statusLineLimits(dir) {
-  if (typeof dir !== 'string' || !dir) return null;
-  let value;
-  try {
-    const file = path.join(dir, 'claude-limits.json');
-    const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > MAX_LIMITS_BYTES) return null;
-    value = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')));
-  } catch {
-    return null;
-  }
-  if (!isObject(value) || value.v !== 1 || !finite(value.at) || !Array.isArray(value.windows)) return null;
-  const windows = [];
-  for (const w of value.windows.slice(0, 8)) {
-    if (!isObject(w) || !LIMIT_NAMES.has(w.name) || !finite(w.usedPercent) || !finite(w.resetsAt)) continue;
-    windows.push({
-      name: w.name,
-      minutes: finite(w.minutes) && w.minutes > 0 ? w.minutes : null,
-      usedPercent: Math.min(100, Math.max(0, w.usedPercent)),
-      resetsAt: w.resetsAt,
-    });
-  }
-  return windows.length ? { at: value.at, from: 'statusLine', plan: null, windows } : null;
-}
-
-function finite(value) {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
 // ---- the whole thing ----
 
 // createUsage({ getRoots, getSettings, now, claudeLimits, maxBytes, maxFiles })
 //   getRoots()      -> the folders per tool, as resolveRoots gives them
 //   getSettings()   -> Pleni's settings (sources.<tool>.enabled says which tools are read)
-//   claudeLimits    -> the hook for Claude Code's plan limits. Part 2 (the opt-in status line)
-//                      gives a function that returns { at, from: 'statusLine', plan, windows } or
-//                      null; it may be async. Without it, Claude Code has no limits here.
+//   claudeLimits    -> optional hook returning Claude Code's plan limits, or null
 //   maxBytes, maxFiles -> what one read may take from each tool (tests make them small)
-// read({ fresh }) -> { at, tools: { claude, codex, grok, kimi, gemini, antigravity } }, the last answer reused for 30 s.
+// read({ fresh }) -> { at, tools: { claude, codex, grok, antigravity } }, the last answer reused for 30 s.
 export function createUsage({ getRoots, getSettings, now = Date.now, claudeLimits = null, maxBytes = MAX_BYTES, maxFiles = MAX_FILES } = {}) {
   const limits = { maxFiles };
   const state = Object.fromEntries(TOOLS.map((name) => [name, { rootKey: null, files: new Map(), ledger: createLedger() }]));
@@ -729,20 +581,6 @@ export function createUsage({ getRoots, getSettings, now = Date.now, claudeLimit
       if (!(await isDirectory(folders[0]))) return null;
       const cands = await grokFiles(folders[0], win, budget, limits);
       await follow(cands, mine, budget, (cand, file) => followGrok(cand, file, budget, mine.ledger, win));
-      return mine.ledger.buckets(win);
-    }
-    if (name === 'kimi') {
-      if (!(await isDirectory(folders[0]))) return null;
-      const cands = await kimiFiles(folders[0], win, budget, limits);
-      await follow(cands, mine, budget, (cand, file) => followLines(cand, file, budget, (l) => l.includes('usage.record'), kimiLine(mine.ledger, win)));
-      return mine.ledger.buckets(win);
-    }
-    if (name === 'gemini') {
-      if (!(await isDirectory(folders[0]))) return null;
-      const cands = await geminiFiles(folders[0], win, budget, limits);
-      await follow(cands, mine, budget, (cand, file) => (cand.file.endsWith('.jsonl')
-        ? followLines(cand, file, budget, (l) => l.includes('"tokens"'), geminiLine(mine.ledger, win))
-        : followGeminiJson(cand, file, budget, mine.ledger, win)));
       return mine.ledger.buckets(win);
     }
     // Nothing to count: Pleni only checks that the folder is there.

@@ -24,7 +24,7 @@ const ID = '0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
 const ID2 = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const KEY = `claude:${ID}`;
 const CODEX_KEY = `codex:${ID}`;
-const ON = { actions: { send: true } };
+const ON = {};
 const CLAUDE_EXE = 'C:\\Users\\ada\\.local\\bin\\claude.exe';
 const CODEX_EXE = 'C:\\Program Files\\Codex\\codex.exe';
 
@@ -116,11 +116,10 @@ async function sendOne(t, s, options = {}) {
   });
 }
 
-test('sending stays off until turned on, works on Windows only, and only for main sessions on the map', (t) => {
+test('sending works on Windows by default, and only for main sessions on the map', (t) => {
   const folder = tempDir(t);
   const store = fakeStore({ sessions: { [KEY]: session(folder), [`claude:${ID2}`]: session(folder, { kind: 'agent' }) } });
-  assert.deepEqual(sendHead(KEY, {}, store, 'win32'), { ok: false, status: 403, error: SEND_MESSAGES.off });
-  assert.deepEqual(sendHead(KEY, { actions: { send: 'true' } }, store, 'win32'), { ok: false, status: 403, error: SEND_MESSAGES.off });
+  assert.equal(sendHead(KEY, {}, store, 'win32').ok, true);
   assert.deepEqual(sendHead(KEY, ON, store, 'linux'), { ok: false, status: 409, error: SEND_MESSAGES.windowsOnly });
   assert.equal(sendHead(`grok:${ID}`, ON, store, 'win32').error, SEND_MESSAGES.otherTool);
   assert.equal(sendHead(`claude:${ID}/agent-1`, ON, store, 'win32').error, SEND_MESSAGES.helper);
@@ -222,7 +221,7 @@ test('Codex gets the message on standard input too, in a read-only sandbox unles
   const s = sender({ spawn });
   const folder = tempDir(t);
   const store = fakeStore({ sessions: { [CODEX_KEY]: session(folder) } });
-  const result = await sendOne(t, s, { key: CODEX_KEY, store, settings: { actions: { send: true }, send: { mode: 'edit' } }, id: 'codex-message-0001' });
+  const result = await sendOne(t, s, { key: CODEX_KEY, store, settings: { send: { mode: 'edit' } }, id: 'codex-message-0001' });
   assert.deepEqual(result, { ok: true });
   const call = spawn.calls[0];
   assert.equal(call.file, CODEX_EXE);
@@ -352,7 +351,40 @@ test('the page learns what stops a send without starting anything', (t) => {
   assert.deepEqual(ask({}), { ok: true, info: { problem: null, running: false, last: null, mode: 'read' } });
   assert.equal(ask({ status: 'working' }).info.problem, SEND_MESSAGES.busy);
   assert.equal(ask({ entrypoint: 'claude-vscode' }).info.problem, SEND_MESSAGES.vscode);
-  assert.equal(ask({}, { actions: { send: true }, send: { mode: 'edit' } }).info.mode, 'edit');
-  assert.deepEqual(ask({}, {}), { ok: false, status: 403, error: SEND_MESSAGES.off });
+  assert.equal(ask({}, { send: { mode: 'edit' } }).info.mode, 'edit');
+  assert.deepEqual(ask({}, {}), { ok: true, info: { problem: null, running: false, last: null, mode: 'read' } });
   assert.equal(spawn.calls.length, 0);
+});
+
+test('send strips API billing keys from the child environment', async (t) => {
+  const spawn = fakeSpawn();
+  const s = sender({ spawn });
+  const folder = tempDir(t);
+  const store = fakeStore({ sessions: { [KEY]: session(folder) } });
+  const result = await s.send({
+    key: KEY,
+    text: 'Check status',
+    id: 'strip-api-keys-0001',
+    settings: {},
+    roots: { claude: claudeRoot(t), codex: tempDir(t) },
+    store,
+    logFile: null,
+    platform: 'win32',
+    env: {
+      SystemRoot: 'C:\\Windows',
+      OPENAI_API_KEY: 'sk-1',
+      ANTHROPIC_API_KEY: 'sk-2',
+      XAI_API_KEY: 'sk-3',
+      GROK_API_KEY: 'sk-4',
+      GEMINI_API_KEY: 'sk-5',
+      GOOGLE_API_KEY: 'sk-6',
+    },
+    home: 'C:\\Users\\ada',
+  });
+  assert.deepEqual(result, { ok: true });
+  for (const k of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'XAI_API_KEY', 'GROK_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']) {
+    assert.equal(k in spawn.calls[0].options.env, false, k);
+  }
+  assert.equal(spawn.calls[0].options.env.SystemRoot, 'C:\\Windows');
+  spawn.calls[0].child.finish(0);
 });

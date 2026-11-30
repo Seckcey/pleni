@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanSettings, isNodeKey } from '../src/config.js';
-import { BEAT_MS, DEMO_KEYS, createDemoSource, demoCloud, demoSettings } from '../src/demo.js';
+import { BEAT_MS, DEMO_KEYS, createDemoSource, demoSettings } from '../src/demo.js';
 import { buildSnapshot } from '../src/model.js';
 
 const NOW = Date.UTC(2026, 0, 15, 12, 3, 7);
@@ -16,7 +16,7 @@ function clock(start = NOW) {
 }
 
 function allSessions(state) {
-  return ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity'].flatMap((name) => state[name].sessions);
+  return ['claude', 'codex', 'grok', 'antigravity'].flatMap((name) => state[name].sessions);
 }
 
 function demoSnapshot(now, settings = {}) {
@@ -34,7 +34,7 @@ test('the same time always gives the same demo data', () => {
 
 test('the demo returns the source shapes the store expects', () => {
   const state = createDemoSource({ now: () => NOW }).poll();
-  for (const name of ['claude', 'codex', 'grok', 'kimi', 'gemini', 'antigravity']) {
+  for (const name of ['claude', 'codex', 'grok', 'antigravity']) {
     assert.equal(state[name].ok, true);
     assert.ok(state[name].sessions.length > 0, name);
     assert.equal(state[name].error, null);
@@ -77,11 +77,6 @@ test('the cast has every status and the planned shape', () => {
   assert.equal(coordinator.platform, 'claude');
   const helpers = sessions.filter((s) => s.parentKey === coordinator.key);
   assert.deepEqual(helpers.map((s) => s.status).sort(), ['done', 'ready', 'working']);
-
-  // A Gemini CLI session with a helper that finished.
-  const gemini = sessions.filter((s) => s.platform === 'gemini');
-  const lead = gemini.find((s) => s.kind === 'session');
-  assert.deepEqual(gemini.filter((s) => s.parentKey === lead.key).map((s) => [s.kind, s.status]), [['agent', 'done']]);
 
   // An Antigravity CLI session at work, with a helper of its own that finished. Antigravity CLI
   // names no model in its files, so the demo has none either.
@@ -133,9 +128,9 @@ test('working sessions move while the others keep still', () => {
 
 test('the demo snapshot shows two projects, ranks and a live mailbox line', () => {
   const s = demoSnapshot(NOW, { titles: 'military', groupBy: 'project' });
-  // The orchestrator's own folder, then HQ's two project mailboxes, which hold their projects' sessions.
+  // Only Pleni's configured demo projects show as project tiles (never HQ's own folder).
   const projects = s.nodes.filter((n) => n.kind === 'project').map((n) => n.title);
-  assert.deepEqual(projects, ['hq', 'Billing service', 'Field app']);
+  assert.deepEqual(projects, ['Billing service', 'Field app']);
   for (const status of ['working', 'ready', 'idle', 'done', 'error']) assert.ok(s.counts[status] > 0, status);
   assert.equal(s.nodes.find((n) => n.key === DEMO_KEYS.planner).rank, 'Colonel');
   assert.equal(s.nodes.find((n) => n.key === DEMO_KEYS.coordinator).rank, 'Sergeant');
@@ -153,30 +148,14 @@ test('the demo snapshot shows two projects, ranks and a live mailbox line', () =
   assert.ok(s.events.some((e) => e.kind === 'report'));
   assert.ok(s.events.some((e) => e.kind === 'message'));
   assert.ok(s.events.some((e) => e.kind === 'error'));
-  assert.deepEqual(new Set(s.attention.map((a) => a.kind)), new Set(['needs', 'error', 'question', 'review', 'note', 'mail']));
-  // Agent mail: the planner and a session write to each other, and one asks the person something.
-  assert.ok(s.events.some((e) => e.kind === 'mail' && e.from === DEMO_KEYS.planner));
-  assert.equal(s.nodes.find((n) => n.key === 'you').mail.unread, 1);
-  assert.equal(s.nodes.find((n) => n.key === DEMO_KEYS.planner).mail.wakes, true);
+  assert.deepEqual(new Set(s.attention.map((a) => a.kind)), new Set(['needs', 'error', 'question', 'review', 'note']));
   // The automatic reviewer only shows when asked for.
   assert.equal(s.nodes.some((n) => n.kind === 'reviewer'), false);
   assert.ok(demoSnapshot(NOW, { showReviewers: true }).nodes.some((n) => n.kind === 'reviewer'));
 });
 
-test('each demo letter shows once, however long the demo has run', () => {
-  const source = createDemoSource({ now: () => NOW });
-  for (const messages of [source.poll().mailbox.mail.messages, source.mail({ all: true })]) {
-    const seen = messages.map((m) => `${m.from}|${m.to}|${m.text}`);
-    assert.equal(new Set(seen).size, seen.length);
-    assert.equal(seen.length, 6);
-  }
-});
-
-test('demoSettings wires the mailbox and keeps your own choices', () => {
+test('demoSettings keeps your own choices', () => {
   const settings = demoSettings(cleanSettings({ people: { [DEMO_KEYS.coordinator]: { label: 'Main', role: 'lead' } } }));
-  assert.equal(settings.codexCloud.live, true, 'the demo always has a Cloud page, with made-up tasks');
-  assert.equal(settings.sources.mailbox.planner, DEMO_KEYS.planner);
-  assert.equal(settings.sources.mailbox.coordinator, DEMO_KEYS.coordinator);
   assert.deepEqual(settings.people[DEMO_KEYS.coordinator], { label: 'Main', role: 'lead' });
   assert.deepEqual(settings.people[DEMO_KEYS.planner], { role: 'superintendent' });
   assert.deepEqual(cleanSettings(settings), settings);
@@ -215,22 +194,6 @@ test('demoSettings always shows its two made-up projects, never the person\'s ow
   assert.deepEqual(demoSettings(cleanSettings({ projectList: own })).projectList, settings.projectList);
 });
 
-test('the demo\'s Codex cloud tasks are made up, checked, newest first, and cover every status', () => {
-  const answer = demoCloud(NOW);
-  assert.equal(answer.error, null);
-  assert.equal(answer.at, NOW);
-  assert.ok(answer.tasks.length >= 4 && answer.tasks.length <= 5);
-  assert.deepEqual([...new Set(answer.tasks.map((t) => t.status))].sort(), ['applied', 'error', 'pending', 'ready']);
-  const times = answer.tasks.map((t) => t.updatedAt);
-  assert.deepEqual(times, [...times].sort((a, b) => b - a));
-  for (const task of answer.tasks) {
-    assert.match(task.id, /^[A-Za-z0-9_-]+$/);
-    assert.equal(task.url, `https://chatgpt.com/codex/tasks/${task.id}`);
-    assert.ok(task.updatedAt < NOW);
-  }
-  assert.deepEqual(demoCloud(NOW), answer, 'the same time gives the same tasks');
-});
-
 test('the demo is an HQ: the orchestrator above HQ\'s relay and two projects, each with its relay, coordinator and workers', () => {
   const s = demoSnapshot(NOW);
   const node = (key) => s.nodes.find((n) => n.key === key);
@@ -240,7 +203,7 @@ test('the demo is an HQ: the orchestrator above HQ\'s relay and two projects, ea
   for (const key of ['relay', 'project:Billing service', 'project:Field app']) assert.ok(kids(DEMO_KEYS.planner).includes(key), key);
   assert.equal(node('relay').title, 'HQ relay');
   for (const [tile, relay, lead] of [['project:Billing service', 'relay:billing', DEMO_KEYS.coordinator], ['project:Field app', 'relay:field-app', DEMO_KEYS.fieldCoordinator]]) {
-    assert.deepEqual(kids(tile), [relay]);
+    assert.ok(kids(tile).includes(relay), `${tile} holds ${relay}`);
     assert.deepEqual(kids(relay), [lead]);
     assert.equal(node(lead).rank, 'Coordinator');
   }

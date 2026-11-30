@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanSettings } from '../src/config.js';
-import { createTaskDispatcher, listMailboxes } from '../src/dispatch.js';
+import { DISPATCH_TOOLS, createTaskDispatcher, listMailboxes } from '../src/dispatch.js';
 import { createServer } from '../src/server.js';
 import { createSignin } from '../src/signin.js';
 import { createMailboxesSource } from '../src/sources/mailbox.js';
@@ -58,7 +58,7 @@ function makeHq(t, projects = []) {
 
 function mailboxInput(root) {
   return {
-    settings: { sources: { mailbox: { enabled: true } }, actions: { dispatchTask: true } },
+    settings: { sources: { mailbox: { enabled: true } } },
     roots: { mailbox: root },
   };
 }
@@ -144,8 +144,6 @@ async function startDispatchServer(t, { mailboxRoot = null, settings = {}, demo 
       claudeDesktop: { enabled: false },
       codex: { enabled: false },
       grok: { enabled: false },
-      kimi: { enabled: false },
-      gemini: { enabled: false },
       antigravity: { enabled: false },
       mailbox: { enabled: !!mailboxRoot, root: mailboxRoot },
     },
@@ -368,6 +366,32 @@ test('round-trip: dispatched task appears in createMailboxesSource poll() tasks 
   assert.ok(notesProject.mailbox.events.some((ev) => ev.taskId === hqDispatched.id && ev.dir === 'down'));
 });
 
+test('DISPATCH_TOOLS supports codex, claude, antigravity, and grok and rejects removed tools', (t) => {
+  assert.deepEqual(DISPATCH_TOOLS, ['codex', 'claude', 'antigravity', 'grok']);
+  const root = makeMailbox(path.join(tempDir(t), 'tools-box'));
+  const dispatcher = createTaskDispatcher({ now: () => new Date(2026, 10, 29, 12, 0).getTime() });
+  const base = mailboxInput(root);
+  for (const tool of DISPATCH_TOOLS) {
+    const res = dispatcher.dispatch({
+      ...base,
+      tool,
+      title: `Task for ${tool}`,
+      instructions: `Run using ${tool}.`,
+    });
+    assert.equal(res.ok, true, `${tool}: ${res.error}`);
+  }
+  for (const bad of ['kimi', 'gemini']) {
+    const res = dispatcher.dispatch({
+      ...base,
+      tool: bad,
+      title: 'Removed tool',
+      instructions: 'Should be rejected.',
+    });
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.status, 400, `${bad}: ${res.status}`);
+  }
+});
+
 test('validation rejects bad inputs (400) and rate-limits over 20 dispatches in 60s (429)', (t) => {
   const root = makeMailbox(path.join(tempDir(t), 'limits-box'));
   let clock = new Date(2026, 10, 29, 10, 0).getTime();
@@ -433,7 +457,7 @@ test('GET /api/dispatch returns { on, demo, hq, boxes, error } without leaking r
 
   const { port } = await startDispatchServer(t, {
     mailboxRoot: hq,
-    settings: { ...TAILSCALE, actions: { dispatchTask: true } },
+    settings: TAILSCALE,
   });
 
   const res = await request(port, { path: '/api/dispatch' });
@@ -455,32 +479,29 @@ test('GET /api/dispatch returns { on, demo, hq, boxes, error } without leaking r
   assert.equal((await request(port, { path: '/api/dispatch', headers: { 'x-forwarded-for': '100.64.0.7' } })).status, 403);
   assert.equal((await request(port, { path: '/api/dispatch', headers: { 'tailscale-user-login': 'ada@example.com' } })).status, 403);
 
-  const wf = await wifiPhone(t, { mailboxRoot: hq, settings: { actions: { dispatchTask: true } } });
+  const wf = await wifiPhone(t, { mailboxRoot: hq });
   const wfRes = await request(wf.wifi, { path: '/api/dispatch', headers: wf.phone });
   assert.equal(wfRes.status, 200);
   assert.equal(wfRes.text.includes(dir), false);
 });
 
-test('POST /api/dispatch is blocked (403) when actions.dispatchTask is false and (409) in demo mode', async (t) => {
-  const root = makeMailbox(path.join(tempDir(t), 'blocked-box'));
-  const off = await startDispatchServer(t, {
-    mailboxRoot: root,
-    settings: { actions: { dispatchTask: false } },
-  });
-  const offRes = await pageReq(off.port, '/api/dispatch', { tool: 'claude', title: 'Blocked', instructions: 'Off by default.' });
-  assert.equal(offRes.status, 403);
-  assert.equal(typeof offRes.json.error, 'string');
-  assert.deepEqual(fs.readdirSync(path.join(root, 'tasks')), []);
+test('POST /api/dispatch works directly with default settings when signed in and is blocked (409) in demo mode', async (t) => {
+  const root = makeMailbox(path.join(tempDir(t), 'direct-box'));
+  const direct = await startDispatchServer(t, { mailboxRoot: root });
+  const okRes = await pageReq(direct.port, '/api/dispatch', { tool: 'claude', title: 'Direct', instructions: 'No toggle needed.' });
+  assert.equal(okRes.status, 200, okRes.text);
+  assert.equal(okRes.json.ok, true);
+  assert.equal(fs.existsSync(path.join(root, 'tasks', okRes.json.id, 'assignment.md')), true);
 
+  const demoRoot = makeMailbox(path.join(tempDir(t), 'demo-blocked-box'));
   const demo = await startDispatchServer(t, {
-    mailboxRoot: root,
-    settings: { actions: { dispatchTask: true } },
+    mailboxRoot: demoRoot,
     demo: true,
   });
   const demoRes = await pageReq(demo.port, '/api/dispatch', { tool: 'claude', title: 'Demo task', instructions: 'Cannot write in demo.' });
   assert.equal(demoRes.status, 409);
   assert.equal(typeof demoRes.json.error, 'string');
-  assert.deepEqual(fs.readdirSync(path.join(root, 'tasks')), []);
+  assert.deepEqual(fs.readdirSync(path.join(demoRoot, 'tasks')), []);
 });
 
 test('POST /api/dispatch rejects missing/invalid/revoked auth (401) and spoofed headers (403)', async (t) => {
@@ -489,7 +510,7 @@ test('POST /api/dispatch rejects missing/invalid/revoked auth (401) and spoofed 
   const wf = await wifiPhone(t, {
     mailboxRoot: root,
     signin,
-    settings: { ...TAILSCALE, actions: { dispatchTask: true } },
+    settings: TAILSCALE,
   });
   const revokedCookie = passFrom(await pageReq(wf.port, '/api/signin', { secret: PASSWORD }, {
     cookie: undefined,
@@ -519,7 +540,7 @@ test('POST /api/dispatch succeeds from localhost, Tailscale, and Wi-Fi, writes a
   let clock = Date.now();
   const wf = await wifiPhone(t, {
     mailboxRoot: root,
-    settings: { ...TAILSCALE, actions: { dispatchTask: true } },
+    settings: TAILSCALE,
     now: () => clock,
   });
   let reloads = 0;
@@ -584,4 +605,326 @@ test('POST /api/dispatch succeeds from localhost, Tailscale, and Wi-Fi, writes a
   const afterWifi = await request(wf.wifi, { path: '/api/snapshot', headers: wf.phone });
   assert.equal(afterWifi.status, 200);
   assert.ok(afterWifi.json.tasks.some((task) => task.id === wifiRes.json.id && task.title === 'Wi-Fi task'));
+});
+
+// ---- Milestone 2: repoFolder, readTask, updateTask, setTaskState, deleteTask & /api/tasks* ----
+
+test('repoFolder is saved in assignment.md and parsed by readTask()', (t) => {
+  const root = makeMailbox(path.join(tempDir(t), 'repo-box'));
+  const repoDir = tempDir(t, 'pleni-task-repo-');
+  const fixedNow = new Date(2026, 10, 29, 12, 30).getTime();
+  const dispatcher = createTaskDispatcher({ now: () => fixedNow });
+  const base = mailboxInput(root);
+
+  const created = dispatcher.dispatch({
+    ...base,
+    tool: 'claude',
+    title: 'Wire repo folder',
+    instructions: 'Check the target repo folder.',
+    priority: '2',
+    workerType: 'coder',
+    model: 'sonnet',
+    effort: 'high',
+    repoFolder: repoDir,
+  });
+  assert.equal(created.ok, true, created.error);
+
+  const taskDir = path.join(root, 'tasks', created.id);
+  const md = fs.readFileSync(path.join(taskDir, 'assignment.md'), 'utf8');
+  assert.ok(md.includes(`- **Repo folder:** ${repoDir}`), md);
+
+  const res = dispatcher.readTask({ ...base, id: created.id });
+  assert.equal(res.ok, true, res.error);
+  const parsed = res.task;
+  assert.equal(parsed.id, created.id);
+  assert.equal(parsed.title, 'Wire repo folder');
+  assert.equal(parsed.tool, 'claude');
+  assert.equal(parsed.priority, '2');
+  assert.equal(parsed.workerType, 'coder');
+  assert.equal(parsed.model, 'sonnet');
+  assert.equal(parsed.effort, 'high');
+  assert.equal(parsed.repoFolder, repoDir);
+  assert.ok(parsed.assignmentRaw.includes('- **Assigned:** 2026-11-29 12:30'));
+  assert.ok(parsed.instructions.includes('Check the target repo folder.'));
+
+  const withoutRepo = dispatcher.dispatch({
+    ...base,
+    tool: 'codex',
+    title: 'Task without repo',
+    instructions: 'No repo folder specified.',
+  });
+  assert.equal(withoutRepo.ok, true, withoutRepo.error);
+  const plainMd = fs.readFileSync(path.join(root, 'tasks', withoutRepo.id, 'assignment.md'), 'utf8');
+  assert.equal(plainMd.includes('**Repo folder:**'), false);
+  const plainRes = dispatcher.readTask({ ...base, id: withoutRepo.id });
+  assert.equal(plainRes.ok, true, plainRes.error);
+  assert.equal(Boolean(plainRes.task.repoFolder), false);
+
+  assert.equal(dispatcher.readTask({ ...base, id: '../escape' }).status, 400);
+  assert.equal(dispatcher.readTask({ ...base, id: 'T-20261129-99-missing' }).status, 404);
+
+  for (const badRepo of [`${repoDir}\u0000x`, 'x'.repeat(501), 42]) {
+    const bad = dispatcher.dispatch({
+      ...base,
+      tool: 'claude',
+      title: 'Bad repo',
+      instructions: 'Should fail.',
+      repoFolder: badRepo,
+    });
+    assert.equal(bad.ok, false, String(badRepo));
+    assert.equal(bad.status, 400, `${String(badRepo)}: ${bad.status}`);
+  }
+});
+
+test('updateTask preserves - **Assigned:** and writes assignment.md atomically with zero leftover .tmp', (t) => {
+  const root = makeMailbox(path.join(tempDir(t), 'update-box'));
+  const repoOne = tempDir(t, 'pleni-repo-one-');
+  const repoTwo = tempDir(t, 'pleni-repo-two-');
+  let clock = new Date(2026, 10, 29, 10, 15).getTime();
+  const dispatcher = createTaskDispatcher({ now: () => clock });
+  const base = mailboxInput(root);
+
+  const created = dispatcher.dispatch({
+    ...base,
+    tool: 'claude',
+    title: 'Initial task',
+    instructions: 'Initial instructions.',
+    priority: '3',
+    repoFolder: repoOne,
+  });
+  assert.equal(created.ok, true, created.error);
+
+  const taskDir = path.join(root, 'tasks', created.id);
+  const originalText = fs.readFileSync(path.join(taskDir, 'assignment.md'), 'utf8');
+  const assignedMatch = /^- \*\*Assigned:\*\* (.+)$/m.exec(originalText);
+  assert.ok(assignedMatch);
+
+  clock += 2 * 60 * 60 * 1000;
+  const updated = dispatcher.updateTask({
+    ...base,
+    id: created.id,
+    tool: 'codex',
+    title: 'Edited task',
+    instructions: 'Edited instructions for the worker.',
+    priority: '1',
+    workerType: 'reviewer',
+    model: 'gpt-6.1-sol',
+    effort: 'medium',
+    repoFolder: repoTwo,
+  });
+  assert.equal(updated.ok, true, updated.error);
+
+  const files = fs.readdirSync(taskDir);
+  assert.equal(files.some((name) => name.endsWith('.tmp')), false, 'no leftover .tmp files');
+
+  const nextText = fs.readFileSync(path.join(taskDir, 'assignment.md'), 'utf8');
+  assert.ok(nextText.includes(`- **Assigned:** ${assignedMatch[1]}`), 'preserves original Assigned line');
+  assert.ok(nextText.includes(`- **Repo folder:** ${repoTwo}`));
+  assert.match(nextText, /^# Edited task\r?\n/);
+
+  const res = dispatcher.readTask({ ...base, id: created.id });
+  assert.equal(res.ok, true, res.error);
+  const parsed = res.task;
+  assert.equal(parsed.title, 'Edited task');
+  assert.equal(parsed.tool, 'codex');
+  assert.equal(parsed.priority, '1');
+  assert.equal(parsed.workerType, 'reviewer');
+  assert.equal(parsed.model, 'gpt-6.1-sol');
+  assert.equal(parsed.effort, 'medium');
+  assert.equal(parsed.repoFolder, repoTwo);
+  assert.ok(parsed.assignmentRaw.includes(`- **Assigned:** ${assignedMatch[1]}`));
+  assert.ok(parsed.instructions.includes('Edited instructions for the worker.'));
+
+  assert.equal(dispatcher.updateTask({ ...base, id: '../escape', tool: 'claude', title: 'Bad', instructions: 'Bad' }).status, 400);
+  assert.equal(dispatcher.updateTask({ ...base, id: 'T-20261129-99-missing', tool: 'claude', title: 'Missing', instructions: 'Missing' }).status, 404);
+  assert.equal(dispatcher.updateTask({ ...base, id: created.id, tool: 'claude', title: '', instructions: 'Missing title' }).status, 400);
+});
+
+test('setTaskState writes status.md atomically for DONE, CANCELLED, and NEW and reflects in createMailboxesSource().poll()', (t) => {
+  const root = makeMailbox(path.join(tempDir(t), 'state-box'));
+  let clock = new Date(2026, 10, 29, 11, 0).getTime();
+  const dispatcher = createTaskDispatcher({ now: () => clock });
+  const base = mailboxInput(root);
+
+  const created = dispatcher.dispatch({
+    ...base,
+    tool: 'claude',
+    title: 'Lifecycle task',
+    instructions: 'Track state changes.',
+  });
+  assert.equal(created.ok, true, created.error);
+
+  const taskDir = path.join(root, 'tasks', created.id);
+  const source = createMailboxesSource({ root, settings: { content: 'snippets' }, now: () => clock });
+
+  for (const state of ['DONE', 'CANCELLED', 'NEW']) {
+    clock += 11_000;
+    const res = dispatcher.setTaskState({ ...base, id: created.id, state });
+    assert.equal(res.ok, true, `${state}: ${res.error}`);
+    const files = fs.readdirSync(taskDir);
+    assert.equal(files.some((name) => name.endsWith('.tmp')), false, 'no leftover .tmp files');
+    assert.equal(fs.existsSync(path.join(taskDir, 'status.md')), true);
+    const polled = source.poll();
+    assert.equal(polled.ok, true);
+    const task = polled.tasks.find((entry) => entry.id === created.id);
+    assert.ok(task, `${state}: task listed in poll()`);
+    assert.equal(task.state, state);
+  }
+
+  assert.equal(dispatcher.setTaskState({ ...base, id: '../escape', state: 'DONE' }).status, 400);
+  assert.equal(dispatcher.setTaskState({ ...base, id: 'T-20261129-99-missing', state: 'DONE' }).status, 404);
+  assert.equal(dispatcher.setTaskState({ ...base, id: created.id, state: 'NOT_A_STATE' }).status, 400);
+});
+
+test('deleteTask removes the task folder and rejects ../ traversal (400) and missing tasks (404)', (t) => {
+  const notesDir = makeMailbox(path.join(tempDir(t), 'del-notes'));
+  const { hq } = makeHq(t, [{ id: 'notes', name: 'Notes', root: notesDir }]);
+  const dispatcher = createTaskDispatcher({ now: () => new Date(2026, 10, 29, 12, 0).getTime() });
+  const base = mailboxInput(hq);
+
+  const first = dispatcher.dispatch({ ...base, box: 'notes', tool: 'claude', title: 'Delete me', instructions: 'Remove this task.' });
+  const second = dispatcher.dispatch({ ...base, box: 'notes', tool: 'codex', title: 'Keep me', instructions: 'Stay intact.' });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+
+  const firstDir = path.join(notesDir, 'tasks', first.id);
+  const secondDir = path.join(notesDir, 'tasks', second.id);
+  assert.equal(fs.existsSync(firstDir), true);
+
+  for (const badId of ['../escape', '../../etc', 'notes/../shop', '..', '.', '', 'bad id']) {
+    const res = dispatcher.deleteTask({ ...base, box: 'notes', id: badId });
+    assert.equal(res.ok, false, badId);
+    assert.equal(res.status, 400, `${badId}: ${res.status}`);
+  }
+
+  const missing = dispatcher.deleteTask({ ...base, box: 'notes', id: 'T-20261129-99-missing' });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.status, 404);
+
+  const removed = dispatcher.deleteTask({ ...base, box: 'notes', id: first.id });
+  assert.equal(removed.ok, true, removed.error);
+  assert.equal(fs.existsSync(firstDir), false);
+  assert.equal(fs.existsSync(secondDir), true);
+  const hqState = createMailboxesSource({ root: hq, settings: { content: 'snippets' } }).poll();
+  const notesTasks = hqState.hq.projects.find((p) => p.id === 'notes').mailbox.tasks;
+  assert.equal(notesTasks.some((entry) => entry.id === first.id), false);
+  assert.equal(notesTasks.some((entry) => entry.id === second.id), true);
+});
+
+test('HTTP routes GET /api/tasks and POST /api/tasks/update|state|delete work across localhost, Tailscale, Wi-Fi, and enforce 401/403/409', async (t) => {
+  const root = makeMailbox(path.join(tempDir(t), 'tasks-http'));
+  const repoDir = tempDir(t, 'pleni-http-repo-');
+  let clock = new Date(2026, 10, 29, 13, 0).getTime();
+  const wf = await wifiPhone(t, { mailboxRoot: root, settings: TAILSCALE, now: () => clock });
+
+  const created = await pageReq(wf.port, '/api/dispatch', {
+    tool: 'claude',
+    title: 'HTTP task',
+    instructions: 'Initial HTTP instructions.',
+    priority: '2',
+    repoFolder: repoDir,
+  });
+  assert.equal(created.status, 200, created.text);
+  const taskId = created.json.id;
+  const taskPath = `/api/tasks?id=${encodeURIComponent(taskId)}`;
+
+  // GET /api/tasks?id=... validates missing/bad/unknown ids and reads on localhost, Tailscale, and Wi-Fi without leaking mailbox root paths.
+  assert.equal((await request(wf.port, { path: '/api/tasks' })).status, 400);
+  assert.equal((await request(wf.port, { path: '/api/tasks?id=..%2Fescape' })).status, 400);
+  assert.equal((await request(wf.port, { path: '/api/tasks?id=T-20261129-99-missing' })).status, 404);
+
+  for (const [port, headers] of [
+    [wf.port, {}],
+    [wf.port, FROM_LAPTOP],
+    [wf.wifi, wf.phone],
+  ]) {
+    const res = await request(port, { path: taskPath, headers });
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.text.includes(root), false, 'never expose mailbox root path');
+    const found = res.json.task;
+    assert.ok(found, 'task returned by GET /api/tasks');
+    assert.equal(found.id, taskId);
+    assert.equal(found.title, 'HTTP task');
+    assert.equal(found.repoFolder, repoDir);
+  }
+
+  // POST /api/tasks/update across localhost, Tailscale, Wi-Fi.
+  const upLocal = await pageReq(wf.port, '/api/tasks/update', {
+    id: taskId,
+    tool: 'codex',
+    title: 'Updated via localhost',
+    instructions: 'Local edit.',
+    priority: '1',
+    repoFolder: repoDir,
+  });
+  assert.equal(upLocal.status, 200, upLocal.text);
+  const upTs = await pageReq(wf.port, '/api/tasks/update', {
+    id: taskId,
+    tool: 'claude',
+    title: 'Updated via Tailscale',
+    instructions: 'Tailscale edit.',
+    priority: '2',
+  }, FROM_LAPTOP);
+  assert.equal(upTs.status, 200, upTs.text);
+  const upWifi = await pageReq(wf.wifi, '/api/tasks/update', {
+    id: taskId,
+    tool: 'claude',
+    title: 'Updated via Wi-Fi',
+    instructions: 'Wi-Fi edit.',
+    priority: '3',
+  }, wf.phone);
+  assert.equal(upWifi.status, 200, upWifi.text);
+
+  // POST /api/tasks/state across localhost, Tailscale, Wi-Fi.
+  assert.equal((await pageReq(wf.port, '/api/tasks/state', { id: taskId, state: 'DONE' })).status, 200);
+  assert.equal((await pageReq(wf.port, '/api/tasks/state', { id: taskId, state: 'CANCELLED' }, FROM_LAPTOP)).status, 200);
+  assert.equal((await pageReq(wf.wifi, '/api/tasks/state', { id: taskId, state: 'NEW' }, wf.phone)).status, 200);
+
+  clock += 11_000;
+  const detail = await request(wf.port, { path: taskPath });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.json.task.title, 'Updated via Wi-Fi');
+  assert.equal(detail.json.task.state, 'NEW');
+  const snapRes = await request(wf.port, { path: '/api/snapshot' });
+  assert.ok(snapRes.json.tasks.some((task) => task.id === taskId && task.title === 'Updated via Wi-Fi' && task.state === 'NEW'));
+
+  // Unauthenticated (401) and spoofed/CSRF (403).
+  assert.equal((await request(wf.port, { path: taskPath, headers: { cookie: undefined } })).status, 401);
+  assert.equal((await request(wf.wifi, { path: taskPath, headers: { host: `127.0.0.1:${wf.wifi}`, cookie: keyCookie(wf.wifi) } })).status, 401);
+  assert.equal((await request(wf.port, { path: taskPath, headers: { 'x-forwarded-for': '100.64.0.7' } })).status, 403);
+  for (const [endpoint, body] of [
+    ['/api/tasks/update', { id: taskId, tool: 'claude', title: 'No', instructions: 'No' }],
+    ['/api/tasks/state', { id: taskId, state: 'DONE' }],
+    ['/api/tasks/delete', { id: taskId }],
+  ]) {
+    assert.equal((await pageReq(wf.port, endpoint, body, { cookie: undefined })).status, 401);
+    assert.equal((await pageReq(wf.wifi, endpoint, body, { host: `127.0.0.1:${wf.wifi}`, cookie: keyCookie(wf.wifi) })).status, 401);
+    assert.equal((await pageReq(wf.port, endpoint, body, { 'x-forwarded-for': '100.64.0.7' })).status, 403);
+    assert.equal((await pageReq(wf.port, endpoint, body, { 'tailscale-user-login': 'ada@example.com' })).status, 403);
+    assert.equal((await pageReq(wf.port, endpoint, body, { 'x-pleni': undefined })).status, 403);
+    assert.equal((await request(wf.port, { path: endpoint })).status, 405);
+  }
+
+  // POST /api/tasks/delete works across localhost, Tailscale, Wi-Fi, and rejects traversal/missing.
+  assert.equal((await pageReq(wf.port, '/api/tasks/delete', { id: '../escape' })).status, 400);
+  assert.equal((await pageReq(wf.port, '/api/tasks/delete', { id: 'T-20261129-99-missing' })).status, 404);
+  assert.equal((await pageReq(wf.wifi, '/api/tasks/delete', { id: taskId }, wf.phone)).status, 200);
+  assert.equal(fs.existsSync(path.join(root, 'tasks', taskId)), false);
+  assert.equal((await request(wf.port, { path: taskPath })).status, 404);
+
+  const second = await pageReq(wf.port, '/api/dispatch', { tool: 'claude', title: 'Del TS', instructions: 'Delete via TS.' });
+  assert.equal((await pageReq(wf.port, '/api/tasks/delete', { id: second.json.id }, FROM_LAPTOP)).status, 200);
+  const third = await pageReq(wf.port, '/api/dispatch', { tool: 'claude', title: 'Del local', instructions: 'Delete local.' });
+  assert.equal((await pageReq(wf.port, '/api/tasks/delete', { id: third.json.id })).status, 200);
+
+  // Demo mode blocks all mutating task endpoints with 409 without touching files on disk.
+  const demoRoot = makeMailbox(path.join(tempDir(t), 'tasks-demo-box'));
+  const demoDispatcher = createTaskDispatcher({ now: () => clock });
+  const seeded = demoDispatcher.dispatch({ ...mailboxInput(demoRoot), tool: 'claude', title: 'Seeded', instructions: 'Keep safe.' });
+  const demo = await startDispatchServer(t, { mailboxRoot: demoRoot, demo: true, now: () => clock });
+  assert.equal((await request(demo.port, { path: `/api/tasks?id=${encodeURIComponent(seeded.id)}` })).status, 404);
+  assert.equal((await pageReq(demo.port, '/api/tasks/update', { id: seeded.id, tool: 'claude', title: 'Hack', instructions: 'Hack' })).status, 409);
+  assert.equal((await pageReq(demo.port, '/api/tasks/state', { id: seeded.id, state: 'DONE' })).status, 409);
+  assert.equal((await pageReq(demo.port, '/api/tasks/delete', { id: seeded.id })).status, 409);
+  assert.equal(fs.existsSync(path.join(demoRoot, 'tasks', seeded.id, 'assignment.md')), true);
 });

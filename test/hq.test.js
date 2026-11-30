@@ -174,7 +174,6 @@ test('an HQ is read with its project mailboxes, and a missing one is that projec
       C3: { id: 'C3', target: 'codex', state: 'failed', items: ['x'], started_utc: at + 30, finished_utc: at + 31, thread_id: THREAD },
       C4: { id: 'C4', target: 'codex', state: 'abandoned', items: [], started_utc: at + 40, thread_id: THREAD },
     },
-    mail_dispatches: { M1: { id: 'M1', agent: 'sergeant-ada', name: 'Sergeant Ada', state: 'completed', items: ['a'], started_utc: at + 10, finished_utc: at + 20 } },
   }));
 
   const state = createMailboxesSource({ root: hq }).poll();
@@ -184,7 +183,6 @@ test('an HQ is read with its project mailboxes, and a missing one is that projec
   assert.equal(state.relay.plannerKey, ORCH);
   assert.deepEqual(state.relay.wakes, [
     { key: null, name: null, at: (at + 120) * 1000, endAt: null, running: true, count: 1, planner: true, threadId: THREAD },
-    { key: 'sergeant-ada', name: 'Sergeant Ada', at: (at + 10) * 1000, endAt: (at + 20) * 1000, running: false, count: 1 },
     { key: null, name: null, at: at * 1000, endAt: (at + 60) * 1000, running: false, count: 2, planner: true, threadId: THREAD },
   ], 'a wake that never reached the thread is left out');
   assert.deepEqual(state.hq.skipped, []);
@@ -208,7 +206,7 @@ test('an HQ is read with its project mailboxes, and a missing one is that projec
   const lone = source.poll();
   assert.equal(lone.hq, null, 'no longer an HQ');
   assert.equal(Object.hasOwn(lone.relay, 'plannerKey'), false);
-  assert.deepEqual(lone.relay.wakes.map((w) => w.key), ['sergeant-ada'], 'a lone mailbox lists only its mail wakes');
+  assert.deepEqual(lone.relay.wakes, [], 'a lone mailbox has no HQ wakes');
 });
 
 test('a lone mailbox reads exactly as it always did', (t) => {
@@ -220,23 +218,6 @@ test('a lone mailbox reads exactly as it always did', (t) => {
   const wrapped = createMailboxesSource({ root, now }).poll();
   assert.deepEqual(wrapped, { ...createMailboxSource({ root, now }).poll(), hq: null });
   assert.equal(Object.hasOwn(wrapped.relay, 'plannerKey'), false, 'Pleni reads codex.json only in an HQ');
-});
-
-test('the Mail page gets every mailbox\'s mail in an HQ, each message with its mailbox', (t) => {
-  const { dir, hq } = writeHq(t, (base) => [{ id: 'notes', name: 'Notes', mailbox: path.join(base, 'notes') }]);
-  writeMailbox(path.join(dir, 'notes'));
-  write(hq, 'mail/ada/new/20261018-154000-000-sergeant-ada-0a1b2c.md', 'From: Sergeant Ada\nTo: Ada\n\nFrom HQ.');
-  write(path.join(dir, 'notes'), 'mail/ada/new/20261018-155000-000-sergeant-bo-0a1b2d.md', 'From: Sergeant Bo\nTo: Ada\n\nFrom Notes.');
-  const source = createMailboxesSource({ root: hq });
-  source.poll();
-  const messages = source.mail({ keys: ['ada'] });
-  assert.deepEqual(messages.map((m) => [m.id, m.box, m.boxName, m.fromName, m.text]), [
-    ['notes:ada/new/20261018-155000-000-sergeant-bo-0a1b2d.md', 'notes', 'Notes', 'Sergeant Bo', 'From Notes.'],
-    ['ada/new/20261018-154000-000-sergeant-ada-0a1b2c.md', 'hq', 'HQ', 'Sergeant Ada', 'From HQ.'],
-  ]);
-  const lone = createMailboxesSource({ root: path.join(dir, 'notes') });
-  lone.poll();
-  assert.equal(lone.mail({ keys: ['ada'] })[0].box, undefined, 'a lone mailbox\'s messages keep their shape');
 });
 
 // ---- the map ----
@@ -334,8 +315,13 @@ function kids(s, key) {
   return s.nodes.filter((n) => n.parent === key).map((n) => n.key);
 }
 
-test('the HQ tree: you, the orchestrator, HQ\'s relay and a tile per project with its relay, coordinator and workers', () => {
-  const s = snap();
+const HQ_PROJECTS = [
+  { id: 'projnotes01', name: 'Notes', folders: [{ path: '/home/ada/code/notes-proj', label: null }], repos: [] },
+  { id: 'projshop001', name: 'Shop', folders: [{ path: '/home/ada/code/shop-proj', label: null }], repos: [] },
+];
+
+test('the HQ tree: you, the orchestrator, HQ\'s relay and linked project tiles with their relays, coordinators and workers', () => {
+  const s = snap({ settings: { projectList: HQ_PROJECTS } });
   assert.equal(node(s, ORCH).parent, 'you');
   // Tiles sort by title: "HQ relay", "Notes", "Shop".
   assert.deepEqual(kids(s, ORCH), ['relay', 'project:Notes', 'project:Shop']);
@@ -357,7 +343,7 @@ test('the HQ tree: you, the orchestrator, HQ\'s relay and a tile per project wit
   // Sessions that are not part of a mailbox stay where they always were.
   assert.equal(node(s, LOOSE).parent, 'you');
   assert.equal(node(s, OTHER_PLANNER).parent, 'you');
-  // The mailbox of every project runs from the orchestrator through its tile and relay.
+  // The mailbox of every linked project runs from the orchestrator through its tile and relay.
   const legs = s.edges.filter((e) => e.kind === 'mailbox').map((e) => [e.from, e.to]);
   assert.deepEqual(legs, [
     [ORCH, 'relay'], ['relay', HQ_LEAD],
@@ -371,8 +357,45 @@ test('the HQ tree: you, the orchestrator, HQ\'s relay and a tile per project wit
   assert.deepEqual(new Set(mail), new Set([HQ_LEAD, NOTES_LEAD, SHOP_LEAD]), 'each coordinator writes back to the orchestrator');
 });
 
-test('the snapshot lists HQ and its project mailboxes, never a folder', () => {
+test('unlinked HQ mailboxes and fixed lab mailboxes do not create fake project tiles', () => {
   const s = snap();
+  assert.equal(s.nodes.some((n) => n.kind === 'project'), false);
+  assert.deepEqual(kids(s, ORCH), ['relay', 'relay:notes', 'relay:shop']);
+  assert.equal(node(s, 'relay:notes').parent, ORCH);
+  assert.equal(node(s, NOTES_LEAD).parent, 'relay:notes');
+  assert.deepEqual(
+    s.edges.filter((e) => e.kind === 'mailbox').map((e) => [e.from, e.to]),
+    [
+      [ORCH, 'relay'], ['relay', HQ_LEAD],
+      [ORCH, 'relay:notes'], ['relay:notes', NOTES_LEAD],
+      [ORCH, 'relay:shop'], ['relay:shop', SHOP_LEAD],
+    ],
+  );
+
+  // Fixed lab mailboxes (codex, claude, antigravity, grok) without projectList hang relay:<id> under planner ?? 'you'.
+  const labs = [
+    { id: 'codex', name: 'OpenAI Codex', mailbox: mailbox({ name: 'codex' }) },
+    { id: 'claude', name: 'Claude Code', mailbox: mailbox({ name: 'claude' }) },
+    { id: 'antigravity', name: 'Antigravity Gemini', mailbox: mailbox({ name: 'antigravity' }) },
+    { id: 'grok', name: 'Grok Build', mailbox: mailbox({ name: 'grok' }) },
+  ];
+  const withPlanner = snap({ mailbox: hqState({ projects: labs }) });
+  assert.equal(withPlanner.nodes.some((n) => n.kind === 'project'), false);
+  for (const lab of labs) assert.equal(node(withPlanner, `relay:${lab.id}`).parent, ORCH);
+
+  const noPlanner = snap({ mailbox: hqState({ plannerKey: null, projects: labs }) });
+  assert.equal(noPlanner.nodes.some((n) => n.kind === 'project'), false);
+  for (const lab of labs) assert.equal(node(noPlanner, `relay:${lab.id}`).parent, 'you');
+});
+
+test('the snapshot lists HQ and its project mailboxes, never a folder', () => {
+  const unlinked = snap();
+  assert.deepEqual(unlinked.boxes, [
+    { id: 'hq', name: 'HQ', root: null, error: null, project: null },
+    { id: 'notes', name: 'Notes', root: null, error: null, project: null },
+    { id: 'shop', name: 'Shop', root: null, error: null, project: null },
+  ]);
+  const s = snap({ settings: { projectList: HQ_PROJECTS } });
   assert.deepEqual(s.boxes, [
     { id: 'hq', name: 'HQ', root: null, error: null, project: null },
     { id: 'notes', name: 'Notes', root: null, error: null, project: 'Notes' },
@@ -389,7 +412,7 @@ test('the snapshot lists HQ and its project mailboxes, never a folder', () => {
 });
 
 test('a lone mailbox keeps its keys and tree', () => {
-  const s = snap({ mailbox: mailbox({ coordinator: NOTES_LEAD }), settings: { sources: { mailbox: { enabled: true, planner: ORCH } } } });
+  const s = snap({ mailbox: mailbox({ coordinator: NOTES_LEAD }), settings: { people: { relay: { reportsTo: ORCH } } } });
   assert.equal(node(s, 'relay').parent, ORCH);
   assert.equal(node(s, 'relay').title, 'Relay');
   assert.equal(node(s, NOTES_LEAD).parent, 'relay');
@@ -398,23 +421,22 @@ test('a lone mailbox keeps its keys and tree', () => {
   assert.deepEqual(s.attention.filter((a) => a.kind === 'question').map((a) => [a.key, a.text]), [['task:T-1', 'Split the service has a question that is holding up work.']]);
 });
 
-test('the orchestrator comes from HQ\'s relay, else from Settings', () => {
-  const settings = { sources: { mailbox: { enabled: true, planner: OTHER_PLANNER } } };
-  // The thread HQ's relay wakes wins over the planner in Settings.
-  assert.deepEqual(kids(snap({ settings }), ORCH), ['relay', 'project:Notes', 'project:Shop']);
-  // Without .relay/codex.json, the planner in Settings is the orchestrator, by key or by name.
-  const fallback = snap({ settings, mailbox: hqState({ plannerKey: null }) });
-  assert.deepEqual(kids(fallback, OTHER_PLANNER), ['relay', 'project:Notes', 'project:Shop']);
-  assert.equal(node(fallback, ORCH).parent, 'you');
-  const byName = snap({ settings: { sources: { mailbox: { enabled: true, planner: 'old plan' } } }, mailbox: hqState({ plannerKey: null }) });
-  assert.equal(node(byName, 'relay').parent, OTHER_PLANNER);
+test('the orchestrator comes from HQ\'s relay and missing planners fall back cleanly', () => {
+  assert.deepEqual(kids(snap({ settings: { projectList: HQ_PROJECTS } }), ORCH), ['relay', 'project:Notes', 'project:Shop']);
+  const noPlanner = snap({ settings: { projectList: HQ_PROJECTS }, mailbox: hqState({ plannerKey: null }) });
+  assert.deepEqual(['relay', 'project:Notes', 'project:Shop'].map((key) => node(noPlanner, key).parent), ['you', 'you', 'you']);
+  assert.equal(node(noPlanner, ORCH).parent, 'you');
+  const unlinkedNoPlanner = snap({ mailbox: hqState({ plannerKey: null }) });
+  assert.deepEqual(['relay', 'relay:notes', 'relay:shop'].map((key) => node(unlinkedNoPlanner, key).parent), ['you', 'you', 'you']);
+  const moved = snap({ settings: { people: { relay: { reportsTo: OTHER_PLANNER } } }, mailbox: hqState({ plannerKey: null }) });
+  assert.equal(node(moved, 'relay').parent, OTHER_PLANNER);
   // An orchestrator that is not on the map leaves HQ's relay and the project tiles under you.
-  const gone = snap({ mailbox: hqState({ plannerKey: 'codex:bbbbbbbb-0000-4000-8000-0000000000ff' }) });
+  const gone = snap({ settings: { projectList: HQ_PROJECTS }, mailbox: hqState({ plannerKey: 'codex:bbbbbbbb-0000-4000-8000-0000000000ff' }) });
   assert.deepEqual(['relay', 'project:Notes', 'project:Shop'].map((key) => node(gone, key).parent), ['you', 'you', 'you']);
   assert.equal(node(gone, 'relay:notes').parent, 'project:Notes');
 });
 
-test('a project mailbox links to a Projects page project by name, then by slug, else gets a tile of its own', () => {
+test('a project mailbox links to a Projects page project by name, then by slug, else gets no fake project tile', () => {
   const projectList = [
     { id: 'proj00000001', name: 'notes', folder: '/home/ada/code/notes-app', repo: null },
     { id: 'proj00000002', name: 'Shop Front', folder: '/home/ada/code/shop', repo: null },
@@ -425,30 +447,33 @@ test('a project mailbox links to a Projects page project by name, then by slug, 
     { id: 'blog', name: 'Blog', mailbox: mailbox({ name: 'blog', task: 'T-9' }) },
   ];
   const s = snap({ settings: { projectList }, mailbox: hqState({ projects }) });
-  assert.deepEqual(s.boxes.map((b) => [b.id, b.project]), [['hq', null], ['notes', 'notes'], ['shop-front', 'Shop Front'], ['blog', 'Blog']]);
-  assert.deepEqual(kids(s, ORCH), ['project:Blog', 'relay', 'project:notes', 'project:Shop Front']);
+  assert.deepEqual(s.boxes.map((b) => [b.id, b.project]), [['hq', null], ['notes', 'notes'], ['shop-front', 'Shop Front'], ['blog', null]]);
+  assert.equal(node(s, 'project:Blog'), undefined);
+  assert.deepEqual(kids(s, ORCH), ['relay:blog', 'relay', 'project:notes', 'project:Shop Front']);
   assert.equal(node(s, 'relay:shop-front').parent, 'project:Shop Front');
+  assert.equal(node(s, 'relay:blog').parent, ORCH);
   // A label for the project's name renames its tile, as for any project tile.
   const renamed = snap({ settings: { projectList, projects: { 'Shop Front': { label: 'The shop' } } }, mailbox: hqState({ projects }) });
   assert.equal(node(renamed, 'project:Shop Front').title, 'The shop');
 });
 
-test('grouped by project, a linked project\'s tile holds its other sessions too, and a folder tile holds the orchestrator', () => {
+test('grouped by project, a linked project\'s tile holds its other sessions too, and unconfigured folders hang under you', () => {
   const projectList = [{ id: 'proj00000001', name: 'Notes', folder: '/home/ada/code/notes-app', repo: null }];
   const s = snap({ settings: { groupBy: 'project', projectList } });
-  assert.deepEqual(above(s, ORCH), ['project:hq', 'you']);
+  assert.deepEqual(above(s, ORCH), ['you']);
   assert.equal(node(s, LOOSE).parent, 'project:Notes', 'a session in the linked project\'s folder');
   assert.equal(node(s, 'relay:notes').parent, 'project:Notes');
   assert.equal(node(s, 'project:Notes').parent, ORCH);
-  assert.deepEqual(above(s, NOTES_LEAD), ['relay:notes', 'project:Notes', ORCH, 'project:hq', 'you']);
+  assert.deepEqual(above(s, NOTES_LEAD), ['relay:notes', 'project:Notes', ORCH, 'you']);
   assert.equal(s.nodes.filter((n) => n.key === 'project:Notes').length, 1, 'one tile, not two');
-  // Without a link, a folder whose name is the project's is that same tile.
+  // Without a link in projectList, a folder whose name matches a mailbox does not invent a project tile.
   const named = snap({ settings: { groupBy: 'project' }, sessions: { ...cast(), claude: [...cast().claude.filter((x) => x.key !== LOOSE), session(LOOSE, { title: 'Notes polish', cwd: '/home/ada/code/Notes' })] } });
-  assert.equal(node(named, LOOSE).parent, 'project:Notes');
+  assert.equal(node(named, 'project:Notes'), undefined);
+  assert.equal(node(named, LOOSE).parent, 'you');
 });
 
-test('with AI tool tiles, the orchestrator hangs under Codex and the project tiles under it', () => {
-  const s = snap({ settings: { toolTiles: true } });
+test('with AI tool tiles, the orchestrator hangs under Codex and linked project tiles under it', () => {
+  const s = snap({ settings: { toolTiles: true, projectList: HQ_PROJECTS } });
   assert.deepEqual(above(s, ORCH), ['tool:codex', 'you']);
   assert.deepEqual(kids(s, ORCH), ['relay', 'project:Notes', 'project:Shop']);
   assert.deepEqual(above(s, NOTES_LEAD), ['relay:notes', 'project:Notes', ORCH, 'tool:codex', 'you']);
@@ -456,18 +481,26 @@ test('with AI tool tiles, the orchestrator hangs under Codex and the project til
 });
 
 test('a project mailbox that cannot be read is its own error, and the others go on', () => {
-  const gone = { ok: false, error: 'Pleni could not find the mailbox folder.', root: '/home/ada/gone', name: 'gone', tasks: [], events: [], notes: [], relay: null, mail: null };
+  const gone = { ok: false, error: 'Pleni could not find the mailbox folder.', root: '/home/ada/gone', name: 'gone', tasks: [], events: [], notes: [], relay: null };
   const projects = [
     { id: 'notes', name: 'Notes', mailbox: mailbox({ name: 'notes', coordinator: NOTES_LEAD }) },
     { id: 'gone', name: 'Gone', mailbox: gone },
     { id: 'odd', name: 'Odd', mailbox: 'junk' },
   ];
-  const s = snap({ mailbox: hqState({ projects }) });
+  const projectList = [
+    ...HQ_PROJECTS,
+    { id: 'projgone001', name: 'Gone', folders: [{ path: '/home/ada/code/gone', label: null }], repos: [] },
+  ];
+  const s = snap({ settings: { projectList }, mailbox: hqState({ projects }) });
   assert.deepEqual(s.boxes.map((b) => [b.id, b.error]), [['hq', null], ['notes', null], ['gone', 'Pleni could not find the mailbox folder.'], ['odd', 'Pleni could not read this mailbox just now.']]);
   assert.equal(node(s, 'project:Gone').parent, ORCH, 'its tile still shows');
   assert.equal(node(s, 'relay:gone'), undefined);
   assert.deepEqual(kids(s, 'relay:notes'), [NOTES_LEAD]);
   assert.equal(s.sources.mailbox.ok, true);
+  // Without projectList, unreadable or unlinked mailboxes still report box errors without inventing project tiles.
+  const unlinked = snap({ mailbox: hqState({ projects }) });
+  assert.equal(node(unlinked, 'project:Gone'), undefined);
+  assert.equal(unlinked.boxes[2].error, 'Pleni could not find the mailbox folder.');
   // Bad entries never make a tile: a bad id, HQ's own id, a repeated id.
   const bad = snap({ mailbox: hqState({ projects: [...projects, { id: 'hq', name: 'X', mailbox: mailbox() }, { id: 'Bad', name: 'Y', mailbox: mailbox() }, { id: 'notes', name: 'Z', mailbox: mailbox() }] }) });
   assert.deepEqual(bad.boxes.map((b) => b.id), ['hq', 'notes', 'gone', 'odd']);
@@ -528,36 +561,10 @@ test('the orchestrator\'s wakes light the line between it and HQ\'s relay', () =
   assert.deepEqual(away.events.filter((e) => e.kind === 'wake').map((e) => [e.to, e.toName])[0], [null, 'the orchestrator']);
 });
 
-test('mail names belong to their own mailbox, and the person\'s mail adds up across them', () => {
-  const lead = (key, name, threadId, unread) => ({ key, name, unread, since: unread ? NOW - 5 * MIN : null, wakes: true, threadId });
-  const ada = { key: 'ada', name: 'Ada', unread: 1, since: NOW - 4 * MIN, wakes: false, threadId: null };
-  const hqMail = {
-    owner: 'Ada',
-    agents: [ada, lead('planner', 'Planner', THREAD, 1)],
-    messages: [{ to: 'ada', from: 'planner', fromName: 'Planner', at: NOW - 4 * MIN, unread: true, text: 'From HQ.' }],
-  };
-  const notesMail = {
-    owner: 'Ada',
-    // The same name as in HQ, but this mailbox's planner is another thread.
-    agents: [{ ...ada, since: NOW - 2 * MIN }, lead('planner', 'Planner', OTHER_PLANNER.slice('codex:'.length), 0)],
-    messages: [{ to: 'ada', from: 'planner', fromName: 'Planner', at: NOW - 2 * MIN, unread: true, text: 'From Notes.' }],
-  };
-  const projects = [{ id: 'notes', name: 'Notes', mailbox: mailbox({ name: 'notes', coordinator: NOTES_LEAD, mail: notesMail }) }];
-  const s = snap({ mailbox: hqState({ projects, mail: hqMail }) });
-  assert.deepEqual(node(s, ORCH).mail, { name: 'Planner', unread: 1, since: NOW - 5 * MIN, wakes: true, toYou: 1 });
-  assert.deepEqual(node(s, OTHER_PLANNER).mail, { name: 'Planner', unread: 0, since: null, wakes: true, toYou: 1 });
-  assert.deepEqual(s.mail, { name: 'Ada', unread: 2, lastAt: NOW - 2 * MIN });
-  assert.deepEqual(node(s, 'you').mail, { name: 'Ada', unread: 2, since: NOW - 4 * MIN, wakes: false, toYou: 0 });
-  assert.deepEqual(s.attention.filter((a) => a.kind === 'mail').map((a) => [a.key, a.text]), [
-    [OTHER_PLANNER, 'Old plan sent you mail: From Notes.'],
-    [ORCH, 'Orchestrator sent you mail: From HQ.'],
-  ]);
-});
-
-test('a coordinator a project\'s relay names is that project\'s, whatever Settings say', () => {
-  const s = snap({ settings: { sources: { mailbox: { enabled: true, coordinator: NOTES_LEAD } } } });
+test('a coordinator a project\'s relay names is that project\'s and one session coordinates one box at most', () => {
+  const s = snap({ mailbox: hqState({ coordinator: NOTES_LEAD }) });
   assert.equal(node(s, NOTES_LEAD).parent, 'relay:notes');
-  assert.deepEqual(kids(s, 'relay'), ['mailbox:T-0/W1'], 'HQ has no coordinator then, so its worker hangs under its relay');
+  assert.deepEqual(kids(s, 'relay'), ['mailbox:T-0/W1'], 'HQ cannot take a project coordinator, so its worker hangs under its relay');
   // Two project relays that name one coordinator: the first project keeps it.
   const twice = snap({ mailbox: hqState({ projects: [
     { id: 'notes', name: 'Notes', mailbox: mailbox({ name: 'notes', coordinator: NOTES_LEAD }) },
@@ -568,7 +575,7 @@ test('a coordinator a project\'s relay names is that project\'s, whatever Settin
 });
 
 test('a person who puts the orchestrator below its own project still gets a whole map', () => {
-  const s = snap({ settings: { people: { [ORCH]: { reportsTo: NOTES_LEAD } } } });
+  const s = snap({ settings: { projectList: HQ_PROJECTS, people: { [ORCH]: { reportsTo: NOTES_LEAD } } } });
   const keys = new Set(s.nodes.map((n) => n.key));
   for (const key of [ORCH, 'project:Notes', 'relay:notes', NOTES_LEAD]) assert.ok(keys.has(key), key);
   for (const n of s.nodes.filter((x) => x.key !== 'you')) assert.ok(above(s, n.key).at(-1) === 'you', `${n.key} reaches you`);
@@ -583,7 +590,7 @@ test('the store reads an HQ folder end to end, and a project relay keeps no sess
   ]);
   writeMailbox(path.join(dir, 'notes'), { coordinator: NOTES_LEAD });
   write(hq, '.relay/codex.json', json({ thread_id: THREAD }));
-  const settings = cleanSettings({ sources: { mailbox: { enabled: true, root: hq }, claude: { enabled: false }, codex: { enabled: false }, grok: { enabled: false }, kimi: { enabled: false }, gemini: { enabled: false }, antigravity: { enabled: false } } });
+  const settings = cleanSettings({ sources: { mailbox: { enabled: true, root: hq }, claude: { enabled: false }, codex: { enabled: false }, grok: { enabled: false }, antigravity: { enabled: false } } });
   // Just after the worker run started (2026-10-12 16:00 UTC), so it is recent.
   const store = createStore({ settings, roots: { mailbox: hq }, now: () => Date.UTC(2026, 9, 12, 16, 30) });
   t.after(() => store.close());

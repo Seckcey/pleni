@@ -3,9 +3,11 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  cleanOrchestrator,
   cleanSettings,
   isNodeKey,
   isRelayKey,
@@ -18,12 +20,10 @@ import {
 import { stripBom } from './jsonl.js';
 import { snapshotTag } from './model.js';
 import { openLimits, openSession } from './open.js';
-import { newAgent, teleport } from './newagent.js';
-import { cloudFolder, createCodexCloud } from './cloud.js';
+import { newAgent } from './newagent.js';
 import { GITHUB_MESSAGES, createGithub } from './github.js';
 import { MODELS_MESSAGES, createModelSaver, readClaudeModels, readCodexModels } from './models.js';
-import { demoClaudeModels, demoCloud, demoGithub, demoModels, demoUsage } from './demo.js';
-import { rollover, rolloverInfo } from './rollover.js';
+import { demoClaudeModels, demoGithub, demoModels, demoUsage } from './demo.js';
 import { createSender, sendLogFile } from './send.js';
 import {
   ANSWER_MESSAGES,
@@ -41,9 +41,10 @@ import {
 } from './answers.js';
 import { createLan, isHomeAddress } from './lan.js';
 import { SIGNIN_MESSAGES, createSignin, deviceName } from './signin.js';
-import { createUsage, statusLineLimits } from './usage.js';
-import { STATUS_MESSAGES, createStatusSaver, readStatusSetup, statusFiles, upgradeScript } from './statusline.js';
+import { createUsage } from './usage.js';
 import { DISPATCH_MESSAGES, createTaskDispatcher, listMailboxes } from './dispatch.js';
+import { listFolders, pickFolderDialog } from './folders.js';
+import { FIXED_LAB_BOXES, createWorkspace } from './workspace.js';
 
 const BIND_HOST = '127.0.0.1';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -106,7 +107,20 @@ const BRAND_NAME = /^[a-z0-9][a-z0-9._-]*\.(png|svg|ico|webp)$/;
 // Names such as "nul.png" or "com1.svg" are devices, not files, on Windows.
 const WINDOWS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/;
 const BRAND_TYPES = { png: 'image/png', svg: 'image/svg+xml', ico: 'image/x-icon', webp: 'image/webp' };
-const API_GET = new Set(['/api/health', '/api/snapshot', '/api/session', '/api/devices', '/api/github', '/api/cloud', '/api/mail', '/api/models', '/api/usage', '/api/dispatch']);
+const API_GET = new Set([
+  '/api/health',
+  '/api/snapshot',
+  '/api/session',
+  '/api/devices',
+  '/api/github',
+  '/api/github/repos',
+  '/api/models',
+  '/api/usage',
+  '/api/dispatch',
+  '/api/relay',
+  '/api/tasks',
+  '/api/folders',
+]);
 // Only the health check answers without signing in: it says nothing but "Pleni is running". Signing
 // in itself (POST /api/signin) is how a browser gets in.
 const OPEN_API = new Set(['/api/health']);
@@ -133,16 +147,22 @@ const MESSAGES = {
   badMove: 'Pleni could not read that move.',
   goneMove: 'That session is not on the map any more.',
   loopMove: 'A session cannot report to one of its own helpers.',
+  moveRemote: 'Sign in from this computer, Tailscale, or your Wi-Fi to move tiles.',
+  foldersRemote: 'Sign in from this computer, Tailscale, or your Wi-Fi to browse folders.',
+  foldersDemo: 'Folder browsing is off in the demo.',
+  pickLocal: 'The desktop folder window opens only on the host computer. Pick from the folder list below instead.',
+  reposRemote: 'Sign in from this computer, Tailscale, or your Wi-Fi to list GitHub repositories.',
+  taskNotFound: 'That task could not be found.',
   badDismiss: 'Pleni could not read which notice to dismiss.',
   badWatch: 'Pleni could not read that. Only a session or the relay can be watched.',
-  badHide: 'Pleni could not read that. Only a Claude Code, Codex, Grok, Kimi Code, Gemini CLI or Antigravity CLI session can be hidden.',
+  badHide: 'Pleni could not read that. Only a Claude Code, Codex, Grok or Antigravity CLI session can be hidden.',
   goneHide: 'That session is not on the map any more, so there is nothing to hide.',
   goneWatch: 'That tile is not on the map any more.',
   openRemote: 'A session can be opened in a window only on the computer that runs Pleni, not from another device.',
-  rollRemote: 'A session can be rolled over only on the computer that runs Pleni, not from another device.',
   newRemote: 'A new agent can be started only on the computer that runs Pleni, not from another device.',
-  teleportRemote: 'A cloud session can be brought here only on the computer that runs Pleni, not from another device.',
   sendRemote: 'A message can be sent from Pleni only on the computer that runs it, not from another device.',
+  relayRemote: 'Sign in from this computer, Tailscale, or your Wi-Fi to control the relay.',
+  relayDemo: 'The mailbox relay is off in the demo.',
   hookRefused: 'Only Claude Code on this computer, with the secret Pleni gave it, may ask here.',
   badAnswering: 'Pleni could not read that. Only a main Claude Code session on the map can send its questions here.',
   goneAnswering: 'That session is not on the map any more.',
@@ -245,13 +265,14 @@ export function loadOrCreateKey(file, { renew = false, tries, pause } = {}) {
 // Without them, settings are read from and saved to the usual settings file.
 // `key` is the secret every API request needs (see keyAllowed); a new one is made when it is left out.
 // `platform` and `spawnProcess` are for Open in PowerShell (see src/open.js), `github` for live
-// GitHub status (see src/github.js), `cloud` for Codex cloud tasks (see src/cloud.js), `modelSaver` for the Models page (see src/models.js) and
-// `sender` for Send (see src/send.js), `usage` for the Usage popup (see src/usage.js), `statusSaver` for Connect for plan limits (see src/statusline.js), and `asks` and `hookSaver` for answering questions (see
-// src/answers.js); tests replace them. `hookKey` is the secret Claude Code's hooks send; without it,
-// no hook call is answered. `signin` keeps the password and the signed-in devices (src/signin.js;
-// in memory only when left out), and `lanAddresses` and `lanPort` let tests stand in for this
-// computer's Wi-Fi addresses and port (src/lan.js).
-export function createServer({ store, getSettings, saveSettings, publicDir = PUBLIC_DIR, version = readVersion(), build = readBuild(), key = newKey(), platform = process.platform, spawnProcess = null, github = null, modelSaver = null, sender = null, asks = null, hookSaver = null, hookKey = null, signin = null, lanAddresses = null, lanPort = null, usage = null, statusSaver = null, cloud = null, dispatcher = null, now = undefined }) {
+// GitHub status (see src/github.js), `modelSaver` for the Models page (see src/models.js),
+// `sender` for Send (see src/send.js), `usage` for the Usage popup (see src/usage.js),
+// `workspace` for the relay workspace (see src/workspace.js), and `asks` and `hookSaver` for
+// answering questions (see src/answers.js); tests replace them. `hookKey` is the secret Claude
+// Code's hooks send; without it, no hook call is answered. `signin` keeps the password and the
+// signed-in devices (src/signin.js; in memory only when left out), and `lanAddresses` and `lanPort`
+// let tests stand in for this computer's Wi-Fi addresses and port (src/lan.js).
+export function createServer({ store, getSettings, saveSettings, publicDir = PUBLIC_DIR, version = readVersion(), build = readBuild(), key = newKey(), platform = process.platform, spawnProcess = null, github = null, modelSaver = null, sender = null, asks = null, hookSaver = null, hookKey = null, signin = null, lanAddresses = null, lanPort = null, usage = null, dispatcher = null, workspace = null, folderLister = null, folderPicker = null, now = undefined }) {
   if (typeof key !== 'string' || !KEY_RE.test(key)) {
     throw new Error('The server key must be at least 16 letters, digits, "-" or "_".');
   }
@@ -269,15 +290,16 @@ export function createServer({ store, getSettings, saveSettings, publicDir = PUB
     spawnProcess,
     opens: openLimits(),
     github: github ?? createGithub(),
-    cloud: cloud ?? createCodexCloud({ folder: () => cloudFolder(app.readSettings().file) }),
     models: modelSaver ?? createModelSaver(),
     sender: sender ?? createSender(spawnProcess ? { spawn: spawnProcess } : {}),
     dispatcher: dispatcher ?? createTaskDispatcher({ now, platform }),
+    workspace: workspace ?? createWorkspace({ platform }),
+    listFolders: folderLister ?? listFolders,
+    pickFolder: folderPicker ?? pickFolderDialog,
     asks: null,
     hookSaver: hookSaver ?? createHookSaver(),
     hookKey: typeof hookKey === 'string' && hookKey ? hookKey : null,
     usage: null,
-    statusSaver: statusSaver ?? createStatusSaver(),
     knocks: new Map(),
     signin: signin ?? createSignin(),
     lan: null,
@@ -285,11 +307,6 @@ export function createServer({ store, getSettings, saveSettings, publicDir = PUB
   app.usage = usage ?? createUsage({
     getRoots: () => app.readSettings().roots,
     getSettings: () => app.readSettings().settings,
-    // Claude Code's limits, from Pleni's status line, only while Connect for plan limits is on.
-    claudeLimits: () => {
-      const state = app.readSettings();
-      return state.settings.actions?.limits === true ? statusLineLimits(path.dirname(state.file ?? settingsFile())) : null;
-    },
   });
   app.asks = asks ?? createAsks({ onChange: () => store.setAsks?.(app.asks.list()) });
   const answer = (req, res) => {
@@ -318,19 +335,22 @@ export function createServer({ store, getSettings, saveSettings, publicDir = PUB
   server.on('close', () => {
     app.asks.close();
     void app.lan.close();
+    void app.workspace?.close?.();
   });
   return server;
 }
 
 export async function start({ port, configFile, demo = false, open = false, renewKey = false } = {}) {
   const file = configFile ? path.resolve(configFile) : settingsFile();
-  const settings = fileSettings(file);
+  const appWorkspace = demo ? null : createWorkspace();
+  const settings = fileSettings(file, appWorkspace ? appWorkspace.hqRoot : null);
   const first = settings.get();
   if (first.error) process.stderr.write(`${first.error}\n`);
   // Demo mode gets a throw-away key, so trying the demo never touches the real one. The key comes
   // first: a key file that cannot be used stops Pleni before anything else starts.
   const kept = demo ? { key: newKey(), saved: false } : loadOrCreateKey(keyFile(file), { renew: renewKey });
   const { key } = kept;
+  if (appWorkspace) appWorkspace.ensure(first.settings);
   // The secret Claude Code's hooks send when Pleni answers questions (src/answers.js).
   const hookKey = demo ? null : loadOrCreateHookKey(hookKeyFile(file));
   // Loaded here, not at the top, so createServer works without the sources.
@@ -340,15 +360,13 @@ export async function start({ port, configFile, demo = false, open = false, rene
   const store = createStore({ settings: first.settings, roots: first.roots, demo, stateDir: demo ? null : path.dirname(file) });
   // The password and the signed-in devices sit next to the settings; the demo keeps its own in memory.
   const signin = demo ? createSignin() : createSignin({ file });
-  const server = createServer({ store, getSettings: settings.get, saveSettings: settings.save, key, hookKey, signin });
+  const server = createServer({ store, getSettings: settings.get, saveSettings: settings.save, key, hookKey, signin, workspace: appWorkspace });
   try {
     await listen(server, port ?? first.settings.port);
   } catch (err) {
     await closeStore(store);
     throw err;
   }
-  // A status line script from an older Pleni is written again from this version (src/statusline.js).
-  if (!demo) upgradeScript({ root: first.roots?.claude ?? null, dir: path.dirname(file) });
   const url = `http://localhost:${server.address().port}/?${KEY_PARAM}=${key}`;
   let closing = null;
   const close = () => (closing ??= shutdown(server, store));
@@ -390,22 +408,24 @@ async function handle(app, req, res) {
     if (pathname === '/api/password') return postPassword(app, req, res, host, who);
     if (pathname === '/api/lan') return postLan(app, req, res, host, who);
     if (pathname === '/api/devices') return postDevices(app, req, res, host, who);
-    if (pathname === '/api/placement') return postPlacement(app, req, res, host);
+    if (pathname === '/api/placement') return postPlacement(app, req, res, host, who);
     if (pathname === '/api/dismiss') return postDismiss(app, req, res, host);
     if (pathname === '/api/watch') return postWatch(app, req, res, host);
     if (pathname === '/api/hide') return postHide(app, req, res, host);
     if (pathname === '/api/open') return postOpen(app, req, res, host, who);
-    if (pathname === '/api/rollover') return postRollover(app, req, res, host, who);
     if (pathname === '/api/new') return postNewAgent(app, req, res, host, who);
-    if (pathname === '/api/teleport') return postTeleport(app, req, res, host, who);
     if (pathname === '/api/send') return postSend(app, req, res, host, who);
     if (pathname === '/api/answer') return postAnswer(app, req, res, host, who);
     if (pathname === '/api/answering') return postAnswering(app, req, res, host, who);
     if (pathname === '/api/hooks') return postHooks(app, req, res, host, who);
-    if (pathname === '/api/statusline') return postStatusline(app, req, res, host, who);
     if (pathname === '/api/github/merge') return postMerge(app, req, res, host, who);
     if (pathname === '/api/models') return postModels(app, req, res, host, who);
     if (pathname === '/api/dispatch') return postDispatch(app, req, res, host, who);
+    if (pathname === '/api/relay') return postRelay(app, req, res, host, who);
+    if (pathname === '/api/tasks/update') return postTaskUpdate(app, req, res, host, who);
+    if (pathname === '/api/tasks/state') return postTaskState(app, req, res, host, who);
+    if (pathname === '/api/tasks/delete') return postTaskDelete(app, req, res, host, who);
+    if (pathname === '/api/folders/pick') return postPickFolder(app, req, res, host, who);
     return postSettings(app, req, res, host, who);
   }
   if (pathname.startsWith('/brand/')) return sendBrand(app, req, res, pathname.slice('/brand/'.length));
@@ -414,23 +434,23 @@ async function handle(app, req, res) {
   if (pathname === '/api/health') return sendJson(req, res, 200, { ok: true, version: app.version });
   if (pathname === '/api/snapshot') return sendSnapshot(app, req, res);
   if (pathname === '/api/session') return sendSession(app, req, res, new URLSearchParams(query));
-  if (pathname === '/api/rollover') return sendRollover(app, req, res, host, who, new URLSearchParams(query));
   if (pathname === '/api/send') return sendSendInfo(app, req, res, host, who, new URLSearchParams(query));
   if (pathname === '/api/hooks') return sendHooks(app, req, res, host, who);
-  if (pathname === '/api/statusline') return sendStatusline(app, req, res, host, who);
   if (pathname === '/api/devices') return sendDevices(app, req, res, host, who);
   if (pathname === '/api/github') return sendGithub(app, req, res, host, who, new URLSearchParams(query));
-  if (pathname === '/api/cloud') return sendCloud(app, req, res, new URLSearchParams(query));
-  if (pathname === '/api/mail') return sendMail(app, req, res, new URLSearchParams(query));
+  if (pathname === '/api/github/repos') return sendGithubRepos(app, req, res, host, who, new URLSearchParams(query));
   if (pathname === '/api/models') return sendModels(app, req, res, host, who);
   if (pathname === '/api/usage') return sendUsage(app, req, res, new URLSearchParams(query));
   if (pathname === '/api/dispatch') return sendDispatch(app, req, res, host, who);
+  if (pathname === '/api/relay') return sendRelay(app, req, res, host, who);
+  if (pathname === '/api/tasks') return sendTaskDetail(app, req, res, host, who, new URLSearchParams(query));
+  if (pathname === '/api/folders') return sendFolders(app, req, res, host, who, new URLSearchParams(query));
   return sendJson(req, res, 200, await settingsPayload(app, app.readSettings()));
 }
 
 function allowedMethods(pathname) {
-  if (['/api/settings', '/api/rollover', '/api/models', '/api/send', '/api/hooks', '/api/statusline', '/api/devices', '/api/dispatch'].includes(pathname)) return ['GET', 'HEAD', 'POST'];
-  if (['/api/placement', '/api/dismiss', '/api/watch', '/api/hide', '/api/open', '/api/new', '/api/teleport', '/api/github/merge', '/api/answer', '/api/answering', '/api/signin', '/api/signout', '/api/password', '/api/lan', HOOK_PATH].includes(pathname)) return ['POST'];
+  if (['/api/settings', '/api/models', '/api/send', '/api/hooks', '/api/devices', '/api/dispatch', '/api/relay'].includes(pathname)) return ['GET', 'HEAD', 'POST'];
+  if (['/api/placement', '/api/dismiss', '/api/watch', '/api/hide', '/api/open', '/api/new', '/api/github/merge', '/api/answer', '/api/answering', '/api/signin', '/api/signout', '/api/password', '/api/lan', '/api/tasks/update', '/api/tasks/state', '/api/tasks/delete', '/api/folders/pick', HOOK_PATH].includes(pathname)) return ['POST'];
   if (PAGE_FILES.has(pathname) || API_GET.has(pathname)) return READ_ONLY;
   if (/^\/brand\/[^/]+$/.test(pathname)) return READ_ONLY;
   return null;
@@ -658,15 +678,6 @@ async function sendSession(app, req, res, params) {
   return sendJson(req, res, 200, detail);
 }
 
-// The Mail page: { on, name, readAt, messages } with the person's mail, or every message with ?all=1.
-// Only reads: marking mail as read is a dismissal ("you|mailread"), kept in Pleni's own folder.
-async function sendMail(app, req, res, params) {
-  const all = params.get('all') === '1';
-  const mail = typeof app.store.mail === 'function' ? await app.store.mail({ all }) : null;
-  if (!mail) return sendJson(req, res, 200, { on: false, name: null, readAt: null, messages: [] });
-  return sendJson(req, res, 200, { on: true, ...mail });
-}
-
 async function settingsPayload(app, state) {
   const snapshot = await app.store.snapshot();
   // Hidden sessions are not on the map, but Settings still names them.
@@ -681,41 +692,38 @@ async function settingsPayload(app, state) {
 // Who may open Pleni from another device changes only on this computer, and Wi-Fi access only with
 // its own switch (POST /api/lan), so another device keeps the remote settings as they are. The
 // project list (names and folders on this computer) changes only on this computer too, and never in
-// the demo, whose projects are made up. actions.limits changes only through Connect and Disconnect
-// (POST /api/statusline).
-// The same goes for Codex cloud tasks (codexCloud): turning them on makes Pleni run codex on this
-// computer, so only this computer can change that switch, and the demo never changes the saved one.
+// the demo, whose projects are made up.
 async function postSettings(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host, MAX_SETTINGS_BYTES);
   if (body === undefined) return undefined;
   const clean = cleanSettings(body);
   const currentState = app.readSettings();
-  const { remote, actions, projectList, codexCloud } = currentState.settings;
+  const { remote, projectList } = currentState.settings;
   const allowed = Boolean(controlSession(app, host, req, currentState, who));
-  // Plan limits are switched only by Connect and Disconnect (POST /api/statusline), never by a save.
-  clean.actions.limits = actions.limits === true;
   clean.remote = allowed ? { ...clean.remote, lan: remote.lan, lanAddresses: remote.lanAddresses } : structuredClone(remote);
   if (!allowed || app.store.demo) clean.projectList = structuredClone(projectList);
-  if (!allowed || app.store.demo) clean.codexCloud = structuredClone(codexCloud);
   return saveAndReload(app, req, res, clean, (state) => settingsPayload(app, state));
 }
 
 // "Reports to" from the menu or a drag on the map: { key, reportsTo: node key | 'you' | null }.
 // null goes back to automatic. It is saved as the person's choice for that session (people[key]).
-async function postPlacement(app, req, res, host) {
+async function postPlacement(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.moveRemote);
   const key = typeof body.key === 'string' ? body.key : '';
   const boss = body.reportsTo === null ? null : typeof body.reportsTo === 'string' ? body.reportsTo : undefined;
-  const movable = (k) => isNodeKey(k) && k !== 'you' && !k.startsWith('project:');
-  if (!movable(key) || boss === undefined || (boss !== null && boss !== 'you' && !movable(boss))) {
+  const movable = (k) => isNodeKey(k) && k !== 'you' && !k.startsWith('project:') && !k.startsWith('tool:');
+  const canBeBoss = (k) => k === 'you' || (isNodeKey(k) && !k.startsWith('tool:'));
+  if (!movable(key) || boss === undefined || (boss !== null && !canBeBoss(boss))) {
     return sendError(req, res, 400, MESSAGES.badMove);
   }
   const nodes = new Map((app.store.snapshot()?.nodes ?? []).map((n) => [n.key, n]));
   const named = boss !== null && boss !== 'you';
   if (!nodes.has(key) || (named && !nodes.has(boss))) return sendError(req, res, 404, MESSAGES.goneMove);
   if (named && isUnder(nodes, boss, key)) return sendError(req, res, 400, MESSAGES.loopMove);
-  const next = structuredClone(app.readSettings().settings);
+  const next = structuredClone(state.settings);
   const own = { ...(next.people[key] ?? {}) };
   if (boss === null) delete own.reportsTo;
   else own.reportsTo = boss;
@@ -728,7 +736,7 @@ async function postPlacement(app, req, res, host) {
 // 'hidden', the same as Settings' Role "Hide it", and answers { ok: true, role } with the role it
 // had before (null for none). Undo sends { key, hide: false, role } to put that role back. Hiding
 // only changes Pleni's settings: no session file is touched.
-const HIDE_KEY = /^(claude|codex|grok|kimi|gemini|antigravity):/;
+const HIDE_KEY = /^(claude|codex|grok|antigravity):/;
 const UNHIDE_ROLES = new Set(['superintendent', 'coordinator', 'lead', 'worker']);
 async function postHide(app, req, res, host) {
   const body = await readJsonPost(req, res, host);
@@ -779,8 +787,7 @@ async function postWatch(app, req, res, host) {
 
 // Dismiss a "Needs you" notice: { id: '<key>|<kind>', at: <its time> }, or { id, at: null } to
 // bring it back. It stays hidden until something newer happens.
-// "you|mailread" is the time of the newest mail the person marked as read on the Mail page.
-const NOTICE_ID = /^[^\s|\p{Cc}]{1,250}\|(needs|error|question|review|alert|paused|halted|note|stopped|mail|mailread)$/u;
+const NOTICE_ID = /^[^\s|\p{Cc}]{1,250}\|(needs|error|question|review|alert|paused|halted|note|stopped)$/u;
 async function postDismiss(app, req, res, host) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
@@ -813,38 +820,6 @@ async function postOpen(app, req, res, host, who) {
   return sendError(req, res, result.status, result.error);
 }
 
-// Roll over, one step at a time: GET /api/rollover?key=<key> answers what the page shows before
-// either step ({ name, problem, file, ask, start, rename, handoffAt }), and POST /api/rollover
-// { key, step: 'ask' | 'start', name } takes one step. Both work only from an authorized control
-// session; src/rollover.js makes the other checks.
-function sendRollover(app, req, res, host, who, params) {
-  const state = app.readSettings();
-  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.rollRemote);
-  const result = rolloverInfo({ key: params.get('key'), settings: state.settings, store: app.store, platform: app.platform });
-  if (result.ok) return sendJson(req, res, 200, result.info);
-  return sendError(req, res, result.status, result.error);
-}
-
-async function postRollover(app, req, res, host, who) {
-  const body = await readJsonPost(req, res, host);
-  if (body === undefined) return undefined;
-  const state = app.readSettings();
-  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.rollRemote);
-  const result = await rollover({
-    key: body.key,
-    step: body.step,
-    name: body.name,
-    settings: state.settings,
-    roots: state.roots ?? {},
-    store: app.store,
-    limits: app.opens,
-    platform: app.platform,
-    ...(app.spawnProcess ? { spawn: app.spawnProcess } : {}),
-  });
-  if (result.ok) return sendJson(req, res, 200, { ok: true });
-  return sendError(req, res, result.status, result.error);
-}
-
 // New agent: { from: '<session key>', tool: 'claude' | 'codex', name }. Control sessions only;
 // src/newagent.js makes the other checks.
 async function postNewAgent(app, req, res, host, who) {
@@ -856,26 +831,6 @@ async function postNewAgent(app, req, res, host, who) {
     from: body.from,
     tool: body.tool,
     name: body.name,
-    settings: state.settings,
-    roots: state.roots ?? {},
-    store: app.store,
-    limits: app.opens,
-    platform: app.platform,
-    ...(app.spawnProcess ? { spawn: app.spawnProcess } : {}),
-  });
-  if (result.ok) return sendJson(req, res, 200, { ok: true });
-  return sendError(req, res, result.status, result.error);
-}
-
-// Bring a cloud session here: { from: '<Claude Code session key>' }. Control sessions only;
-// src/newagent.js makes the other checks.
-async function postTeleport(app, req, res, host, who) {
-  const body = await readJsonPost(req, res, host);
-  if (body === undefined) return undefined;
-  const state = app.readSettings();
-  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.teleportRemote);
-  const result = await teleport({
-    from: body.from,
     settings: state.settings,
     roots: state.roots ?? {},
     store: app.store,
@@ -1032,45 +987,6 @@ async function postHooks(app, req, res, host, who) {
   return saveAndReload(app, req, res, cleanSettings(next), () => ({ ok: true, backup: result.backup ?? null }));
 }
 
-// Settings: whether Pleni's status line is in Claude Code's settings.json (plan limits), and the lines
-// Connect writes (src/statusline.js). Control sessions only: it names a file on this computer. The demo
-// answers a fixed made-up state.
-function sendStatusline(app, req, res, host, who) {
-  const state = app.readSettings();
-  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, STATUS_MESSAGES.remote);
-  const base = { on: state.settings.actions?.limits === true, demo: app.store.demo === true };
-  if (app.store.demo) {
-    const lines = JSON.stringify({ statusLine: { type: 'command', command: 'node "C:/Users/ada/.pleni/pleni-statusline.mjs"' } }, null, 2);
-    return sendJson(req, res, 200, { ...base, on: false, ok: true, error: null, file: null, found: false, connected: false, stale: false, previous: false, lines });
-  }
-  const setup = readStatusSetup({ root: state.roots?.claude ?? null, scriptPath: statusFiles(statusDir(state)).script, platform: app.platform });
-  return sendJson(req, res, 200, { ...base, ...setup });
-}
-
-// Connect ({ connect: true }) adds Pleni's status line to Claude Code's settings.json, and Disconnect
-// ({ connect: false }) puts the person's old one back; each keeps a copy of the file in Pleni's
-// backups folder first. Plan limits are on only while connected.
-async function postStatusline(app, req, res, host, who) {
-  const body = await readJsonPost(req, res, host);
-  if (body === undefined) return undefined;
-  const state = app.readSettings();
-  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, STATUS_MESSAGES.remote);
-  if (typeof body.connect !== 'boolean') return sendError(req, res, 400, MESSAGES.badBody);
-  if (app.store.demo) return sendError(req, res, 409, STATUS_MESSAGES.demo);
-  const dir = statusDir(state);
-  const where = { root: state.roots?.claude ?? null, backupDir: path.join(dir, 'backups'), dir, platform: app.platform };
-  const result = body.connect ? app.statusSaver.connect(where) : app.statusSaver.disconnect(where);
-  if (!result.ok) return sendError(req, res, result.status, result.error);
-  const next = structuredClone(state.settings);
-  next.actions.limits = body.connect;
-  return saveAndReload(app, req, res, cleanSettings(next), () => ({ ok: true, backup: result.backup ?? null, note: result.note ?? null }));
-}
-
-// Pleni's own settings folder.
-function statusDir(state) {
-  return path.dirname(state.file ?? settingsFile());
-}
-
 // Live pull request status for the GitHub repositories on the map, when settings.github.live is on.
 // `merge` says whether this page may offer Merge: the setting is on and the request is an
 // authorized control session. `?fresh=1` is the Look again button.
@@ -1082,19 +998,6 @@ async function sendGithub(app, req, res, host, who, params) {
   const repos = reposOnMap(app);
   const answer = app.store.demo ? demoGithub(repos) : await app.github.status({ repos, fresh: params.get('fresh') === '1' });
   return sendJson(req, res, 200, { ...base, ...answer });
-}
-
-// The Cloud page: { on, demo, at, tasks, error }, the person's Codex cloud tasks as src/cloud.js lists
-// them, for any signed-in device. When settings.codexCloud.live is off, codex is never run.
-// `?fresh=1` is the Look again button.
-async function sendCloud(app, req, res, params) {
-  const demo = app.store.demo === true;
-  // The demo always shows its made-up tasks; everywhere else the switch must be on.
-  if (!demo && app.readSettings().settings.codexCloud?.live !== true) {
-    return sendJson(req, res, 200, { on: false, demo, at: null, tasks: [], error: null });
-  }
-  const answer = demo ? demoCloud(Date.now()) : await app.cloud.status({ fresh: params.get('fresh') === '1' });
-  return sendJson(req, res, 200, { on: true, demo, at: answer.at, tasks: answer.tasks, error: answer.error });
 }
 
 // Merge: { repo: 'owner/name', number, head: '<commit id the page showed>' }. Control sessions only;
@@ -1131,14 +1034,13 @@ function sendModels(app, req, res, host, who) {
   return sendJson(req, res, 200, { ...base, codex, claude });
 }
 
-// The Usage popup: { demo, at, tools: { claude, codex, grok, kimi, gemini, antigravity } }, tokens used in the last 7
-// days and plan limits (src/usage.js), and `limitsOn`: whether Connect for plan limits is on. Read-only,
-// so any signed-in device may read it. `?fresh=1` skips the 30-second reuse. The demo answers
-// made-up numbers.
+// The Usage popup: { demo, at, tools: { claude, codex, grok, antigravity } }, tokens used in the
+// last 7 days and Codex plan limits (src/usage.js). Read-only, so any signed-in device may read
+// it. `?fresh=1` skips the 30-second reuse. The demo answers made-up numbers.
 async function sendUsage(app, req, res, params) {
-  if (app.store.demo) return sendJson(req, res, 200, { demo: true, limitsOn: false, ...demoUsage(Date.now()) });
+  if (app.store.demo) return sendJson(req, res, 200, { demo: true, ...demoUsage(Date.now()) });
   const answer = await app.usage.read({ fresh: params.get('fresh') === '1' });
-  return sendJson(req, res, 200, { demo: false, limitsOn: app.readSettings().settings.actions?.limits === true, ...answer });
+  return sendJson(req, res, 200, { demo: false, ...answer });
 }
 
 // Save to Codex or Save to Claude Code: { app: 'codex' | 'claude', tag, sergeant?, worker?, types?,
@@ -1279,7 +1181,7 @@ function sendDispatch(app, req, res, host, who) {
   if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
   const listed = listMailboxes({ settings: state.settings, roots: state.roots, platform: app.platform });
   return sendJson(req, res, 200, {
-    on: state.settings.actions?.dispatchTask === true,
+    on: !app.store.demo,
     demo: app.store.demo === true,
     hq: listed.hq,
     boxes: (listed.boxes ?? []).map(({ id, name }) => ({ id, name })),
@@ -1287,13 +1189,12 @@ function sendDispatch(app, req, res, host, who) {
   });
 }
 
-// Writes one new task into the chosen mailbox when dispatch is turned on.
+// Writes one new task into the chosen mailbox.
 async function postDispatch(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
   const state = app.readSettings();
   if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
-  if (state.settings.actions?.dispatchTask !== true) return sendError(req, res, 403, DISPATCH_MESSAGES.off);
   if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
   const result = await app.dispatcher.dispatch({
     settings: state.settings,
@@ -1306,12 +1207,235 @@ async function postDispatch(app, req, res, host, who) {
     priority: body.priority,
     title: body.title,
     instructions: body.instructions,
+    repoFolder: body.repoFolder,
   });
   if (result.ok) {
     await app.store.reload?.(state.settings, state.roots);
     return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box, boxName: result.boxName, file: result.file });
   }
   return sendError(req, res, result.status, result.error);
+}
+
+// Reads one task's details and markdown files for the task drawer.
+async function sendTaskDetail(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  const id = params.get('id') || '';
+  const box = params.get('box') || '';
+  if (app.store.demo) {
+    const tasks = app.store.snapshot()?.tasks;
+    const t = Array.isArray(tasks)
+      ? tasks.find((item) => item && item.id === id && (!box || (item.box || 'hq') === box))
+      : null;
+    if (!t) return sendError(req, res, 404, MESSAGES.taskNotFound);
+    return sendJson(req, res, 200, {
+      ok: true,
+      demo: true,
+      task: {
+        id: t.id,
+        box: t.box || 'hq',
+        boxName: t.boxName || 'HQ',
+        title: t.title,
+        state: t.state,
+        priority: '3',
+        tool: 'codex',
+        workerType: '',
+        model: '',
+        effort: '',
+        repoFolder: '',
+        instructions: 'Sample task in demo mode.',
+        assignmentRaw: `# ${t.title}\n`,
+        statusRaw: t.state ? `**Current state:** ${t.state}\n` : '',
+        questionsRaw: '',
+        handoffRaw: '',
+        workers: t.workers || [],
+      },
+    });
+  }
+  const result = await app.dispatcher.readTask({ settings: state.settings, roots: state.roots, box, id });
+  if (result.ok) return sendJson(req, res, 200, result);
+  return sendError(req, res, result.status, result.error);
+}
+
+// Updates a task's assignment details in its mailbox.
+async function postTaskUpdate(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
+  const result = await app.dispatcher.updateTask({
+    settings: state.settings,
+    roots: state.roots,
+    box: body.box,
+    id: body.id,
+    title: body.title,
+    instructions: body.instructions,
+    tool: body.tool,
+    priority: body.priority,
+    workerType: body.workerType,
+    model: body.model,
+    effort: body.effort,
+    repoFolder: body.repoFolder,
+  });
+  if (result.ok) {
+    await app.store.reload?.(state.settings, state.roots);
+    return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box, boxName: result.boxName });
+  }
+  return sendError(req, res, result.status, result.error);
+}
+
+// Changes a task's state in its mailbox.
+async function postTaskState(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
+  const result = await app.dispatcher.setTaskState({
+    settings: state.settings,
+    roots: state.roots,
+    box: body.box,
+    id: body.id,
+    state: body.state,
+  });
+  if (result.ok) {
+    await app.store.reload?.(state.settings, state.roots);
+    return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box, state: result.state });
+  }
+  return sendError(req, res, result.status, result.error);
+}
+
+// Deletes a task folder from its mailbox.
+async function postTaskDelete(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
+  if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
+  const result = await app.dispatcher.deleteTask({
+    settings: state.settings,
+    roots: state.roots,
+    box: body.box,
+    id: body.id,
+  });
+  if (result.ok) {
+    await app.store.reload?.(state.settings, state.roots);
+    return sendJson(req, res, 200, { ok: true, id: result.id, box: result.box });
+  }
+  return sendError(req, res, result.status, result.error);
+}
+
+// ---- folder and GitHub repo pickers (src/folders.js, src/github.js) ----
+
+// Lists subfolders inside a path (or drives/home when blank) for picking project or task folders.
+async function sendFolders(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.foldersRemote);
+  if (app.store.demo) return sendError(req, res, 409, MESSAGES.foldersDemo);
+  const result = await app.listFolders({ dir: params.get('path') ?? '', platform: app.platform });
+  if (result.ok) return sendJson(req, res, 200, result);
+  return sendError(req, res, result.status, result.error);
+}
+
+// Opens a desktop folder picker window on the host computer only.
+async function postPickFolder(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  if (!who || !isLocalRequest(host, req)) return sendError(req, res, 403, MESSAGES.pickLocal);
+  if (app.store.demo) return sendError(req, res, 409, MESSAGES.foldersDemo);
+  const result = await app.pickFolder({ initialDir: typeof body.path === 'string' ? body.path : '', platform: app.platform });
+  if (result.ok) return sendJson(req, res, 200, result);
+  return sendError(req, res, result.status, result.error);
+}
+
+// Lists the person's GitHub repositories via gh (or sample entries in demo mode).
+async function sendGithubRepos(app, req, res, host, who, params) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.reposRemote);
+  if (app.store.demo) {
+    return sendJson(req, res, 200, {
+      ok: true,
+      demo: true,
+      at: Date.now(),
+      repos: [
+        { repo: '8west/billing-api', description: 'Billing service', private: false },
+        { repo: '8west/web-app', description: 'Customer web app', private: true },
+      ],
+      error: null,
+    });
+  }
+  return sendJson(req, res, 200, await app.github.repos({ fresh: params.get('fresh') === '1' }));
+}
+
+// ---- workspace relay control (src/workspace.js) ----
+
+const RELAY_ACTIONS = new Set(['start', 'stop', 'clearHalt']);
+
+function demoRelayStatus(settings) {
+  return {
+    ok: true,
+    demo: true,
+    supported: true,
+    running: true,
+    halted: false,
+    orchestrator: settings.orchestrator,
+    boxes: [
+      { id: 'hq', name: 'HQ', tool: 'codex', running: true, pid: null, halted: false, haltReason: null, pending: 0, coordinator: true, planner: true },
+      ...FIXED_LAB_BOXES.map((b) => ({ ...b, running: true, pid: null, halted: false, haltReason: null, pending: 0, coordinator: true, planner: false })),
+    ],
+  };
+}
+
+async function sendRelay(app, req, res, host, who) {
+  const state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.relayRemote);
+  if (app.store.demo) return sendJson(req, res, 200, demoRelayStatus(state.settings));
+  return sendJson(req, res, 200, await app.workspace.status(state.settings));
+}
+
+async function postRelay(app, req, res, host, who) {
+  const body = await readJsonPost(req, res, host);
+  if (body === undefined) return undefined;
+  let state = app.readSettings();
+  if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, MESSAGES.relayRemote);
+  const hasAction = body.action !== undefined;
+  const hasOrch = body.orchestrator !== undefined;
+  if (!hasAction && !hasOrch) return sendError(req, res, 400, MESSAGES.badBody);
+  if (hasAction && (typeof body.action !== 'string' || !RELAY_ACTIONS.has(body.action))) {
+    return sendError(req, res, 400, MESSAGES.badBody);
+  }
+  if (hasOrch && !isPlainObject(body.orchestrator)) return sendError(req, res, 400, MESSAGES.badBody);
+  if (hasAction && app.store.demo) return sendError(req, res, 409, MESSAGES.relayDemo);
+
+  if (hasOrch) {
+    const next = structuredClone(state.settings);
+    next.orchestrator = cleanOrchestrator({ ...next.orchestrator, ...body.orchestrator });
+    try {
+      state = (await app.writeSettings(cleanSettings(next))) ?? app.readSettings();
+    } catch {
+      return sendError(req, res, 500, MESSAGES.saveFailed);
+    }
+    try {
+      await app.store.reload(state.settings, state.roots);
+    } catch {
+      return sendError(req, res, 500, MESSAGES.reloadFailed);
+    }
+    if (!app.store.demo) await app.workspace.ensure(state.settings);
+  }
+
+  if (!hasAction) {
+    const status = app.store.demo ? demoRelayStatus(state.settings) : await app.workspace.status(state.settings);
+    return sendJson(req, res, 200, status);
+  }
+
+  let result;
+  if (body.action === 'start') result = await app.workspace.start(state.settings);
+  else if (body.action === 'stop') result = await app.workspace.stop(state.settings);
+  else result = await app.workspace.clearHalt(body.box === undefined || body.box === null ? 'all' : body.box, state.settings);
+
+  if (result?.ok === false) return sendError(req, res, result.status, result.error);
+  return sendJson(req, res, 200, result);
 }
 
 // 'local', 'tailscale', 'lan', or null: whether a signed-in request may run control actions.
@@ -1458,18 +1582,28 @@ function sendError(req, res, status, message, headers = {}) {
 
 // ---- settings kept in a file ----
 
-function fileSettings(file) {
+function fileSettings(file, defaultMailbox = null) {
   let state = null;
   const get = () => {
     if (!state) {
       const loaded = loadSettings(file);
-      state = { settings: loaded.settings, file, roots: resolveRoots(loaded.settings), error: loaded.error };
+      state = {
+        settings: loaded.settings,
+        file,
+        roots: resolveRoots(loaded.settings, process.env, os.homedir(), process.platform, defaultMailbox),
+        error: loaded.error,
+      };
     }
     return state;
   };
   const save = (clean) => {
     const saved = saveSettingsFile(clean, file);
-    state = { settings: saved, file, roots: resolveRoots(saved), error: null };
+    state = {
+      settings: saved,
+      file,
+      roots: resolveRoots(saved, process.env, os.homedir(), process.platform, defaultMailbox),
+      error: null,
+    };
     return state;
   };
   return { get, save };
@@ -1495,6 +1629,7 @@ function listen(server, port) {
 
 async function shutdown(server, store) {
   await apps.get(server)?.lan.close();
+  await apps.get(server)?.workspace?.close?.();
   await new Promise((resolve) => {
     server.close(() => resolve());
     server.closeAllConnections();

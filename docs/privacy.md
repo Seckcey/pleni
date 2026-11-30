@@ -1,83 +1,83 @@
 # Privacy in Pleni
 
-Pleni runs on your own computer. It reads files that Claude Code, Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI already write, and it
-shows what it finds in your browser. This page says exactly what it reads, what it shows, and
-what it never does.
+Pleni runs on your own computer. It reads files that **Claude Code**, **Codex**, **Grok**, and
+**Antigravity CLI** already write, plus session titles from the **Claude desktop app** and your
+workspace mailboxes in `./mailboxes/`. This page says what Pleni reads, what it shows, what it
+writes, and what it never does.
+
+Made by 8 West Ventures, LLC.
 
 ## The short version
 
-- Pleni **reads** session files. It **writes** only in its own folder: its settings, its key, the
-  list of notices you dismissed, and, if you set a password, its hash and the list of signed-in
-  devices. The opt-in exceptions are the **Models** page (which changes Codex's and Claude Code's
-  model and effort settings after keeping a copy first, see [below](#models)), **Connect** and
-  **Disconnect** for **Answer questions** and **plan limits** (which add and remove Pleni's hooks
-  or status line in Claude Code's settings after keeping a copy first), and **Dispatch task**
-  (which writes only `tasks/<TASK-ID>/assignment.md` inside the mailbox you pick).
-- Pleni **starts** nothing, unless you turn on **Open in PowerShell**, **Roll over**, **New
-  agent**, **Bring a cloud session here**, or **Send messages** and click a button from a
-  signed-in browser. Then it opens one PowerShell window on your Windows computer (or, for Send,
-  runs the session's program once in the background). You do the typing, except for Roll over's
-  short messages (shown first) and what you type in Send.
-- Pleni makes **no network calls** of its own. It has no telemetry, no tracking, and no account.
-  Its only sign-ins are its own key and the password you can set, both kept on your computer.
-- The ways out are **Live GitHub status** and **Codex cloud tasks**, both off until you turn them
-  on. Then the GitHub CLI (`gh`) on your computer asks GitHub about your pull requests for Pleni
-  (see [below](#live-github-status-and-merge)), or the Codex program asks OpenAI for the list of
-  your Codex cloud tasks (see [below](#codex-cloud-tasks)).
-- Pleni opens only on your own computer (`127.0.0.1`), unless you turn on Wi-Fi access or set up
-  Tailscale yourself, and only for a browser that signed in with the key Pleni prints when it
-  starts, or with your password.
-- You can turn session text off. Then the page shows only names, tools, and states.
+- Pleni **reads** session files and mailboxes. In its own settings folder, it **writes** only its
+  settings, its keys, its list of notices you dismissed, its short send log, backups of files before
+  it edits them, and (if you set a password) its scrambled password (`password`) and signed-in devices.
+- When you run Pleni from a repository clone (not `--demo`), Pleni also keeps its own
+  `./mailboxes/` folder ready (`hq`, `codex`, `claude`, `antigravity`, and `grok`).
+- The opt-in exceptions outside Pleni's own folders are **Models** (which updates model and effort
+  lines in Codex's and Claude Code's settings after saving a backup copy first, see
+  [below](#models)), **Answer questions** (where **Connect** and **Disconnect** add or remove
+  Pleni's two hooks in Claude Code's settings after saving a backup copy first), and **Dispatch task**
+  and the **Task Inspector** (which work strictly inside `tasks/<TASK-ID>/` of a mailbox Pleni
+  reads).
+- Pleni **starts** nothing unless you click a button from a signed-in browser: **Start relay**,
+  **Stop relay**, and **Clear halt** in **Settings → Orchestrator** (Windows only, with API billing
+  keys stripped from the environment), **Open in PowerShell** and **New agent** (Windows only),
+  **Send** in a session's **Chat** tab (Windows only), and **Explorer…** on the **Projects** page
+  (Windows only, on the computer running Pleni).
+- Pleni makes **no network calls** of its own. It has no telemetry (usage tracking), no ads, and no
+  cloud account. The only way Pleni itself talks to the internet is through the GitHub CLI (`gh`)
+  when you turn on **Live GitHub status** or **Merge**, or when you click **Pick repo…** on the
+  **Projects** page (see [below](#live-github-status-and-merge)).
+- Pleni listens only on your own computer (`127.0.0.1`), unless you turn on **Wi-Fi access** with a
+  password or set up Tailscale yourself, and blocks browsers that are not signed in.
+- You can turn session text off (`Only tool names and states`). Then the page shows only names,
+  tools, and states.
 
 ## What Pleni reads
 
-Pleni reads only the places below, and only the parts it needs. For session files (the
-transcripts of Claude Code, Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI sessions and their helpers) it looks only at files that
-changed in the last 24 hours (the `recentHours` setting). The small notes files of the Claude
-desktop app, the mailbox's task files, the Codex list of session names, Gemini CLI's
-`projects.json` and `.project_root` files, and Antigravity CLI's two cache lists and its
-`history.jsonl` are read whatever their age, because they say which session is which and which
-folder it works in. For big files Pleni reads from the end, about the last 4 MB at first, and then
-only the new lines as they are added. It may also read the start of a file once, to find a
-session's name and where it started. For a big Kimi Code or Antigravity CLI log, it also looks
-through up to 16 MB before that last part, only to find the helpers the session started (and, for
-Antigravity CLI, the role each was given). It may look at the start and those 16 MB again when the
-tool writes the log over or after a long gap, so a log under about 20 MB may be read whole.
+Pleni reads only the places below, and only the fields it needs. For session transcripts (the logs
+of Claude Code, Codex, Grok, and Antigravity CLI sessions and their helpers), Pleni looks only at
+files that changed in the last 24 hours (the `recentHours` setting). Small lookup files — the
+Claude desktop app's notes files, mailbox task files, Codex's list of session names, and Antigravity
+CLI's two cache lists and `history.jsonl` — are read whatever their age, because they say which
+session is which and which folder it works in.
 
-| Where                                   | What Pleni reads                                                                                         |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| Claude Code folder (usually `~/.claude`) | Session files in `projects/`, and the helper (sub-agent) files and notes stored next to them              |
-| Claude desktop app folder                | Only these fields of each session's notes file: session id, title, title source, model, effort, folder, archived, last activity time |
-| Codex folder (usually `~/.codex`)        | Session files in `sessions/` and `archived_sessions/`, and the list of session names in `session_index.jsonl` |
-| Grok folder (usually `~/.grok`)          | Each session's summary and its event, chat and update logs in `sessions/` |
-| Kimi Code folder (usually `~/.kimi-code`) | Each session's `state.json` and its agents' `wire.jsonl` logs in `sessions/` |
-| Gemini CLI folder (usually `~/.gemini`)  | Only three things in it: each session's chat log in `tmp/<project>/chats/` (and its helpers' logs in a folder there named after the session), the small `.project_root` file in `tmp/<project>/` that names the project's folder, and `projects.json`, the list of your project folders. Never the login files (`oauth_creds.json`, `google_accounts.json`, `gemini-credentials.json`), `settings.json`, `trustedFolders.json` or any `.env` file. Of each reply's thoughts, Pleni keeps only that there were some, and when |
-| Antigravity CLI folder (usually `~/.gemini/antigravity-cli`) | Only four things in it: each conversation's log in `brain/<conversation>/.system_generated/logs/` (`transcript_full.jsonl`, or `transcript.jsonl` when there is no uncut one), and three small lists that say which folder each conversation works in: `cache/conversation_metadata.json` (also its title), `cache/last_conversations.json` and `history.jsonl` (also the first prompt you typed, used as a name when nothing else gives one, or when Antigravity CLI has cleared that prompt from the log to save space). Never your login (it is kept in the system's own password store, or a file such as `antigravity-oauth-token`), `settings.json`, the conversation databases (`.db` and `-wal` files) or anything else in the folder, such as a conversation's plans and notes. Of each reply's thinking, Pleni keeps only that there was some |
-| Codex folder, while Settings → Models is open | From `config.toml`, only the model and effort lines (`model`, `model_reasoning_effort`, and `default_subagent_model` and `default_subagent_reasoning_effort` under `[agents]`); the whole file is read to find them, and nothing else in it is kept or shown. From each worker type file in `agents/`, its name, description, model and effort. From `models_cache.json`, the list of models Codex offers you: each model's name and the effort levels it takes |
-| Claude Code folder, while Settings → Models is open | From `settings.json`, only `model`, the effort kept for each model under `modelSettings`, and from its `env` block only `CLAUDE_CODE_SUBAGENT_MODEL`, `ANTHROPIC_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`; the whole file is read to find them, and nothing else in it is shown. From each agent file in `agents/`, the name, description, model and effort in the block at its top. The same three setting names are also looked up in Pleni's own environment |
-| Codex coordinator list, if present      | `coordinators/registry.sqlite3` (opened read-only) and `coordinators/superintendent.json`, only to learn which coordinator started which worker |
-| A mailbox folder, if you turn one on    | The Markdown files of the queue, the status board, and each task (with any worker run notes), the notes for you (`NEEDS-<NAME>.md`), plus the small relay files in `.relay/`, its alerts (`alerts.md`) and the list of agents it wakes for mail (`agents.json`) among them. With agent mail, also the `mail/` folder: each agent's name (`name.txt`) and its messages, the newest 100 unread and the newest 30 read (the first 80 KB of each). While the Mail page is open, Pleni reads the whole of the newest 100 messages it shows. From the relay's settings (`bin/relay-settings.json`) Pleni reads only `owner_name`, the name agents use to write to you, and `role` and `projects`, which say whether the folder is an HQ and which project mailboxes it lists |
-| The project mailboxes an HQ lists, if your mailbox folder is an HQ | The same files as in a mailbox folder, in each project mailbox that HQ's `bin/relay-settings.json` lists (at most 20, each a full path that is not HQ itself or inside HQ's own folders). In HQ itself, Pleni also reads `.relay/codex.json`, only for the id of the Codex thread HQ's relay wakes (the orchestrator), and from `.relay/state.json` when that relay woke it. Pleni never sends their folder paths to the page, and only reads these mailboxes unless you turn on **Dispatch task** and submit a task (which writes only `tasks/<TASK-ID>/assignment.md`) |
-| A session's project folder, only when it is inside a `_worktrees` folder on a local drive | Only the small `.git` pointer file (at most 4 KB) of that worktree, to learn the name of the repository it belongs to |
-| A session's project folder, on a local drive | Only the git settings file (`.git/config`, at most 64 KB) of the repository it is in, and in a worktree the small `.git` and `commondir` files that lead there. Pleni keeps only the address of the `origin` remote, and from it only the owner and name of a GitHub repository, to link to its pull requests. It never keeps a login or token that the address may hold. Nothing else in your project is read |
-| Claude Code folder, only when you click Open in PowerShell | The small files in `sessions/` that Claude Code keeps for each running process. Pleni reads only which session each one has open, whether it runs in the background or in a terminal, and its process number, to be sure no other window has that session open. To tell a live Claude Code from a leftover file, it then asks Windows (through a hidden PowerShell) only when the program with that number started |
-| Codex folder, only when you click Open in PowerShell | One empty file, `thread-writer-locks/<thread id>.lock`, which Codex locks while a program writes that thread. Pleni tries to read one byte of it, only to learn whether another window has the thread open |
-| The same two folders, when you click Roll over's buttons | The same small files as for Open in PowerShell, for the same reason |
-| A session's own folder, only while its Roll over section is open | Only whether the handoff note (`HANDOFF-<name>.md`) is there, and when it last changed. Pleni never reads what is in it |
-| Pleni's own folder                      | `settings.json` (your choices, including your list of projects: each one's name, folders, GitHub repositories and their short names; the folders are not part of the live view of your sessions), `key`, and `dismissed.json` (which notices you dismissed, and when) in Pleni's settings folder, `password` and `devices.json` once you set a password, and the copies of Codex's files in `backups/` |
-| Pleni's own program folder, if it is a git copy | Only `.git/HEAD` and the one branch file it names (or `packed-refs`), to show which commit runs |
+For large transcript files, Pleni reads from the end — about the last 4 MB at first — and then
+reads only new lines as they are added. It may also scan the start of a file once to find a
+session's name, model, or first prompt. For a big Antigravity CLI log, it also scans up to 16 MB
+before that tail to find helpers and roles, and may re-read when Antigravity CLI rewrites the file
+after squeezing old history into a summary.
 
-From the session files it uses: when each step happened, the working folder, the git branch, the
-model and effort, the permission mode, which tool was used, short parts of the tool's input (see below), the
-assistant's text, which session started which helper, and for "Roll over soon" only numbers: how
-many tokens the newest step used, how big the model's memory is (Codex), and when the history was
-squeezed into a summary and by how much.
+| Where | What Pleni reads |
+| --- | --- |
+| Claude Code folder (usually `~/.claude`) | Session files in `projects/` (`<id>.jsonl`), helper logs in `subagents/`, and workflow journal files next to them |
+| Claude desktop app folder | From each `local_*.json` notes file, only: `cliSessionId`, `title`, `titleSource`, `model`, `effort`, `cwd`, `isArchived`, `lastActivityAt`, and whether `postTurnSummary` marks the turn `blocked` (plus its `needs_action` line when snippets are on) |
+| Codex folder (usually `~/.codex`) | Session files in `sessions/` and `archived_sessions/`, session names in `session_index.jsonl`, and `external_agent_session_imports.json` (only `imported_thread_id`, so imported copies of other tools' sessions are skipped) |
+| Grok folder (usually `~/.grok`) | In `sessions/<folder>/<session id>/`: `summary.json`, `events.jsonl`, `updates.jsonl`, `subagents/<id>/meta.json` (drops the helper's prompt), and `usage.json` (numbers only, for the Usage window) |
+| Antigravity CLI folder (usually `~/.gemini/antigravity-cli`) | Only `brain/<conversation>/.system_generated/logs/` (`transcript_full.jsonl`, or `transcript.jsonl`), `cache/conversation_metadata.json` (folder and title), `cache/last_conversations.json`, and `history.jsonl` (folder and first prompt). Never login tokens, `settings.json`, or `.db` / `-wal` conversation databases. Thinking blocks are only marked, never shown |
+| Codex folder, when reading models | From `config.toml`, only `model`, `model_reasoning_effort`, and `default_subagent_model` and `default_subagent_reasoning_effort` under `[agents]`. From `agents/`, each worker type's name, description, model, and effort. From `models_cache.json`, each model's name and supported effort levels |
+| Claude Code folder, when reading models | From `settings.json`, only `model`, `modelSettings.<model>.effortLevel`, and from `env` only `CLAUDE_CODE_SUBAGENT_MODEL`, `ANTHROPIC_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL`, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`. From `agents/`, each agent file's name, description, model, and effort. Those environment names are also checked in Pleni's own environment |
+| Codex coordinator list, if present | `coordinators/registry.sqlite3` (opened read-only) and `coordinators/superintendent.json`, only to learn which coordinator started which worker |
+| Usage window (when opened) | Token counts (numbers and repeat-check keys only so lines never count twice, never text) from recent files (last 7 days) in Claude Code (`projects/`), Codex (`sessions/` and `archived_sessions/`, plus Codex's 5-hour and weekly `rate_limits` numbers), and Grok (`usage.json`). Antigravity CLI files hold no token counts, so Pleni only checks that its folder exists |
+| Workspace `./mailboxes/` or configured mailbox folder | `QUEUE.md`, `CODEX-QUEUE.md`, `STATUS.md`, `NEEDS-<NAME>.md` notes for you, each task in `tasks/<TASK-ID>/` (`assignment.md`, `answers.md`, `review.md`, `status.md`, `questions.md`, `handoff.md`, plus `workers/W<n>.run.json` and `W<n>-report.md`), and small files in `.relay/` (`coordinator.json`, `codex.json`, `state.json`, `relay.lock`, `alerts.md`, and `PAUSE`/`STOP` presence). From `bin/relay-settings.json`, only `role` and `projects` |
+| Project mailboxes listed by an HQ | The same mailbox files in each project mailbox listed in HQ's `bin/relay-settings.json` (at most 20, each a full path that is not HQ itself or inside HQ's folders). Raw mailbox paths are never sent to the page |
+| Local folder browser (`GET /api/folders`) | Only subfolder names inside the requested folder (at most 300 entries per listing), or Windows drive letters / `/` when blank. Never reads file contents |
+| A session's project folder (local drives only) | Only the small `.git` pointer file (at most 4 KB) in a worktree (including `_worktrees`), `commondir`, and `.git/config` (at most 64 KB) to read the `github.com` `owner/name` of the `origin` (or first) remote. Any login or token in the URL is dropped. Nothing else in your project is read |
+| Claude Code folder, for Open in PowerShell or Send | `sessions/<pid>.json` process files (session id, pid, kind, status, entrypoint, and change time), plus a hidden PowerShell `Get-Process` check for start times so leftover PID files are ignored |
+| Codex folder, for Open in PowerShell or Send | Tries to read 1 byte of `thread-writer-locks/<thread id>.lock` to check whether another program has the thread open |
+| Pleni's own settings folder | `settings.json` (your choices and `projectList`), `key`, `hook-key`, `dismissed.json`, `sent.jsonl`, `password`, `devices.json`, and `backups/` |
+| Pleni's own program folder (if a git clone) | Only `.git/HEAD` and the branch ref or `packed-refs` file it names, to show the short commit id |
+
+From the session transcripts it uses, Pleni keeps: when each step happened, the working folder, the
+git branch, the model and effort, the permission mode, which tool ran, short notes from the tool's
+input (see below), the assistant's text, which session started which helper, and token/context counts
+(tokens used, model memory size, and how many times history was squeezed into a summary).
 
 Pleni also reads a few settings from your environment: `PLENI_PORT`, `PLENI_HOME`,
-`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `KIMI_CODE_HOME`, `GEMINI_CLI_HOME` (the folder
-that holds Gemini CLI's `.gemini` folder), and the usual system folders (`APPDATA` on Windows,
-`XDG_CONFIG_HOME` on Linux). With Live GitHub status or Codex cloud tasks on, it also reads
-`PATH`, to find gh or codex.
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `SystemRoot` (to find Windows PowerShell by full
+path), `APPDATA` (Windows), `XDG_CONFIG_HOME` (Linux), and `PATH` (to find `gh`, `claude`, or
+`codex` when Live GitHub status, the repo picker, or Send is used).
 
 The [README](../README.md#where-it-looks) lists the usual folders for each system.
 
@@ -85,308 +85,238 @@ The [README](../README.md#where-it-looks) lists the usual folders for each syste
 
 Always:
 
-- Your name (the one you type in Settings; "You" until you change it).
-- Session names, project folder names, git branches, models, and effort.
-- With Projects: the name and GitHub repositories of each project you added, the short names you
-  gave its folders and repositories, and which sessions work in its folders. The folder paths are
-  not part of the live view; they are kept in Pleni's settings.
-- Each session's state (Needs you, Working, Finished, Idle, Done, Error), the name of the tool it is
-  using, and when it last did something.
-- Who started whom, and when work was handed down or reported back up.
-- With agent mail: who sent mail to whom and when, how many messages wait for each agent, and when
-  the relay woke an agent for its mail.
-- In the Tasks view: mailbox task ids and states.
+- Your display name (what you set in Settings, or "You").
+- Session names, project folder names, git branches, models, and effort levels.
+- With Projects: each project's name, GitHub repositories (`owner/name`), short labels you gave its
+  folders and repositories, and which sessions work in its folders. Raw folder paths stay in
+  `settings.json` and are not part of `/api/snapshot`.
+- Each session's state (`Needs you`, `Working`, `Finished`, `Idle`, `Done`, `Error`), active tool
+  name, and last activity time.
+- Who started whom, work handed down, reports coming back up, and in HQ, when the relay woke the
+  orchestrator.
+- In the **Tasks** view and **Task Inspector**: mailbox task ids, states, priorities, worker run
+  status and models, and task files (`assignment.md`, `status.md`, `questions.md`, `handoff.md`).
+- In the **Usage** window: token totals (today and the last 7 days) and Codex's 5-hour and weekly
+  plan limits.
 
-Only when the `content` setting is `snippets` (this is the default):
+Only when `content` is `snippets` (the default):
 
-- A short note about the current tool step, at most 140 characters. It is built from the step's
-  description, the first line of a command, a file's name (not its folder), a search's words or
-  pattern, a helper's task description, the name of the agent a message goes to (never the
-  message), a question the agent asks you, or a web site's host name.
-- The last thing the assistant said, at most 280 characters.
-- In the side panel: up to 200 recent steps, each with at most 2,000 characters of text.
-- Mailbox task titles and the headings of mailbox entries.
-- Under Needs you: the newest note for you from the mailbox, the relay's newest alert, why the
-  relay halted, and the newest agent mail for you, each at most 280 characters.
-- Agent mail between your agents: the start of each message, at most 280 characters in the feed
-  and 120 on a map line, and on the Mail page each whole message.
+- A short note about the current tool step (at most 140 characters): built from the step's
+  description, the first line of a command, a file name (not its full folder path), a search
+  pattern, a helper's task description, a question the agent asks you, or a web host name.
+- The last thing the assistant said (at most 280 characters).
+- In a session's side panel: up to 200 recent steps, each with at most 2,000 characters of text.
+- Mailbox task titles and headings of mailbox entries.
+- Under **Needs you**: the newest note for you in `NEEDS-<NAME>.md`, the relay's newest alert, why
+  the relay halted (each at most 280 characters), and a `blocked` reason from a Claude desktop
+  app turn summary.
 
-When `content` is `none`, none of the text in that second list is shown. Pleni never shows what
-a model was "thinking", in either setting. It shows only that the model was thinking.
+When `content` is `none`, none of the text in that second list is shown. Pleni never shows what a
+model was "thinking" in either setting; it shows only that the model was thinking.
 
 ### Pop-ups
 
-Pop-ups are off until you turn them on in **Settings → Alerts**, and then only in that browser. Each
-new Needs you notice then pops up on your screen with the same words the page shows (so with
-`content` set to `none`, no session text). The browser makes the pop-up from the open Pleni page.
-Pleni uses no push service, so nothing about them goes over the internet. Your system may keep
-recent pop-ups in its notification list until you clear them.
+Browser pop-ups are off until you turn them on in **Settings → Alerts**, and then only in that
+browser. Each new **Needs you** notice pops up on your screen using the same text the page shows
+(so with `content` set to `none`, no session text). The browser creates the pop-up locally; Pleni
+uses no push service.
 
 ## What Pleni never does
 
-- It never writes, moves, or deletes anything in the Claude Code, Codex, Grok, Kimi Code, Gemini CLI,
-  Antigravity CLI, Claude desktop app, or mailbox folders. The exceptions are **Save to Codex** and **Save to Claude Code** on the Models
-  page (see [below](#models)), **Connect** and **Disconnect** for **Answer questions**, which add
-  and take out Pleni's own two hooks in Claude Code's `settings.json` (see below), **Connect**
-  and **Disconnect** for **plan limits**, which add and take out Pleni's status line there, and
-  **Dispatch task**, which writes only `tasks/<TASK-ID>/assignment.md` inside the chosen mailbox
-  (see below).
-- It writes nowhere except its own folder (`settings.json`, `key`, `hook-key`, `dismissed.json`, the
-  `backups/` folder of the Models page and of Connect, `sent.jsonl`, the record of messages
-  sent with **Send messages**, and `pleni-statusline.mjs`, `statusline.json` and `claude-limits.json` for plan limits, and `password` and `devices.json` for signing in, see
-  [below](#signing-in-with-a-password)). It saves each file safely: it writes a temporary file in
-  the same folder, then renames it.
-- When it turns away a device that Tailscale brings, it keeps that device's Tailscale address and
-  login in memory (the last 5, never in a file), so Settings → Devices on your computer can offer
-  **Allow**. Only your computer's page can see this list, and Pleni's key.
-- It never stops a session. It sends nothing to one, except Roll over's two short messages when you
-  click its buttons, and the messages you type with **Send messages** (see below).
-- It starts nothing unless you turn on **Open in PowerShell** (Settings → Buttons, off until
-  you turn it on, Windows only) and click the button from a signed-in browser. Then it opens one
-  PowerShell window on the computer running Pleni that runs `claude --resume` or `codex resume`
-  for that session. Whatever is typed there comes from you. It does not open a session that is
-  already open in another window.
-- **Roll over** (Settings → Buttons, off until you turn it on, Windows only) works the same way from
-  any signed-in browser, with one message per window. **Ask in PowerShell** runs
-  `claude --resume` or `codex resume` with a request to write a handoff note. **Start in
-  PowerShell** runs `claude --name <name>` or `codex` in the session's folder with a request to read
-  that note. Pleni builds both messages from the session's name, holds them to letters, digits,
-  spaces and a few plain marks, and shows them before you click. It sends nothing else.
-- **Bring a cloud session here** (Settings → Buttons, off until you turn it on, Windows only)
-  opens one PowerShell window on the computer running Pleni in a Claude Code session's folder that
-  runs `claude --teleport` when clicked from any signed-in browser. Claude Code itself then talks
-  to claude.ai to list your cloud sessions, as it does when you run it yourself. Pleni sends nothing.
-- **Send messages** (Settings → Buttons, off until you turn it on, Windows only) sends a message you
-  type in a session's **Chat** tab from any signed-in browser. Pleni runs that session's own
-  program once, hidden, in its folder (`claude -p --resume` or `codex exec resume`) and hands it
-  your message on its standard input, never on a command line. Claude Code or Codex then sends it to
-  Anthropic or OpenAI, as they do when you type it yourself, and writes the answer into the
-  session's own file, where Pleni reads it. Pleni keeps no copy of your message or the answer: its
-  record, `sent.jsonl`, says only when, to which session, and how the turn ended. It never sends to
-  a session that is working, or open in a window, an app or another program.
-- **Answer questions** (Settings → Buttons, off until you choose **Connect**)
-  adds two hooks to Claude Code's `settings.json`, after a copy of the file: Claude Code then asks
-  Pleni, strictly at `127.0.0.1` on the computer running Pleni and with a secret Pleni made
-  (`hook-key`), before it shows a question, a plan or a permission prompt. Pleni holds the call only
-  for a session you switched on in its side panel, or for a turn Pleni sent; every other call gets
-  "no decision" at once, and Claude Code asks you in its own window as before. A held question
-  shows on the page with the words Claude Code sent (only while session text is on), in memory only,
-  until you answer it from any signed-in browser, give it back, or the time you chose runs out.
-  **Disconnect** takes exactly Pleni's hooks out again. If Pleni is not running, Claude Code cannot
-  reach it and goes on as if there were no hook.
-- **Plan limits for Claude Code** (Settings → Buttons, off until you choose **Connect**)
-  adds a small status line to Claude Code's `settings.json`, after a copy of the file.
-  Claude Code then runs Pleni's script after each reply and hands it its 5-hour and weekly limits.
-  The script saves only those numbers (the percent used and when each limit resets) in
-  `claude-limits.json` in Pleni's folder. It saves nothing else Claude Code sends it: no folder
-  names, session ids, or words. Pleni reads no login key and calls no server for this. If you
-  already had a status line, Pleni keeps it exactly in `statusline.json`, its script runs your
-  command the way Claude Code would and shows what it prints, and **Disconnect** puts your old
-  status line back and deletes Pleni's three files. If you changed the status line yourself in the
-  meantime, Pleni leaves your file alone and says so. Claude Code only runs a status line in a
-  folder you trust. Grok, Kimi Code and Gemini CLI save no limits, so Pleni shows where to look in each tool
-  instead. The Antigravity CLI files that Pleni reads hold no limits and no token counts, and Pleni
-  never opens its databases, so Pleni counts nothing for it and shows where to look there too
-  (`/usage`).
-- **New agent** (Settings → Buttons, off until you turn it on, Windows only)
-  opens one PowerShell window on the computer running Pleni in the folder of a session you pick and
-  runs `claude --name <name>` or `codex` there when clicked from any signed-in browser. The name you
-  type is held to the same plain marks. Pleni sends the new agent nothing: you type its first
-  message.
-- **Dispatch task** (Settings → Buttons, off until you turn it on) lets a signed-in browser submit a
-  new task to a configured HQ or project mailbox. Pleni writes only `tasks/<TASK-ID>/assignment.md`
-  through a temporary file and rename, and leaves `status.md` for the mailbox coordinator. It never
-  sends raw mailbox folder paths to the page.
-- It makes no network calls of its own. It sends no telemetry, usage counts, or crash reports.
-  Only Live GitHub status (through gh) and Codex cloud tasks (through codex) reach the internet,
-  and only when you turn them on.
-- The page loads nothing from the internet. Its scripts, styles, and pictures all come from Pleni
-  itself, and the page's security rules block anything else.
-- It never puts stack traces or file contents in error messages.
-- It asks the browser not to keep copies of its pages and data (`Cache-Control: no-store`).
+- **No silent writes outside Pleni's own folders.** Pleni never writes, moves, or deletes files in
+  Claude Code, Codex, Grok, Antigravity CLI, Claude desktop app, or your code project folders,
+  with these opt-in exceptions:
+  - **Models** (**Settings → Models**): **Save to Codex**, **Save to Claude Code**, and **Add a
+    worker type** edit only model and effort values (or create one new worker type file) after saving
+    a backup copy first (see [below](#models)).
+  - **Answer questions** (**Settings → Orchestrator**): **Connect** adds Pleni's two hooks to
+    Claude Code's `settings.json` after saving a backup copy first, and **Disconnect** takes only
+    those hooks out.
+  - **Dispatch task** and the **Task Inspector**: work strictly inside `tasks/<TASK-ID>/` of a
+    mailbox Pleni reads (`hq` or a project mailbox). **Dispatch task** creates `assignment.md`,
+    **Edit task** rewrites `assignment.md`, **Mark Done** / **Cancel task** / **Reopen** update only
+    the `**Current state:**` line and append a timestamp entry in `status.md`, and **Delete task**
+    removes that one `tasks/<TASK-ID>/` folder after you confirm. Raw mailbox paths are never sent
+    to the page.
+- **Pleni's own folders.** In its settings folder, Pleni writes `settings.json`, `key`, `hook-key`,
+  `dismissed.json`, `backups/`, `sent.jsonl`, `password`, and `devices.json`. When running from a
+  clone (not `--demo`), `src/workspace.js` keeps `./mailboxes/` (`hq`, `codex`, `claude`,
+  `antigravity`, and `grok`) ready by copying `relay/` scripts and templates, creating empty
+  `CODEX-QUEUE.md` and `STATUS.md` if missing, writing `bin/relay-settings.json` only while that
+  mailbox's relay is not running, and updating only `model` and `effort` in existing
+  `.relay/coordinator.json` and `.relay/codex.json` when you save **Settings → Orchestrator**. Every
+  file write goes through a temporary file and rename.
+- **Turned-away Tailscale devices.** When Pleni turns away a visit through Tailscale, it keeps that
+  device's Tailscale host name and login in memory only (the last 5, never written to a file) so
+  **Settings → Devices** can offer **Allow**.
+- **Never stops your sessions.** Pleni never stops or kills a Claude Code, Codex, Grok, or
+  Antigravity CLI session.
+- **Programs Pleni may start (only after a click, never through a shell):**
+  - **Subscription Relay** (**Settings → Orchestrator**, Windows only, any signed-in control
+    session): **Start relay**, **Stop relay**, and **Clear halt** run Windows PowerShell by full
+    path on each mailbox's `bin/bridge-relay.ps1` (`-Start`, `-Stop`, `-StopAll`, or `-ClearHalt`).
+    Before starting the relay, Pleni strips API billing keys (`OPENAI_API_KEY`, `OPENAI_BASE_URL`,
+    `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `XAI_API_KEY`, `GROK_API_KEY`, `GEMINI_API_KEY`,
+    and `GOOGLE_API_KEY`) from the child environment so workers use your own subscriptions and never
+    pay-per-use API keys. Stopping Pleni also closes the relay processes it started.
+  - **Open in PowerShell** (Windows only, any signed-in control session): opens one PowerShell
+    window on the computer running Pleni (`claude --resume` or `codex resume`) for you to type into,
+    and refuses if the session is already open in another window, app, or editor.
+  - **New agent** (Windows only, any signed-in control session): opens one PowerShell window in the
+    picked session's folder (`claude --name <name>` or `codex`), checks the name to plain letters,
+    digits, spaces, and a few simple marks, and sends nothing.
+  - **Send messages** (Windows only, any signed-in control session): when you type a message in a
+    session's **Chat** tab, Pleni runs `claude -p --resume` or `codex exec resume` once, hidden,
+    with your message on the program's standard input (never on a command line). Pleni never sends to
+    a session that is working or open in another window or app. It keeps no copy of your message or
+    the reply: `sent.jsonl` records only when, to which session, and how the turn ended.
+  - **Answer questions** (**Settings → Orchestrator**, off until you choose **Connect**): Claude
+    Code's hooks call Pleni strictly on `localhost` (`127.0.0.1`, `POST /api/hook`) with a local
+    secret (`hook-key`). Pleni holds a call only for a session you switched on in its side panel or
+    a turn Pleni itself sent (and only while `content` is `snippets`). Every other call gets "no
+    decision" at once so Claude Code asks in its own window as before. Held questions stay in memory
+    only until you answer from any signed-in control session, give them back, or the wait limit
+    passes.
+  - **Folder pickers** (**Projects** and **Dispatch task**): the built-in folder browser
+    (`GET /api/folders`) works from any signed-in control session and returns folder names only.
+    **Explorer…** (`POST /api/folders/pick`, Windows only) opens Windows' native
+    `FolderBrowserDialog` via hidden PowerShell strictly on the computer running Pleni
+    (`isLocalRequest`), passing any starting folder only through the `PLENI_INITIAL_DIR`
+    environment variable, never in the command.
+- **No telemetry, no remote scripts.** Pleni makes no network calls of its own. The page loads all
+  scripts, styles, and icons from Pleni itself (`Content-Security-Policy: default-src 'none'`), sets
+  `Cache-Control: no-store`, and never puts stack traces or file contents in error messages.
 
 ## Live GitHub status and Merge
 
-Live GitHub status is off until you turn it on in **Settings → Sources**. Then:
+Live GitHub status and the **Pick repo…** button on the **Projects** page run the GitHub CLI
+(`gh`) on the computer that runs Pleni. `gh` signs in with your own `gh` login; Pleni never sees
+your GitHub password or token.
 
-- Pleni runs the GitHub CLI (`gh`) on the computer that runs Pleni. gh signs in to GitHub with
-  your own gh login. Pleni never sees your GitHub password or token.
-- It asks only while a page shows the Pull requests or Cloud view, about once a minute, and only
-  about the GitHub repositories your sessions work in and those of your projects (at most 30, and
-  at most 6 at a time). Each time, gh sends GitHub the owner and name of each repository. It gets
-  back the 30 newest pull requests of each one: number, title, branches, state, checks, reviews,
-  and whether it can be merged.
-- Pleni keeps that answer in memory for a minute and shows it on the Pull requests page, and the
-  pull requests on `claude/...` branches on the Cloud page, to every device that may open Pleni. It
-  writes none of it to a file. Pleni never reads your Claude login to list Claude cloud sessions.
-- **Merge** is off until you turn it on too. It works from any signed-in browser, after
-  you confirm, and only when every check passes and GitHub says the pull request is ready. Pleni
-  then runs `gh pr merge` the way you picked in Settings, and tells GitHub to refuse if anyone
-  pushed since you looked. A merge changes your repository on GitHub. Pleni never deletes a branch.
-- Pleni finds gh in the folders on your `PATH`, never in the current folder. It runs gh with fixed
-  words and checked values, never through a shell (a program that reads commands), and in your
-  temporary folder, away from your projects.
-- What GitHub does with what it receives is covered by GitHub's own privacy rules.
-
-## Codex cloud tasks
-
-Codex cloud tasks are off until you tick **Show my Codex cloud tasks** in **Settings → Sources**
-from a signed-in browser. Then:
-
-- Pleni runs the Codex program (`codex`) on that computer, with the fixed words `cloud list
-  --json --limit 20`, never through a shell (a program that reads commands). Codex, not Pleni,
-  asks OpenAI, with your own Codex login. Pleni never reads Codex's login files or any key. It
-  needs a ChatGPT sign-in (`codex login`); an API key does not work.
-- It asks only while the Cloud page is open, about once a minute, and shows the answer to every
-  device that may open Pleni. It never runs `codex cloud diff`, `apply` or `exec`.
-- What it shows, for up to 20 tasks: the title, the status (working, ready, applied or error), the
-  environment name, when it was updated, how many files changed and how many lines were added and
-  removed, whether it has a pull request, how many tries it had, and a link to the task on
-  chatgpt.com. Pleni builds that link itself from the task's id. It never shows or keeps what was
-  said in a task, because Codex's list does not hold it.
-- Pleni keeps the last list in memory only, reuses it for a minute, and writes none of it to a file.
-- Codex writes a small file named `error.log` in the folder it runs from, and that file holds your
-  account id. So Pleni runs Codex from a folder of its own, `codex-cloud`, inside Pleni's
-  settings folder, never from a project. Delete the file whenever you like.
-- Pleni finds `codex` in the folders on your `PATH` (on Windows, like Send does), never in the
-  current folder.
-- What OpenAI does with what it receives is covered by OpenAI's own privacy rules.
+- **Pull requests** (off until you turn on **Live GitHub status** in **Settings → Sources**): asks
+  only while the **Pull requests** page is open, about once a minute, and only about repositories
+  your sessions work in and those of your projects (at most 30, up to 6 at a time). Sends each
+  `owner/name` via `gh pr list` and keeps the newest 30 pull requests in memory for a minute.
+- **Merge** (off until you also turn on **Merge button** in **Settings → Sources**): works from any
+  signed-in control session after you confirm, only when checks pass and GitHub says the pull
+  request is ready. Runs `gh pr merge` with `--match-head-commit` so GitHub refuses if someone
+  pushed since you looked. Pleni never deletes branches.
+- **Project repository picker (`Pick repo…`)**: runs `gh repo list` (`GET /api/github/repos`) for
+  any signed-in control session when you click **Pick repo…** on the **Projects** page, and caches
+  the list in memory for a minute.
+- Pleni finds `gh` by full path on `PATH` (never in the current folder or a network share), runs it
+  with fixed words and checked values without a shell, and runs it in your temporary folder away
+  from your projects.
 
 ## Models
 
-The **Models** page (Settings → Models) shows which model and effort your Codex and Claude Code
-agents start with. It reads them from the tools' own files (see
-[What Pleni reads](#what-pleni-reads)). Changing them from Pleni is off until you tick **Let Pleni
-change the models Codex and Claude Code use**. Then:
+**Settings → Models** shows which model and effort your Codex and Claude Code agents start with
+(read from the tools' own files, see [What Pleni reads](#what-pleni-reads)). Changing them works from
+any signed-in control session while **Let Pleni change the models Codex and Claude Code use** is on:
 
-- Pleni changes a tool's files only when you choose **Save to Codex**, **Save to Claude Code** or
-  **Add the worker type** from a signed-in browser.
-- It changes only the model and effort values. In Codex's file and in agent files it keeps every
-  other line, comment and space as it was. In Claude Code's `settings.json` it keeps every other
-  setting, and writes the file back with the same indent. If a value is written in a way Pleni does
-  not change, it changes nothing and says so.
-- Before it changes a file, it saves a copy of it in the `backups/` folder in Pleni's own folder
-  (the newest 20 copies of each file). To undo a change, copy one back.
-- If Codex changed the file since the page looked, Pleni changes nothing and shows what the file
-  says now.
-- **Add the worker type** makes one new file in that tool's `agents/` folder. It never writes over a
-  file that is there.
-- None of this leaves your computer.
+- Pleni changes a tool's files only when you choose **Save to Codex**, **Save to Claude Code**, or
+  **Add a worker type**.
+- It changes only the model and effort values, keeping every other line, comment, space, and setting
+  as it was.
+- Before changing a file, Pleni saves a copy in `backups/` inside Pleni's own settings folder
+  (keeping the newest 20 copies of each file).
+- If a file changed on disk since the page looked, Pleni refuses to save over it and shows what the
+  file says now.
+- **Add a worker type** creates one new file in that tool's `agents/` folder and never overwrites an
+  existing file.
 
 ## Who can open the page
 
-Pleni listens only on `127.0.0.1`, so only programs on your own computer can reach it (unless you
-turn on [Wi-Fi access](#wi-fi-access-and-its-risks)). Even there, it answers only when the address
-is `localhost`, `127.0.0.1`, or `[::1]`. This stops a web site from tricking your browser into
-reading Pleni (an attack called DNS rebinding).
+Pleni listens only on `127.0.0.1`, so only programs on your own computer can reach it unless you turn
+on [Wi-Fi access](#wi-fi-access-and-its-risks) or set up Tailscale. Even on your own computer's
+local address (`127.0.0.1`), it answers only when the `Host` header is `localhost`, `127.0.0.1`, or
+`[::1]` (blocking DNS rebinding, where a web page tries to trick your browser into reading Pleni).
 
-A computer can have more than one account, for example a shared Linux machine or a Windows
-computer that several people sign in to remotely. Every account can reach `127.0.0.1`. So Pleni
-also has a secret key. It makes the key the first time it starts and prints it as part of its
-address (`http://localhost:8790/?t=<key>`). Session data and settings answer only a browser that
-has the key:
+Pleni creates a secret master key (`key`) on first start and prints `http://localhost:8790/?t=<key>`.
+When you open that address locally (or over verified Tailscale), Pleni stores it in a cookie that
+the page's own scripts cannot read and other sites cannot make your browser send (`HttpOnly`,
+`SameSite=Strict`), and redirects to `/` so the key leaves the address bar.
 
-- When you open the address, Pleni gives your browser the key as a cookie that the page's own
-  scripts cannot read and that other web sites cannot make your browser send. It then drops the
-  key from the address bar.
-- A request without the right key, or a device's pass, gets `401` (and a request for a blocked
-  address or with spoofed proxy headers such as `X-Forwarded-For` or `Tailscale-User-Login` on
-  `localhost` gets `403`). Only `/api/health`, which says just that Pleni is running, signing in
-  itself, and the page's own files (which hold no session data) answer without one. Buttons that
-  change things are hidden when you are not signed in.
-- A browser without the key sees a sign-in box. It takes your password, if you set one, or the
-  key. Either way the browser gets a pass of its own, and can save what you typed in its own
-  password store.
-- The key is saved in a file named `key` next to `settings.json`, so the address stays the same
-  after a restart. A browser keeps it as a cookie for a year. Pleni never changes the key on its
-  own: if it cannot read the key file, or the file is damaged, it stops with a message instead of
-  making a new key. `--url` shows the address and the key again. Do not share the key. If it leaks,
-  start Pleni once with `--new-key`: the old key stops working.
-- With `--open`, Pleni hands the address to your browser. On a shared Linux computer, other
-  accounts may see it in the list of running programs while the browser starts, so there it is
-  safer to copy the address from the terminal yourself.
-
-Keep in mind that anyone who can use your computer as you can also open the page, the same way
-they could open the session files themselves.
+- **Signed-in `controlSession` rules:** Every button and API route that changes state or reads local
+  control lists (`Send`, `Answer questions`, `New agent`, `Open in PowerShell`, `Merge`, `Save
+  models`, `Reports to` and map drag, `Projects` create/edit/delete, `Dispatch task`, `Task
+  Inspector` read/edit/state/delete, `Start`/`Stop`/`Clear halt` relay, Orchestrator models,
+  `GET /api/folders`, `GET /api/github/repos`, `GET /api/relay`, and Device/Password/Wi-Fi
+  management) requires a signed-in control session (`controlSession`, meaning one of these three):
+  1. **Localhost** (`127.0.0.1` or `::1`, with no `X-Forwarded-For` or `Tailscale-User-Login`
+     headers) signed in with Pleni's key or a valid device pass cookie.
+  2. **Verified Tailscale** (`127.0.0.1` or `::1` via `tailscale serve`, where the host matches
+     `remote.hosts` and `Tailscale-User-Login` matches `remote.tailscaleUsers`) signed in with
+     Pleni's key or a valid device pass cookie.
+  3. **Password-authenticated home Wi-Fi** (a chosen `10.x`, `172.16-31.x`, or `192.168.x` listener
+     with `remote.lan` on and a password set) signed in with a valid password device pass cookie.
+- **Strictly localhost-only routes (`isLocalRequest`):**
+  - `POST /api/hook` (Claude Code Answer questions hook) answers only on this computer's local
+    address (`127.0.0.1` / `::1`) without proxy headers, and carrying the matching `hook-key`.
+  - `POST /api/folders/pick` (the native Windows `FolderBrowserDialog` window) opens only for a
+    signed-in request on the host computer itself.
+- **Blocked requests:** Requests that are not signed in (except `/api/health`, `/api/signin`, and
+  static page files with no session data) receive `401`. Requests for a disallowed host, or requests
+  on `localhost` carrying fake `X-Forwarded-For` or `Tailscale-User-Login` headers, are blocked
+  (`403`) and action buttons are hidden.
+- `--url` prints the saved address and key again. `--new-key` makes a new key so the old one stops
+  working.
 
 ## Signing in with a password
 
-You can set a password in **Settings → Devices** on your computer, so your other devices can sign
-in without the key.
+You can set a password in **Settings → Devices** so your phone or another device can sign in without
+the master key:
 
-- Pleni never keeps the password itself. The file `password` holds only a scrambled form of it
-  (an scrypt hash, which is slow to guess from), and how many wrong tries came in a row.
-- Each device that signs in gets a pass of its own, in a cookie that the page's scripts cannot
-  read. The file `devices.json` keeps, for each device, only a scrambled form of its pass, a short
-  name from its browser (for example "iPhone, Safari"), when it signed in, and when it was last used.
-  It never keeps the browser's full details, an address, or a location.
-- **Settings → Devices** lists these devices. **Sign out** next to one ends its pass at once.
-- Wrong passwords slow Pleni down: the first 4 in a row are free, then it waits 1 minute, then 2,
-  4, 8, 16, and at most 30. After 20 in a row it stops taking the password until you turn it back
-  on, on your computer. The count and the wait are kept in the file, so restarting Pleni resets
-  neither.
-- Any signed-in browser can set or change the password, turn Wi-Fi access on or off, see the list
-  of devices, or sign one out. Over plain Wi-Fi, Pleni hides its master key (`key` is not sent)
-  so that key never travels without a padlock.
+- Pleni never stores the password in plain text. `password` holds only a scrambled form of it
+  (an scrypt hash, which is slow to guess from), the count of wrong tries in a row, and any wait
+  timer.
+- Each signed-in device gets its own random pass in a cookie the page's scripts cannot read
+  (`HttpOnly`, `SameSite=Strict`). `devices.json` stores only a scrambled form (SHA-256 hash) of
+  that pass, a short browser/device label (such as "iPhone, Safari"), when it signed in, and when
+  it was last used.
+- Wrong passwords slow Pleni down: the first 4 wrong tries in a row have no wait, the 5th waits 1
+  minute, then 2, 4, 8, 16, and at most 30 minutes. After 20 wrong tries in a row, password sign-in
+  stops until you turn it back on in **Settings → Devices** from a signed-in control session.
+  Counts persist across restarts.
+- **Master key stays off plain Wi-Fi:** Over plain HTTP Wi-Fi, Pleni's master key cannot be used to
+  sign in (`401`), and `GET /api/devices` returns `key: null` so the non-revocable key (which cannot
+  be taken back one device at a time) never travels without a padlock.
 
 ## Wi-Fi access and its risks
 
-With **Open Pleni on this Wi-Fi** on (Settings → Devices, off until you turn it on, and only while
-a password is set), Pleni also listens on the home-network address of your computer that you chose,
-so a phone on the same Wi-Fi can open it. Before you turn it on, know what it means:
+With **Open Pleni on this Wi-Fi** on (**Settings → Devices**, off by default, and active only while
+a password is set), Pleni also listens on the home-network IPv4 address you chose (`10.x`,
+`172.16.`–`172.31.`, or `192.168.`).
 
-- **No padlock.** The Wi-Fi address is plain `http://`, not HTTPS. What Pleni shows, and the
-  password when a device signs in, travel over your Wi-Fi without encryption of their own. Someone
-  else on the same network could read them. Use it only on a network you trust, like your home
-  Wi-Fi, and never on public Wi-Fi. Tailscale adds that lock if you need it.
-- **Only the address you chose.** Pleni listens only on addresses that start with `10.`, `172.16.`
-  to `172.31.`, or `192.168.`, which only devices on the same network can reach, and only on the
-  one you chose. On another network (a café, a hotel, a work VPN) your computer has another
-  address, so Pleni does not answer there until you choose it. It never listens on an address the
-  internet can reach. It answers only when the browser asks for that same address, which stops web
-  sites from reaching it by DNS rebinding.
-- **The password, not the key.** On the Wi-Fi address Pleni takes only the password. Its key does
-  not work there, and the devices list hides the key there, so the non-revocable key never travels
-  without a padlock. A device's pass does, so Pleni lets you sign each device out.
-- **Signed-in devices can act too.** A device on the Wi-Fi must sign in with your password first.
-  Then it sees what you see and can use Pleni's buttons and settings (including sending messages,
-  answering questions, dispatching tasks, merging pull requests, changing models, opening windows on
-  your computer, and managing projects, passwords, Wi-Fi, or signed-in devices). Because plain
-  `http://` Wi-Fi has no padlock, use Wi-Fi access only on a network you trust, and turn it off (or
-  sign a lost device out) when you do not need it.
-- Wi-Fi access stops when you turn it off, or when you remove the password.
+- **No padlock.** The Wi-Fi address is plain `http://`, not HTTPS. Anything Pleni shows and the
+  password when signing in travel over your Wi-Fi without encryption. Use it only on a home network
+  you trust, never on public Wi-Fi.
+- **Only the chosen home address.** Pleni never binds a public address and checks that the `Host`
+  header matches the chosen Wi-Fi address.
+- **Password only, revocable passes.** Pleni's master key is rejected and hidden over Wi-Fi; devices
+  use password passes you can sign out one by one in **Settings → Devices**.
+- **Signed-in devices have full control.** A signed-in device on Wi-Fi can view everything and use
+  Pleni's controls (except the host computer's native **Explorer…** window). Wi-Fi access stops as
+  soon as you turn it off or remove the password.
 
 ## Remote access and its risks
 
-You can open Pleni from your phone or another device through `tailscale serve` (see the
-[README](../README.md#open-it-from-your-phone) for the steps). Pleni then lets a request in only when
-both of these are true:
+You can open Pleni away from home through `tailscale serve` (see the
+[README](../README.md#open-it-from-your-phone)). Pleni allows a Tailscale request only when both
+conditions hold:
 
-- the host name is on your `remote.hosts` list, and
-- the request carries a Tailscale login (the `Tailscale-User-Login` header) that is on your
-  `remote.tailscaleUsers` list.
+- the host name is on `remote.hosts`, and
+- the `Tailscale-User-Login` header matches `remote.tailscaleUsers`.
 
-The other device also needs to sign in, with your password (see
-[above](#signing-in-with-a-password)) or with Pleni's key: open the address Pleni printed with your
-Tailscale address in place of `http://localhost:8790`, for example
-`https://my-pc.tail1234.ts.net/?t=<key>`.
+The remote browser must also sign in with your password or Pleni's key.
 
-Before you turn it on, know the risks:
-
-- **Everyone you add sees what you see.** That includes session names, folder names, and, with
-  `snippets`, bits of your work. Set `content` to `none` if that is too much.
-- **Everyone you add can use all of Pleni's controls,** including changing settings, sending
-  messages, answering questions, dispatching tasks, merging pull requests, changing models, opening
-  windows on your computer, and managing devices. Add only yourself, or people you trust with full
-  control of your computer's Pleni session.
-- **Never use `tailscale funnel`.** Funnel puts a page on the open internet.
-- **Use only `tailscale serve` in front of Pleni.** Pleni trusts the `Tailscale-User-Login`
-  header because Tailscale sets it. Another proxy that passes that header on from the visitor
-  would let anyone pretend to be you.
-- Remote access ends when you stop sharing (`tailscale serve --https=443 off`) or remove the
-  entries from your settings.
+- **Everyone you add sees and controls everything** you can in Pleni (other than the host's
+  `Explorer…` window). Add only yourself or people you trust with full control.
+- **Never use `tailscale funnel`**, which exposes Pleni to the public internet.
+- **Use only `tailscale serve` in front of Pleni**, because Pleni trusts `Tailscale-User-Login` from
+  that local proxy.
 
 ## Questions
 
 Ask in [Discussions](https://github.com/Seckcey/pleni/discussions). To report a security problem,
-follow [SECURITY.md](../SECURITY.md) and do not post the details in public.
+follow [SECURITY.md](../SECURITY.md) and do not post details in public.

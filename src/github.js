@@ -12,7 +12,9 @@ import path from 'node:path';
 const PART = /^[A-Za-z0-9._-]{1,100}$/;
 const SHA = /^[0-9a-f]{40}$/;
 const FIELDS = 'number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,updatedAt,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus';
+const REPO_FIELDS = 'nameWithOwner,description,isPrivate,updatedAt';
 const LIST_LIMIT = 30; // the newest pull requests of each repository, open or not
+const REPO_LIST_LIMIT = 200;
 // Enough for the sessions on the map and a project with many repositories. At most MAX_RUNS gh
 // runs go at once; the others wait their turn.
 export const MAX_REPOS = 30;
@@ -26,6 +28,7 @@ const MINUTE_MS = 60 * 1000;
 const MERGES_PER_MINUTE = 3;
 const MAX_NUMBER = 999999999;
 const MAX_TITLE = 200;
+const MAX_REPO_DESC = 160;
 const MAX_FAILING = 3;
 // Control characters, and the marks that turn text around, which could make a title look like
 // something else.
@@ -138,6 +141,42 @@ export function parsePulls(text, repo) {
   }
   if (!Array.isArray(raw)) return null;
   return raw.map((item) => pullOf(item, repo)).filter(Boolean);
+}
+
+// Fixed gh args to list the person's GitHub repositories for the project repo picker.
+export function repoListArgs(limit = REPO_LIST_LIMIT) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error('That is not a repository limit.');
+  return ['repo', 'list', '--limit', String(limit), '--json', REPO_FIELDS];
+}
+
+// gh's JSON repo list -> [{ repo, description, private }], newest updatedAt first, or null.
+export function parseRepoList(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const items = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object' || !isRepoPath(item.nameWithOwner)) continue;
+    items.push({
+      repo: item.nameWithOwner,
+      description: plainText(item.description, MAX_REPO_DESC),
+      isPrivate: item.isPrivate === true,
+      at: timeOf(item.updatedAt),
+    });
+  }
+  items.sort((a, b) => {
+    if (a.at !== b.at) {
+      if (a.at === null) return 1;
+      if (b.at === null) return -1;
+      return b.at - a.at;
+    }
+    return a.repo.localeCompare(b.repo, 'en', { sensitivity: 'base' }) || a.repo.localeCompare(b.repo, 'en');
+  });
+  return items.map(({ repo, description, isPrivate }) => ({ repo, description, private: isPrivate }));
 }
 
 function pullOf(raw, repo) {
@@ -257,6 +296,8 @@ export function createGithub({ execFile = nodeExecFile, env = process.env, platf
   const asking = new Map(); // repo -> the answer on its way
   const merging = new Set(); // 'owner/name#number'
   const mergeTimes = []; // when each merge was asked for, for the limit
+  let repoCache = null; // { at, repos, error }
+  let askingRepos = null;
   let found = { at: -Infinity, file: null };
   let running = 0;
   const waiting = [];
@@ -359,7 +400,35 @@ export function createGithub({ execFile = nodeExecFile, env = process.env, platf
     }
   }
 
-  return { status, merge };
+  // Lists the person's GitHub repositories via gh repo list, cached for FRESH_MS (or AGAIN_MS with fresh).
+  async function repos({ fresh = false } = {}) {
+    const t = now();
+    const file = gh(t);
+    if (!file) return { ok: true, at: t, repos: [], error: GITHUB_MESSAGES.noGh };
+    const kept = repoCache;
+    if (kept && t >= kept.at && t - kept.at < (fresh ? AGAIN_MS : FRESH_MS)) {
+      return { ok: true, ...kept };
+    }
+    if (!askingRepos) {
+      askingRepos = inTurn(() => run(file, repoListArgs()))
+        .then((r) => {
+          const list = r.ok ? parseRepoList(r.stdout) : null;
+          const next = {
+            at: now(),
+            repos: list ?? [],
+            error: r.ok ? (list ? null : GITHUB_MESSAGES.failed) : r.error,
+          };
+          repoCache = next;
+          return { ok: true, ...next };
+        })
+        .finally(() => {
+          askingRepos = null;
+        });
+    }
+    return askingRepos;
+  }
+
+  return { status, merge, repos };
 }
 
 function refuse(status, error) {
