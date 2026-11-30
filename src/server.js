@@ -19,6 +19,7 @@ import {
 } from './config.js';
 import { stripBom } from './jsonl.js';
 import { snapshotTag } from './model.js';
+import { githubRepo } from './repos.js';
 import { openLimits, openSession } from './open.js';
 import { newAgent } from './newagent.js';
 import { GITHUB_MESSAGES, createGithub } from './github.js';
@@ -1079,16 +1080,27 @@ function modelsOnMap(store, platform) {
 // every repository of each of the person's projects, in list order (so pull requests that cloud
 // sessions opened in a project's repository show even when no session here works in it).
 function reposOnMap(app) {
-  const repos = new Set();
+  const seen = new Set();
+  const repos = [];
+  const add = (repo) => {
+    if (typeof repo !== 'string' || !repo) return;
+    const low = repo.toLowerCase();
+    if (seen.has(low)) return;
+    seen.add(low);
+    repos.push(repo);
+  };
   for (const n of app.store.snapshot()?.nodes ?? []) {
-    if (n && typeof n.github === 'string' && n.kind !== 'reviewer') repos.add(n.github);
+    if (n && typeof n.github === 'string' && n.kind !== 'reviewer') add(n.github);
   }
-  for (const project of app.readSettings().settings.projectList ?? []) {
-    for (const entry of project?.repos ?? []) {
-      if (entry && typeof entry.repo === 'string' && entry.repo) repos.add(entry.repo);
+  if (!app.store.demo) {
+    for (const project of app.readSettings().settings.projectList ?? []) {
+      for (const entry of project?.repos ?? []) add(entry?.repo);
+      for (const f of project?.folders ?? []) {
+        if (f && typeof f.path === 'string' && f.path) add(githubRepo(f.path, { platform: app.platform }));
+      }
     }
   }
-  return [...repos];
+  return repos;
 }
 
 // What Settings shows under Devices, for control sessions: the Tailscale addresses, the key

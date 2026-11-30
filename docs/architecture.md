@@ -742,7 +742,7 @@ Snapshot = {
   tasks: null | [MailboxState['tasks'][number] & { box, boxName }],  // every mailbox's; box and boxName: 'hq' and 'HQ' or a mailbox's id and name in an HQ, else null
   boxes?: [{ id, name, root: null, error, project }],  // only for an HQ: HQ first ({ id: 'hq', name: 'HQ' }), then each listed mailbox; error: why Pleni cannot read it, else null; project: linked project tile name or null; never a folder path
   hiddenSessions: [{ key, title, platform, kind }],  // recent sessions with Role "Hide it": off the map, named in Settings
-  projects: [{ id, name, folders: [{ label }], repos: [{ repo, label }] }],  // the Projects page, in projectList order; each folder's short name only, never a folder path (the paths stay in settings)
+  projects: [{ id, name, folders: [{ label }], repos: [{ repo, label }] }],  // the Projects page, in projectList order; each folder's short name only, never a folder path (the paths stay in settings); outside the demo, repos also include any github.com origin remotes detected from local project folders' .git/config
   actions: { openTerminal: boolean, newAgent: boolean, send: boolean, answers: boolean, dispatchTask: boolean },  // the page may show each button (window buttons and Send: Pleni on Windows and not demo; answers: setting on any system; dispatchTask: false in demo)
   asks: Ask[],  // the questions Pleni holds for the person (src/answers.js), oldest first
   toolTiles: boolean,  // settings.toolTiles: the Map's AI tools button is pressed, and the tree has tool tiles
@@ -1925,11 +1925,13 @@ export function browserCommand(url, platform)  // -> [command, args]
 - **GET /api/github** (`?fresh=1` for Look again) needs the key or device cookie. It answers `{ on, merge,
   method, error, repos }`. `on` is `settings.github.live`; `merge` is true when `live` and `merge`
   are both on and the request is an authenticated `controlSession`; `method` is
-  `settings.github.mergeMethod`. When `on` is false, `repos` is empty and nothing runs. Otherwise
+  `github.live` is true. When `on` is false, `repos` is empty and nothing runs. Otherwise
   `error` and `repos` come from `github.status` for the repositories on the map (`node.github`,
   reviewers left out), then every repository of each of the person's projects
-  (`settings.projectList[].repos[].repo`, in list order, each once), or from `demoGithub` in the
-  demo. The same list is the `known` set a merge must be in. `createServer({ github })` lets tests replace `createGithub()`.
+  (`settings.projectList[].repos[].repo` plus any `github.com` remote detected in
+  `settings.projectList[].folders[].path`, in list order, each once ignoring case), or from
+  `demoGithub` in the demo. The same list is the `known` set a merge must be in.
+  `createServer({ github })` lets tests replace `createGithub()`.
 - **GET /api/github/repos** (`?fresh=1` for Look again) needs an authenticated `controlSession`.
   In the demo returns sample entries (`8west/billing-api`, `8west/web-app`); otherwise calls
   `github.repos({ fresh })` (`gh repo list`) and returns `{ ok: true, at, repos, error }`.
@@ -2054,6 +2056,22 @@ export function browserCommand(url, platform)  // -> [command, args]
   stays open until the next Esc. Changing the view leaves full screen too, the browser's included.
   The map refits on its own when the person has not moved it.
 - **Map:** a left-to-right tidy tree of tiles joined by rounded orthogonal lines, with a
+  two-mode **Detailed / Compact** layout (`FL_DETAILED` / `FL_COMPACT`, stored in `settings.mapDensity`
+  or `localStorage`), an **AI tools** toggle, and a **repo badge** on every session/agent tile showing
+  which repository or project folder it works in (including when placed under a project tile).
+- **Pull requests:** shows every GitHub repository from non-reviewer sessions on the map
+  (`node.github`), configured Pleni projects (`snapshot.projects[].repos`, including repos detected
+  from project folders), and live GitHub results, with **Project**, **Repository**, and **Show**
+  filter dropdowns, a quick **GitHub** actions dropdown menu (**Open repository**, **Branches**,
+  **Actions & checks**, **New pull request**), button actions (**Pull requests**, **View PR**,
+  **Create PR**, **Find PR** opening GitHub in a new tab with `rel="noopener noreferrer"`), and
+  clickable agent chips per PR or active branch. With live GitHub status on, the page asks
+  `GET /api/github` when the view shows and then once a minute while visible (**Refresh** asks with
+  `?fresh=1`); when off, signed-in control sessions see **Enable live PRs** to turn `github.live`
+  on directly. Open pull requests show status pills and failing checks, closed/merged PRs sit in a
+  collapsible **Recent merged & closed** dropdown, and when `merge` is true, ready open pull
+  requests offer **Merge** (`POST /api/github/merge` with confirmation). A session's Details tab
+  retains a GitHub row with direct repository and branch links.
   **Detailed / Compact** density toggle (`data-map-density="detailed" | "compact"`, persisted in
   `localStorage` as `pleni-density` and synced with `settings.mapDensity`):
   - **Detailed** (`FL_DETAILED`): `W 244 × H 104`, gaps `76 × 18`, padding `36`.
@@ -2132,26 +2150,7 @@ export function browserCommand(url, platform)  // -> [command, args]
   `grok`), AI tool (`codex`, `claude`, `antigravity`, `grok`), Worker type / Model & Effort,
   Priority (`1..5`), Repo folder (project folder list or custom path), Title, and Instructions,
   posting to `/api/dispatch`.
-- **Pull requests:** one card per GitHub repository (`node.github`) of the sessions on the map, with
-  links to its Pull requests, Branches and Checks (Actions) pages on github.com. Under it, each
-  branch (the session's `subtitle`), main branches (`main`, `master`, `trunk`, `develop`) first,
-  with the main sessions on it; a helper shows only on a branch no main session of its repository
-  works on. A branch that is not a main branch and whose name is only letters, digits and
-  `. _ / -` links to **Its pull request** (`/pulls?q=is:pr head:<branch>`) and **Open a pull
-  request** (`/compare/<branch>?expand=1`). Links open in a new tab with `rel="noopener
-  noreferrer"`. A session's Details tab has a GitHub row with the same links. With live GitHub
-  status on, the page asks `GET /api/github` when the view shows and then once a minute while it
-  stays open and visible; **Look again** asks with `?fresh=1`. A bar says "Live from GitHub, checked
-  <time>". Each branch shows its pull request (an open one first, else the newest; none for a main
-  branch or one from a fork): `#<number> <title>` linking to it, when it last changed, pills for its
-  state, checks, review and merge state, and up to three failing checks. An open one takes the place
-  of the branch's two links. Open pull requests on other branches show under **Other open pull
-  requests**. An error shows once at the top when every repository has the same one, else on each
-  card. When `merge` is true, an open pull request that `canMerge` has **Merge**,
-  which asks first ("Merge #17 into main with “Squash and merge”? This changes main on GitHub.",
-  **Merge now**, **Cancel**) and posts `/api/github/merge` with the commit id the page showed. The
-  answer shows in the row, takes the focus, and is read out. One that cannot be merged yet says why.
-  Saving Settings drops the last answer, so the view asks again.
+- **Pull requests (session Details):** every branch (`subtitle`) links to pull requests; see **Pull requests** above for the full view.
 - **Drawer:** clicking a tile opens the session's details and live recent events from
   `/api/session`. Esc closes it; focus is trapped while open and returned afterwards. Control
   buttons are shown only when signed in. On Windows (when not in demo), the Now tab of a Claude

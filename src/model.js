@@ -93,12 +93,25 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
     ...boxList(ctx.boxes),
     hiddenSessions: hiddenSessions(all, ctx),
     // The Projects page: no folder path here, only the name, each folder's label and the repositories.
-    projects: s.projectList.map(({ id, name, folders, repos }) => ({
-      id,
-      name,
-      folders: folders.map(({ label }) => ({ label })),
-      repos: repos.map(({ repo, label }) => ({ repo, label })),
-    })),
+    projects: s.projectList.map(({ id, name, folders, repos }) => {
+      const merged = repos.map(({ repo, label }) => ({ repo, label }));
+      if (!demo) {
+        const seen = new Set(merged.map((r) => r.repo.toLowerCase()));
+        for (const f of folders) {
+          const detected = githubRepo(f.path, { now: ctx.now });
+          if (detected && GITHUB_PATH.test(detected) && !seen.has(detected.toLowerCase())) {
+            seen.add(detected.toLowerCase());
+            merged.push({ repo: detected, label: f.label ?? null });
+          }
+        }
+      }
+      return {
+        id,
+        name,
+        folders: folders.map(({ label }) => ({ label })),
+        repos: merged,
+      };
+    }),
     actions: {
       openTerminal: actions?.openTerminal === true,
       newAgent: actions?.newAgent === true,
@@ -144,8 +157,11 @@ function worktreeRepo(parts, prefix) {
     if (lower[i] === '.codex' && lower[i + 1] === 'worktrees' && parts[i + 3]) return parts[i + 3];
     // <repo>/.claude/worktrees/<name>
     if (lower[i] === '.claude' && lower[i + 1] === 'worktrees' && i > 0) return parts[i - 1];
-    // <anywhere>/_worktrees/<name>: the folder name alone does not say which repository it is.
+    // <anywhere>/_worktrees/<name> or <anywhere>/_worktrees/claude/<taskId>/<repoName>.
     if (lower[i] === '_worktrees' && parts[i + 1]) {
+      if (lower[i + 1] === 'claude' && /^t-\d{8}-/i.test(parts[i + 2] || '') && parts[i + 3]) {
+        return gitRepoName(parts.slice(0, i + 4), prefix) || parts[i + 3];
+      }
       return gitRepoName(parts.slice(0, i + 2), prefix) || parts[i + 1];
     }
   }
@@ -240,7 +256,12 @@ function worktreeSpot(parts) {
   for (let i = 0; i < parts.length; i++) {
     if (lower[i] === '.codex' && lower[i + 1] === 'worktrees' && parts[i + 3]) return { dirParts: parts.slice(0, i + 4), name: parts[i + 3] };
     if (lower[i] === '.claude' && lower[i + 1] === 'worktrees' && i > 0) return null;
-    if (lower[i] === '_worktrees' && parts[i + 1]) return { dirParts: parts.slice(0, i + 2), name: null };
+    if (lower[i] === '_worktrees' && parts[i + 1]) {
+      if (lower[i + 1] === 'claude' && /^t-\d{8}-/i.test(parts[i + 2] || '') && parts[i + 3]) {
+        return { dirParts: parts.slice(0, i + 4), name: parts[i + 3] };
+      }
+      return { dirParts: parts.slice(0, i + 2), name: null };
+    }
   }
   return null;
 }
@@ -290,9 +311,10 @@ function projectFolders(list) {
 
 // A helper with no folder of its own works where its boss works.
 function shareProjectIds(nodes, all) {
-  const done = new Map();
+  const doneIds = new Map();
+  const doneGh = new Map();
   const idsOf = (key, depth = 0) => {
-    if (done.has(key)) return done.get(key);
+    if (doneIds.has(key)) return doneIds.get(key);
     const node = nodes.get(key);
     if (!node || !KINDS.includes(node.kind)) return [];
     let ids = node.projectIds;
@@ -300,11 +322,26 @@ function shareProjectIds(nodes, all) {
       const parent = node.parent;
       if (parent && parent !== key && !key.startsWith('mailbox:')) ids = idsOf(parent, depth + 1);
     }
-    done.set(key, ids);
+    doneIds.set(key, ids);
     return ids;
   };
+  const githubOf = (key, depth = 0) => {
+    if (doneGh.has(key)) return doneGh.get(key);
+    const node = nodes.get(key);
+    if (!node || !KINDS.includes(node.kind)) return null;
+    let gh = node.github || null;
+    if (!gh && !all.get(key)?.cwd && depth < 32) {
+      const parent = node.parent;
+      if (parent && parent !== key && !key.startsWith('mailbox:')) gh = githubOf(parent, depth + 1);
+    }
+    doneGh.set(key, gh);
+    return gh;
+  };
   for (const [key, node] of nodes) {
-    if (KINDS.includes(node.kind)) node.projectIds = [...idsOf(key)];
+    if (KINDS.includes(node.kind)) {
+      node.projectIds = [...idsOf(key)];
+      if (!node.github) node.github = githubOf(key);
+    }
   }
 }
 
