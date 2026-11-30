@@ -147,7 +147,7 @@ export function createWorkspace({
         pid: lock.pid,
         halted: health.halted,
         haltReason: health.haltReason,
-        pending: health.pending,
+        pending: countBoxPending(box.root, state, health.pending),
         coordinator: isObject(coord),
         planner: isObject(codex),
       };
@@ -170,30 +170,55 @@ export function createWorkspace({
     const psExe = powershellExe(env);
     const childEnv = stripApiKeys(env);
     let spawned = 0;
+    const startedBoxes = [];
+    const freshBoxes = [];
+    let hasLiveChild = false;
     for (const box of boxes) {
       if (readLockStatus(box.root).running) continue;
+      const hadState = fs.existsSync(path.join(box.root, '.relay', 'state.json'));
       const script = path.join(box.root, 'bin', 'bridge-relay.ps1');
       let child = null;
       try {
-        child = spawn(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Start'], {
-          cwd: box.root,
-          env: childEnv,
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-        });
+        child = spawn(
+          psExe,
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Start', '-DebounceSeconds', '3', '-PollSeconds', '4'],
+          {
+            cwd: box.root,
+            env: childEnv,
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          },
+        );
       } catch {
         child = null;
       }
       if (!child) continue;
       spawned++;
+      if (toPid(child.pid) && processAlive(child.pid)) hasLiveChild = true;
+      startedBoxes.push(box);
+      if (!hadState) freshBoxes.push(box);
       tracked.add(child);
       child.once?.('exit', () => tracked.delete(child));
       child.once?.('close', () => tracked.delete(child));
       child.once?.('error', () => tracked.delete(child));
       child.unref?.();
     }
-    if (spawned > 0) await delay(START_SETTLE_MS, now);
+    if (spawned > 0) {
+      if (hasLiveChild) {
+        const deadline = now() + 3000;
+        while (now() < deadline) {
+          const allReady = startedBoxes.every(
+            (box) => readLockStatus(box.root).running && fs.existsSync(path.join(box.root, '.relay', 'state.json')),
+          );
+          if (allReady) break;
+          await delay(150, now);
+        }
+        for (const box of freshBoxes) bumpQueuedStartRequests(box.root, now());
+      } else {
+        await delay(START_SETTLE_MS, now);
+      }
+    }
     return status(settings);
   }
 
@@ -463,6 +488,101 @@ function countPending(notes) {
     if (isObject(item) && item.state === 'pending') count++;
   }
   return count;
+}
+
+function countBoxPending(boxRoot, state, noteCount) {
+  let count = noteCount;
+  const trackedStarts = new Set();
+  const starts = isObject(state?.starts) ? Object.values(state.starts) : [];
+  for (const item of starts) {
+    if (!isObject(item)) continue;
+    if (item.task && item.worker) trackedStarts.add(`${item.task}/${item.worker}`);
+    if (item.state === 'new' || item.state === 'launching') count++;
+  }
+  const tasksDir = path.join(boxRoot, 'tasks');
+  let taskEntries;
+  try {
+    taskEntries = fs.readdirSync(tasksDir, { withFileTypes: true });
+  } catch {
+    return count;
+  }
+  for (const entry of taskEntries) {
+    if (!entry.isDirectory()) continue;
+    const taskDir = path.join(tasksDir, entry.name);
+    if (isTaskClosed(path.join(taskDir, 'status.md'))) continue;
+    const workersDir = path.join(taskDir, 'workers');
+    let workerFiles;
+    try {
+      workerFiles = fs.readdirSync(workersDir);
+    } catch {
+      continue;
+    }
+    const startMatch = workerFiles.find((f) => /^W\d{1,3}-start\.md$/i.test(f));
+    if (!startMatch) continue;
+    const workerId = startMatch.replace(/-start\.md$/i, '').toUpperCase();
+    if (trackedStarts.has(`${entry.name}/${workerId}`)) continue;
+    if (fs.existsSync(path.join(workersDir, `${workerId}.run.json`))) continue;
+    count++;
+  }
+  return count;
+}
+
+function isTaskClosed(statusFile) {
+  try {
+    const st = fs.statSync(statusFile, { throwIfNoEntry: false });
+    if (!st?.isFile() || st.size > MAX_LOCK_BYTES) return false;
+    const text = stripBom(fs.readFileSync(statusFile, 'utf8'));
+    const m = /^\s*(?:[-*+]\s+)?\*\*Current state:?\*\*:?\s*(.*)$/im.exec(text);
+    if (!m) return false;
+    const stateWord = m[1].trim().split(/[\s.(]/)[0].toUpperCase();
+    return /^(DONE|CANCELL?ED|COMPLETED?|NO_CLAUDE_DISPATCH)(_|$)/.test(stateWord);
+  } catch {
+    return false;
+  }
+}
+
+function bumpQueuedStartRequests(boxRoot, nowMs) {
+  const tasksDir = path.join(boxRoot, 'tasks');
+  let taskEntries;
+  try {
+    taskEntries = fs.readdirSync(tasksDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const stamp = formatStartStamp(nowMs);
+  for (const entry of taskEntries) {
+    if (!entry.isDirectory()) continue;
+    const taskDir = path.join(tasksDir, entry.name);
+    if (isTaskClosed(path.join(taskDir, 'status.md'))) continue;
+    const workersDir = path.join(taskDir, 'workers');
+    let workerFiles;
+    try {
+      workerFiles = fs.readdirSync(workersDir);
+    } catch {
+      continue;
+    }
+    for (const file of workerFiles) {
+      if (!/^W\d{1,3}-start\.md$/i.test(file)) continue;
+      const workerId = file.replace(/-start\.md$/i, '').toUpperCase();
+      if (fs.existsSync(path.join(workersDir, `${workerId}.run.json`))) continue;
+      const full = path.join(workersDir, file);
+      try {
+        const text = fs.readFileSync(full, 'utf8');
+        const next = text.includes('- **Requested:**')
+          ? text.replace(/^-\s*\*\*Requested:\*\*.*$/m, `- **Requested:** ${stamp}`)
+          : `${text.trimEnd()}\n- **Requested:** ${stamp}\n`;
+        if (next !== text) writeAtomicBuffer(full, Buffer.from(next, 'utf8'));
+      } catch {
+        // Skip unreadable start request.
+      }
+    }
+  }
+}
+
+function formatStartStamp(ms) {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function firstText(...values) {
