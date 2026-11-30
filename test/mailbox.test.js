@@ -668,3 +668,32 @@ test('relay run files with started, finished and models are read', (t) => {
   assert.equal(w2.model, 'claude-sonnet-5-5');
   assert.equal(w2.finishedAt, null);
 });
+
+test('QUEUED tasks derive IN_PROGRESS, IN_REVIEW, and BLOCKED with startError from relay starts', (t) => {
+  const root = tempMailbox(t);
+  write(root, 'tasks/T-1/status.md', '**Current state:** QUEUED\n');
+  write(root, 'tasks/T-2/status.md', '**Current state:** QUEUED\n');
+  write(root, 'tasks/T-2/workers/W1.run.json', JSON.stringify({ state: 'completed', tool: 'codex' }));
+  write(root, 'tasks/T-2/workers/W1-report.md', '# W1 report\n## 2026-10-12 10:00 — Done\nFinished.\n');
+  write(root, 'tasks/T-3/status.md', '**Current state:** QUEUED\n');
+  write(root, '.relay/state.json', JSON.stringify({
+    starts: {
+      'T-1/W1': { task: 'T-1', worker: 'W1', state: 'launching', tool: 'claude' },
+      'T-2/W1': { task: 'T-2', worker: 'W1', state: 'completed', tool: 'codex' },
+      'T-3/W1': { task: 'T-3', worker: 'W1', state: 'refused', message: 'Worker crashed on startup' },
+    },
+  }));
+
+  const snippetsPoll = createMailboxSource({ root, settings: { content: 'snippets' } }).poll();
+  const byId = Object.fromEntries(snippetsPoll.tasks.map((task) => [task.id, task]));
+  assert.equal(byId['T-1'].state, 'IN_PROGRESS');
+  assert.equal(byId['T-2'].state, 'IN_REVIEW');
+  assert.ok(byId['T-2'].attention.includes('review'));
+  assert.equal(byId['T-3'].state, 'BLOCKED');
+  assert.equal(byId['T-3'].startError, 'Worker crashed on startup');
+
+  const maskedPoll = createMailboxSource({ root, settings: { content: 'none' } }).poll();
+  const masked3 = maskedPoll.tasks.find((task) => task.id === 'T-3');
+  assert.equal(masked3.state, 'BLOCKED');
+  assert.equal(masked3.startError, undefined);
+});

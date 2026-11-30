@@ -111,9 +111,11 @@ export function createMailboxSource({ root = null, settings = null, now = Date.n
       next.set(task.id, keep ? prev : readTask(task));
     }
     reads = next;
+    const relayState = relayFiles.get(path.join(root, '.relay', 'state.json'), readJson);
+    const startsSig = relayState?.starts ? JSON.stringify(relayState.starts) : '';
     const hide = settings?.content === 'none';
-    if (!built || files.changed || listChanged || built.hide !== hide) {
-      built = { ...buildState(rootDocs, [...reads.values()], hide), hide };
+    if (!built || files.changed || listChanged || built.hide !== hide || built.startsSig !== startsSig) {
+      built = { ...buildState(rootDocs, [...reads.values()], hide, relayState?.starts), hide, startsSig };
     }
     const notes = [];
     for (const file of noteFiles) {
@@ -320,16 +322,16 @@ export function parseStamp(text) {
 
 // ---- building the state ----
 
-function buildState(rootDocs, taskReads, hide) {
+function buildState(rootDocs, taskReads, hide, starts = null) {
   const events = [];
   for (const { file, dir, doc } of rootDocs) addEvents(events, doc, dir, null, file, hide);
-  const tasks = taskReads.map((read) => buildTask(read, events, hide));
+  const tasks = taskReads.map((read) => buildTask(read, events, hide, starts));
   const order = events.map((event, i) => [event, i]);
   order.sort(([a, i], [b, j]) => b.at - a.at || j - i);
   return { tasks, events: order.slice(0, MAX_EVENTS).map(([event]) => event) };
 }
 
-function buildTask({ id, docs, workers }, events, hide) {
+function buildTask({ id, docs, workers }, events, hide, starts = null) {
   const base = `tasks/${id}/`;
   let updatedAt = null;
   for (const [file, dir] of TASK_FILES) {
@@ -340,13 +342,16 @@ function buildTask({ id, docs, workers }, events, hide) {
     addEvents(events, worker.report, 'up', id, `${base}workers/${worker.id}-report.md`, hide);
     updatedAt = later(later(updatedAt, newestIn(worker.report)), worker.run?.mtimeMs ?? null);
   }
-  const state = docs['status.md']?.state ?? null;
+  const rawState = docs['status.md']?.state ?? null;
+  const startRec = starts && typeof starts === 'object' ? starts[`${id}/W1`] : null;
+  const derived = deriveQueuedState(rawState, workers, startRec, hide);
   return {
     id,
     title: taskTitle(id, docs['assignment.md'], hide),
-    state,
+    state: derived.state,
+    ...(derived.startError ? { startError: derived.startError } : {}),
     updatedAt,
-    attention: attentionFor(state, docs),
+    attention: attentionFor(derived.state, docs, workers),
     workers: workers.map(({ id: workerId, run }) => ({
       id: workerId,
       state: run?.state ?? null,
@@ -358,6 +363,24 @@ function buildTask({ id, docs, workers }, events, hide) {
       sessionId: run?.sessionId ?? null,
     })),
   };
+}
+
+function deriveQueuedState(rawState, workers, startRec, hide) {
+  if (rawState !== 'QUEUED') return { state: rawState, startError: null };
+  const runs = workers.map((w) => w.run).filter(Boolean);
+  const startMsg = !hide && typeof startRec?.message === 'string' && startRec.message.trim()
+    ? shortText(startRec.message, MAX_NOTE)
+    : null;
+  if (runs.some((r) => /^(running|launching)$/i.test(String(r.state || ''))) || startRec?.state === 'launching') {
+    return { state: 'IN_PROGRESS', startError: null };
+  }
+  if (runs.some((r) => /^(failed|error)$/i.test(String(r.state || ''))) || startRec?.state === 'refused') {
+    return { state: 'BLOCKED', startError: startMsg };
+  }
+  if (runs.length > 0 && runs.every((r) => /^(completed|done|finished)$/i.test(String(r.state || '')))) {
+    return { state: 'IN_REVIEW', startError: null };
+  }
+  return { state: 'QUEUED', startError: null };
 }
 
 function addEvents(events, doc, dir, taskId, file, hide) {
@@ -373,12 +396,20 @@ function taskTitle(id, assignment, hide) {
   return clip(heading.text, MAX_TITLE) || id;
 }
 
-function attentionFor(state, docs) {
+function attentionFor(state, docs, workers = []) {
   if (isClosed(state)) return [];
   const attention = [];
   if (hasOpenQuestion(docs['questions.md'], docs['answers.md'])) attention.push('question');
   if (state === 'IN_REVIEW') {
-    const handoff = latestEntry(docs['handoff.md']);
+    let handoff = latestEntry(docs['handoff.md']);
+    for (const w of workers) {
+      if (/^(completed|done|finished)$/i.test(String(w.run?.state || '')) && !w.run?.finishedAt) {
+        handoff = later(handoff, w.run?.mtimeMs ?? null);
+      } else if (/^(completed|done|finished)$/i.test(String(w.run?.state || ''))) {
+        handoff = later(handoff, w.run?.finishedAt ?? w.run?.mtimeMs ?? null);
+      }
+      handoff = later(handoff, latestEntry(w.report));
+    }
     const review = latestEntry(docs['review.md']);
     if (handoff !== null && (review === null || handoff > review)) attention.push('review');
   }

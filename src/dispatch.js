@@ -1,5 +1,6 @@
 // Dispatch task: creates, reads, edits, updates state, and deletes tasks in a relay mailbox (opt-in).
 // Zero external dependencies; uses atomic temp-file + fsync + rename inside the task folder.
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { parseStamp, readHqProjects } from './sources/mailbox.js';
 export const DISPATCH_TOOLS = Object.freeze(['codex', 'claude', 'antigravity', 'grok']);
 export const DISPATCH_PRIORITIES = Object.freeze(['1', '2', '3', '4', '5']);
 export const DISPATCH_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
-export const DISPATCH_STATES = Object.freeze(['NEW', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW', 'DONE', 'CANCELLED']);
+export const DISPATCH_STATES = Object.freeze(['NEW', 'QUEUED', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW', 'DONE', 'CANCELLED']);
 
 export const DISPATCH_MESSAGES = Object.freeze({
   off: 'The Dispatch Task button is off in Settings.',
@@ -26,9 +27,11 @@ export const DISPATCH_MESSAGES = Object.freeze({
   badModel: 'That model name is not valid.',
   badEffort: 'Pick a valid effort level.',
   badRepo: 'That repository folder path is too long or not valid.',
+  badGitRepo: 'Pick a local Git repository folder that already has at least one commit so the worker can create a worktree.',
   badTaskId: 'That task id is not valid.',
   notFound: 'That task could not be found.',
   badState: 'Pick a valid task state.',
+  badBatch: 'Pick between 1 and 200 tasks to delete.',
   rateLimit: 'Too many tasks dispatched in one minute. Wait a moment and try again.',
   tooMany: 'Too many tasks were dispatched today in this mailbox.',
   writeFailed: 'Pleni could not write the task file to the mailbox.',
@@ -37,13 +40,17 @@ export const DISPATCH_MESSAGES = Object.freeze({
 
 const WINDOW_MS = 60_000;
 const MAX_PER_MINUTE = 20;
+const MAX_BATCH_DELETE = 200;
 const MAX_TITLE = 120;
 const MAX_INSTRUCTIONS = 32768;
 const MAX_WORKER = 80;
 const MAX_REPO_FOLDER = 500;
 const MAX_TASK_DOC_BYTES = 512 * 1024;
+const MAX_LOG_CHARS = 8000;
 const MAX_RUN_BYTES = 64 * 1024;
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$/;
+const REPO_LEAF = /^[A-Za-z0-9._-]{1,100}$/;
+const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 const RUN_FILE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,120})\.run\.json$/;
 const STATE_LINE = /^\s*(?:[-*+]\s+)?\*\*Current state:?\*\*:?\s*(.*)$/is;
@@ -90,7 +97,7 @@ export function listMailboxes({ settings, roots, platform = process.platform } =
 }
 
 // Creates a stateful dispatcher with a 20-dispatches-per-60s rate limit and task lifecycle tools.
-export function createTaskDispatcher({ now = Date.now, platform = process.platform } = {}) {
+export function createTaskDispatcher({ now = Date.now, platform = process.platform, readHeadSha = null } = {}) {
   const times = [];
 
   function resolveTaskDir({ settings, roots, box, id } = {}) {
@@ -128,6 +135,16 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
 
     if (!looksLikeMailbox(target.root)) return fail(409, DISPATCH_MESSAGES.badMailbox);
 
+    const relaySettings = readRealJson(path.join(target.root, 'bin', 'relay-settings.json'));
+    const coordinator = readRealJson(path.join(target.root, '.relay', 'coordinator.json'));
+    const hasCoordinator = Boolean(coordinator && typeof coordinator.session_id === 'string' && coordinator.session_id.trim());
+    const canStageWorker = input?.spawnWorker !== false && relaySettings?.start_requests === true && !hasCoordinator && Boolean(clean.repoFolder);
+    let workerPlan = null;
+    if (canStageWorker) {
+      workerPlan = planWorkerStart(target.root, relaySettings, clean.repoFolder, platform, readHeadSha);
+      if (!workerPlan.ok) return workerPlan;
+    }
+
     const tasksDir = path.join(target.root, 'tasks');
     try {
       fs.mkdirSync(tasksDir, { recursive: true });
@@ -148,7 +165,7 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
       workerType: clean.workerType,
       model: clean.model,
       effort: clean.effort,
-      repoFolder: clean.repoFolder,
+      repoFolder: workerPlan ? workerPlan.repoFolder : clean.repoFolder,
       instructions: clean.instructions,
     });
 
@@ -157,6 +174,16 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
     try {
       writeSynced(temp, markdown);
       renameWithRetry(temp, targetFile);
+      if (workerPlan) {
+        const workersDir = path.join(taskDir, 'workers');
+        fs.mkdirSync(workersDir, { recursive: true });
+        const statusMd = `# Status — ${taskId}\n\n**Current state:** QUEUED\n\n## Log (append at bottom)\n\n### ${stamp} — QUEUED\n- Dispatched from Pleni with worker W1 queued for the relay.\n`;
+        const briefMd = buildWorkerBrief({ taskId, targetRoot: target.root, worktreeDir: path.join(workerPlan.worktreesDir, taskId, workerPlan.repoName), repoFolder: workerPlan.repoFolder, headSha: workerPlan.headSha, clean });
+        const startMd = buildWorkerStart({ taskId, stampSec: formatStampSeconds(t), clean });
+        if (!writeAtomicInTask(taskDir, '.status', 'status.md', statusMd)) throw new Error('status');
+        if (!writeAtomicInTask(workersDir, '.brief', 'W1-brief.md', briefMd)) throw new Error('brief');
+        if (!writeAtomicInTask(workersDir, '.start', 'W1-start.md', startMd)) throw new Error('start');
+      }
     } catch {
       cleanupFailedWrite(temp, taskDir);
       return fail(500, DISPATCH_MESSAGES.writeFailed);
@@ -169,6 +196,7 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
       box: target.id,
       boxName: target.name,
       file: `tasks/${taskId}/assignment.md`,
+      workerStaged: Boolean(workerPlan),
     };
   }
 
@@ -184,6 +212,13 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
     const parsed = parseAssignment(assignmentRaw, id);
     const state = parseStatusState(statusRaw);
     const workers = readWorkers(taskDir);
+    const relayState = readRealJson(path.join(target.root, '.relay', 'state.json'));
+    const startRec = relayState?.starts && typeof relayState.starts === 'object' ? relayState.starts[`${id}/W1`] : null;
+    const startState = typeof startRec?.state === 'string' ? startRec.state : null;
+    const startError = startState === 'refused' && typeof startRec?.message === 'string' ? startRec.message.trim() : '';
+    const workerReport = readTaskText(path.join(taskDir, 'workers', 'W1-report.md'));
+    const rawLog = readTaskText(path.join(taskDir, 'workers', 'W1.log'));
+    const workerLog = rawLog.length > MAX_LOG_CHARS ? rawLog.slice(-MAX_LOG_CHARS) : rawLog;
 
     return {
       ok: true,
@@ -193,6 +228,8 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
         boxName: target.name,
         title: parsed.title,
         state,
+        startState,
+        startError,
         priority: parsed.priority,
         tool: parsed.tool,
         workerType: parsed.workerType,
@@ -204,6 +241,8 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
         statusRaw,
         questionsRaw,
         handoffRaw,
+        workerReport,
+        workerLog,
         workers,
       },
     };
@@ -284,7 +323,139 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
     return { ok: true, id, box: target.id };
   }
 
-  return { dispatch, readTask, updateTask, setTaskState, deleteTask };
+  function deleteTasks({ settings, roots, tasks } = {}) {
+    if (!Array.isArray(tasks) || tasks.length === 0 || tasks.length > MAX_BATCH_DELETE) {
+      return fail(400, DISPATCH_MESSAGES.badBatch);
+    }
+    const deleted = [];
+    const failed = [];
+    for (const item of tasks) {
+      if (!item || typeof item !== 'object') {
+        failed.push({ box: '', id: '', error: DISPATCH_MESSAGES.badTaskId });
+        continue;
+      }
+      const res = deleteTask({ settings, roots, box: item.box, id: item.id });
+      if (res.ok) deleted.push({ box: res.box, id: res.id });
+      else failed.push({ box: typeof item.box === 'string' ? item.box : '', id: typeof item.id === 'string' ? item.id : '', error: res.error });
+    }
+    if (!deleted.length && failed.length) {
+      return fail(404, failed[0].error || DISPATCH_MESSAGES.notFound);
+    }
+    return { ok: true, deletedCount: deleted.length, deleted, failed };
+  }
+
+  return { dispatch, readTask, updateTask, setTaskState, deleteTask, deleteTasks };
+}
+
+function planWorkerStart(targetRoot, relaySettings, repoFolder, platform, readHeadSha) {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const trimmed = String(repoFolder || '').trim();
+  if (!trimmed || !p.isAbsolute(trimmed)) return fail(400, DISPATCH_MESSAGES.badGitRepo);
+  const resolved = p.resolve(trimmed).replace(/[\\/]+$/, '');
+  if (!statRealDir(resolved)) return fail(409, DISPATCH_MESSAGES.badGitRepo);
+  const repoName = p.basename(resolved);
+  if (!REPO_LEAF.test(repoName) || /^\.+$/.test(repoName)) return fail(400, DISPATCH_MESSAGES.badGitRepo);
+  const sha = typeof readHeadSha === 'function' ? readHeadSha(resolved) : gitHeadSha(resolved);
+  if (!sha || !GIT_SHA.test(sha)) return fail(409, DISPATCH_MESSAGES.badGitRepo);
+  const rawWt = typeof relaySettings.worktrees_dir === 'string' && relaySettings.worktrees_dir.trim()
+    ? relaySettings.worktrees_dir.trim()
+    : relaySettings.projects_dir && typeof relaySettings.projects_dir === 'string' && relaySettings.projects_dir.trim()
+      ? p.join(relaySettings.projects_dir.trim(), '_worktrees', 'claude')
+      : p.join(p.dirname(p.dirname(targetRoot)), '_worktrees', 'claude');
+  return { ok: true, repoFolder: resolved, repoName, headSha: sha, worktreesDir: p.resolve(rawWt) };
+}
+
+function gitHeadSha(repoDir) {
+  try {
+    return execFileSync('git', ['-C', repoDir, 'rev-parse', '--verify', 'HEAD'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function formatStampSeconds(timeMs) {
+  const d = new Date(timeMs);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function normalizeStartEffort(tool, effort) {
+  const e = String(effort || '').trim().toLowerCase();
+  if (!e) return 'high';
+  if (e === 'minimal') return 'low';
+  if (e === 'ultra') return 'xhigh';
+  if (tool !== 'claude' && e === 'max') return 'xhigh';
+  return e;
+}
+
+function normalizeStartModel(tool, model) {
+  const m = String(model || '').trim();
+  if (!m) return '';
+  if (tool !== 'claude' && /^(claude|opus|sonnet|haiku|fable)/i.test(m)) return '';
+  return m;
+}
+
+function buildWorkerBrief({ taskId, targetRoot, worktreeDir, repoFolder, headSha, clean }) {
+  const workerType = /review/i.test(clean.workerType) ? 'read-only review' : 'implementation';
+  const effort = normalizeStartEffort(clean.tool, clean.effort);
+  const model = normalizeStartModel(clean.tool, clean.model) || 'default';
+  const isReview = workerType === 'read-only review';
+  return [
+    `# Worker brief — ${taskId} / W1   (owner: coordinator)`,
+    '',
+    'You are a **worker** session dispatched through Pleni.',
+    '',
+    `- **Type:** ${workerType}`,
+    `- **Worktree (your only working directory):** ${worktreeDir}`,
+    `- **Repo folder:** ${repoFolder}`,
+    `- **Branch:** claude/${taskId}`,
+    `- **Base commit:** ${headSha}`,
+    `- **Model and effort:** ${model}, ${effort}   (why: chosen when the task was dispatched)`,
+    `- **Tool:** ${clean.tool}`,
+    ...(clean.workerType ? [`- **Worker type:** ${clean.workerType}`] : []),
+    '',
+    '## Read first',
+    `- \`${targetRoot}\\tasks\\${taskId}\\assignment.md\``,
+    '',
+    '## Do',
+    `1. Complete the task instructions for "${clean.title}".`,
+    '',
+    clean.instructions,
+    '',
+    '## Do not',
+    '- Edit files outside your worktree.',
+    '- Push, merge, rebase, tag, or touch other branches or worktrees.',
+    '- Add dependencies or install packages unless explicitly asked.',
+    '',
+    '## When finished',
+    ...(isReview ? [] : [`- Commit locally on the branch: \`${taskId}: ${clean.title}\``]),
+    `- Write \`${targetRoot}\\tasks\\${taskId}\\workers\\W1-report.md\` with what you did and checked. Stop.`,
+    '',
+  ].join('\n');
+}
+
+function buildWorkerStart({ taskId, stampSec, clean }) {
+  const startType = /review/i.test(clean.workerType) ? 'review' : 'implementation';
+  const effort = normalizeStartEffort(clean.tool, clean.effort);
+  const model = normalizeStartModel(clean.tool, clean.model);
+  return [
+    `# Start request - ${taskId} / W1   (owner: coordinator)`,
+    '',
+    'The relay starts this worker automatically.',
+    '',
+    `- **Tool:** ${clean.tool}`,
+    `- **Type:** ${startType}`,
+    '- **Budget USD:** 3',
+    `- **Model:**${model ? ` ${model}` : ''}`,
+    `- **Effort:** ${effort}`,
+    '- **New worktree:** yes',
+    `- **Requested:** ${stampSec}`,
+    '',
+  ].join('\n');
 }
 
 function validateInput(input) {
