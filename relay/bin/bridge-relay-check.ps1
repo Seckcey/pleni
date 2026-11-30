@@ -4212,6 +4212,48 @@ try {
             Check (-not $leak) "a dummy key's text was written to: $leak"
         }
     }
+
+    Invoke-Scenario '41 spawn-worker handles mailbox and worktree paths with spaces and a comma' {
+        $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $git) { throw 'git.exe not found: worktree path check needs Git' }
+        $spaceBase = Join-Path $Base 'Ada, LLC - Projects'
+        $reposDir = Join-Path $spaceBase 'repos'
+        $repoMain = Join-Path $reposDir 'demo-app'
+        $mbRoot = Join-Path $spaceBase 'mailboxes\antigravity'
+        $task = 'T-20261130-01-path'
+        $workers = Join-Path $mbRoot "tasks\$task\workers"
+        $wtRoot = Join-Path $reposDir '_worktrees\claude'
+        $wt = Join-Path $wtRoot "$task\demo-app"
+        $stubDir = Join-Path $spaceBase 'stub'
+        $cfgDir = Join-Path $spaceBase 'cfg'
+        foreach ($d in @((Join-Path $mbRoot 'bin'), $workers, $wtRoot, $stubDir, $cfgDir)) {
+            New-Item -ItemType Directory -Path $d -Force | Out-Null
+        }
+        $spawnCopy = Join-Path $mbRoot 'bin\spawn-worker.ps1'
+        Copy-Item -LiteralPath $SpawnWorker -Destination $spawnCopy
+        $sha = Initialize-GitRepo $repoMain
+        Check ([bool]$sha) 'git repo init failed for Scenario 41'
+        Set-WorkerSettings @{ mb = $mbRoot; wtroot = $wtRoot } @{
+            projects_dir = $reposDir
+            worker_tools = @('claude', 'antigravity')
+            antigravity_exe = $StubAgy
+        }
+        $briefPath = Join-Path $workers 'W1-brief.md'
+        $briefText = "# Worker brief - $task / W1   (owner: coordinator)`r`n`r`n" +
+            "- **Type:** implementation`r`n" +
+            "- **Worktree (your only working directory):** $wt`r`n" +
+            "- **Repo folder:** $repoMain`r`n" +
+            "- **Branch:** claude/$task`r`n" +
+            "- **Base commit:** $sha`r`n" +
+            "- **Tool:** antigravity`r`n`r`n## Do`r`n1. Synthetic check.`r`n"
+        Write-Text $briefPath $briefText
+        $fxSpace = @{ mb = $mbRoot; dir = $spaceBase; task = $task; workers = $workers; wtroot = $wtRoot; wt = $wt; spawn = $spawnCopy; stub = $stubDir; cfg = $cfgDir }
+        $r = Invoke-Spawn $fxSpace @('-Worker', 'W1', '-Tool', 'antigravity', '-NewWorktree', '-Effort', 'high')
+        Check ($r.code -eq 0 -and (Test-Said $r.out 'Made the worktree')) "spawn-worker failed in space/comma path (exit $($r.code)): $(Get-Tail $r.out)"
+        Check (Wait-Until { $s = Get-RunJson $fxSpace 'W1'; [bool]($s -and $s.state -and $s.state -ne 'running') } 60) 'Scenario 41 worker did not finish'
+        $s41 = Get-RunJson $fxSpace 'W1'
+        Check ($s41 -and $s41.state -eq 'finished' -and $s41.worktree -eq $wt) "W1.run.json did not finish cleanly with space/comma worktree (state '$($s41.state)', wt '$($s41.worktree)')"
+    }
 } catch {
     $script:Fail++
     Write-Host ('FAIL harness: ' + $_.Exception.Message)

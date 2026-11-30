@@ -36,6 +36,7 @@ const MAX_LOCK_BYTES = 64 * 1024;
 const MAX_ALERT_BYTES = 64 * 1024;
 const MAX_ALERT_CHARS = 300;
 const START_SETTLE_MS = 300;
+const START_WAIT_MS = 8_000;
 const RELAY_COMMAND_TIMEOUT_MS = 45_000;
 
 const MESSAGES = Object.freeze({
@@ -139,6 +140,7 @@ export function createWorkspace({
       const codex = readJson(path.join(box.root, '.relay', 'codex.json'), MAX_JSON_BYTES);
       const lastAlert = readLastAlertLine(path.join(box.root, '.relay', 'alerts.md'));
       const health = boxHealth(state, lastAlert);
+      const hasCoord = isObject(coord);
       return {
         id: box.id,
         name: box.name,
@@ -147,8 +149,8 @@ export function createWorkspace({
         pid: lock.pid,
         halted: health.halted,
         haltReason: health.haltReason,
-        pending: countBoxPending(box.root, state, health.pending),
-        coordinator: isObject(coord),
+        pending: countBoxPending(box.root, state, hasCoord ? health.pending : 0),
+        coordinator: hasCoord,
         planner: isObject(codex),
       };
     });
@@ -171,21 +173,21 @@ export function createWorkspace({
     const childEnv = stripApiKeys(env);
     let spawned = 0;
     const startedBoxes = [];
-    const freshBoxes = [];
     let hasLiveChild = false;
     for (const box of boxes) {
       if (readLockStatus(box.root).running) continue;
-      const hadState = fs.existsSync(path.join(box.root, '.relay', 'state.json'));
       const script = path.join(box.root, 'bin', 'bridge-relay.ps1');
       let child = null;
       try {
+        // Windows PowerShell 5.1 exits immediately when launched detached without a console buffer,
+        // so keep detached false with windowsHide true (CREATE_NO_WINDOW) and unref the handle.
         child = spawn(
           psExe,
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Start', '-DebounceSeconds', '3', '-PollSeconds', '4'],
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Start', '-DebounceSeconds', '3', '-PollSeconds', '4'],
           {
             cwd: box.root,
             env: childEnv,
-            detached: true,
+            detached: false,
             stdio: 'ignore',
             windowsHide: true,
           },
@@ -197,7 +199,6 @@ export function createWorkspace({
       spawned++;
       if (toPid(child.pid) && processAlive(child.pid)) hasLiveChild = true;
       startedBoxes.push(box);
-      if (!hadState) freshBoxes.push(box);
       tracked.add(child);
       child.once?.('exit', () => tracked.delete(child));
       child.once?.('close', () => tracked.delete(child));
@@ -206,7 +207,7 @@ export function createWorkspace({
     }
     if (spawned > 0) {
       if (hasLiveChild) {
-        const deadline = now() + 3000;
+        const deadline = now() + START_WAIT_MS;
         while (now() < deadline) {
           const allReady = startedBoxes.every(
             (box) => readLockStatus(box.root).running && fs.existsSync(path.join(box.root, '.relay', 'state.json')),
@@ -214,12 +215,21 @@ export function createWorkspace({
           if (allReady) break;
           await delay(150, now);
         }
-        for (const box of freshBoxes) bumpQueuedStartRequests(box.root, now());
+        for (const box of boxes) {
+          const stateFile = path.join(box.root, '.relay', 'state.json');
+          if (!fs.existsSync(stateFile)) continue;
+          const boxState = readJson(stateFile, MAX_JSON_BYTES);
+          bumpQueuedStartRequests(box.root, boxState, now());
+        }
       } else {
         await delay(START_SETTLE_MS, now);
       }
     }
-    return status(settings);
+    const result = status(settings);
+    if (hasLiveChild && !result.running) {
+      result.message = 'The relay stopped right after starting. Restart Pleni if you just updated it, then try Start relay again.';
+    }
+    return result;
   }
 
   async function stop(settings) {
@@ -496,8 +506,10 @@ function countBoxPending(boxRoot, state, noteCount) {
   const starts = isObject(state?.starts) ? Object.values(state.starts) : [];
   for (const item of starts) {
     if (!isObject(item)) continue;
-    if (item.task && item.worker) trackedStarts.add(`${item.task}/${item.worker}`);
     if (item.state === 'new' || item.state === 'launching') count++;
+    if (item.task && item.worker && item.state !== 'known') {
+      trackedStarts.add(`${item.task}/${item.worker}`);
+    }
   }
   const tasksDir = path.join(boxRoot, 'tasks');
   let taskEntries;
@@ -541,7 +553,7 @@ function isTaskClosed(statusFile) {
   }
 }
 
-function bumpQueuedStartRequests(boxRoot, nowMs) {
+function bumpQueuedStartRequests(boxRoot, state, nowMs) {
   const tasksDir = path.join(boxRoot, 'tasks');
   let taskEntries;
   try {
@@ -565,12 +577,16 @@ function bumpQueuedStartRequests(boxRoot, nowMs) {
       if (!/^W\d{1,3}-start\.md$/i.test(file)) continue;
       const workerId = file.replace(/-start\.md$/i, '').toUpperCase();
       if (fs.existsSync(path.join(workersDir, `${workerId}.run.json`))) continue;
+      const rec = isObject(state?.starts) ? state.starts[`${entry.name}/${workerId}`] : null;
+      if (isObject(rec) && rec.state !== 'known') continue;
       const full = path.join(workersDir, file);
       try {
         const text = fs.readFileSync(full, 'utf8');
-        const next = text.includes('- **Requested:**')
-          ? text.replace(/^-\s*\*\*Requested:\*\*.*$/m, `- **Requested:** ${stamp}`)
-          : `${text.trimEnd()}\n- **Requested:** ${stamp}\n`;
+        const applyStamp = (s) => (text.includes('- **Requested:**')
+          ? text.replace(/^-\s*\*\*Requested:\*\*.*$/m, `- **Requested:** ${s}`)
+          : `${text.trimEnd()}\n- **Requested:** ${s}\n`);
+        let next = applyStamp(stamp);
+        if (next === text) next = applyStamp(formatStartStamp(nowMs + 1000));
         if (next !== text) writeAtomicBuffer(full, Buffer.from(next, 'utf8'));
       } catch {
         // Skip unreadable start request.

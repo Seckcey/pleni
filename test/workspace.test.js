@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,8 +11,27 @@ const RELAY_SRC_DIR = fileURLToPath(new URL('../relay', import.meta.url));
 
 function tempDir(t, prefix = 'pleni-workspace-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 }));
   return dir;
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function waitForPidsExit(pids, timeoutMs = 5000) {
+  const list = pids.filter((pid) => Number.isInteger(pid) && pid > 0);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (list.every((pid) => !isPidAlive(pid))) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 test('stripApiKeys removes all 8 API billing env keys case-insensitively and preserves normal vars', () => {
@@ -292,6 +312,10 @@ test('createWorkspace enforces Windows PowerShell checks and strips API keys on 
   await winWs.start();
   assert.equal(spawnCalls.length, 5);
   for (const call of spawnCalls) {
+    assert.equal(call.args.includes('-NonInteractive'), true);
+    assert.equal(call.options.detached, false);
+    assert.equal(call.options.stdio, 'ignore');
+    assert.equal(call.options.windowsHide, true);
     assert.equal('OPENAI_API_KEY' in call.options.env, false);
     assert.equal('ANTHROPIC_API_KEY' in call.options.env, false);
     assert.equal('XAI_API_KEY' in call.options.env, false);
@@ -311,9 +335,13 @@ test('status counts waiting starts and unstarted open W*-start files in pending 
   const claudeDir = path.join(dir, 'claude');
   fs.mkdirSync(path.join(claudeDir, '.relay'), { recursive: true });
   fs.writeFileSync(path.join(claudeDir, '.relay', 'state.json'), JSON.stringify({
+    notes: {
+      'n-1': { state: 'pending' },
+    },
     starts: {
       'T-1/W1': { task: 'T-1', worker: 'W1', state: 'launching' },
       'T-2/W1': { task: 'T-2', worker: 'W1', state: 'completed' },
+      'T-5/W1': { task: 'T-5', worker: 'W1', state: 'known' },
     },
   }));
 
@@ -322,6 +350,7 @@ test('status counts waiting starts and unstarted open W*-start files in pending 
     ['T-2', 'IN_REVIEW', false],
     ['T-3', 'QUEUED', true],
     ['T-4', 'DONE', true],
+    ['T-5', 'QUEUED', true],
   ]) {
     const tDir = path.join(claudeDir, 'tasks', id, 'workers');
     fs.mkdirSync(tDir, { recursive: true });
@@ -329,7 +358,144 @@ test('status counts waiting starts and unstarted open W*-start files in pending 
     if (addStart) fs.writeFileSync(path.join(tDir, 'W1-start.md'), '# Start\n');
   }
 
+  // Without a coordinator enrolled, undeliverable state.notes are ignored; known starts still count.
   const st = ws.status();
   const claudeBox = st.boxes.find((b) => b.id === 'claude');
-  assert.equal(claudeBox.pending, 2);
+  assert.equal(claudeBox.pending, 3);
+
+  // With a coordinator enrolled, state.notes pending items also count.
+  fs.writeFileSync(path.join(claudeDir, '.relay', 'coordinator.json'), JSON.stringify({ session_id: 's-1' }));
+  const stWithCoord = ws.status();
+  assert.equal(stWithCoord.boxes.find((b) => b.id === 'claude').pending, 4);
+});
+
+test('createWorkspace.start launches live Windows PowerShell relays, bumps known start requests, and stops cleanly', { skip: process.platform !== 'win32' }, async (t) => {
+  const root = tempDir(t, 'pleni-ada, llc - projects-');
+  const dir = path.join(root, 'mailboxes');
+  const projectsDir = path.join(root, 'repos');
+  fs.mkdirSync(projectsDir, { recursive: true });
+
+  const ws = createWorkspace({ dir, relaySrcDir: RELAY_SRC_DIR, projectsDir, platform: 'win32' });
+  t.after(async () => {
+    try {
+      await ws.stop();
+    } catch {
+      // Best-effort shutdown before temp dir cleanup.
+    }
+    ws.close();
+  });
+  ws.ensure();
+
+  // Seed a pre-existing baseline state where T-20261130-01-smoke/W1 was recorded as known.
+  const agyDir = path.join(dir, 'antigravity');
+  const wDir = path.join(agyDir, 'tasks', 'T-20261130-01-smoke', 'workers');
+  fs.mkdirSync(path.join(agyDir, '.relay'), { recursive: true });
+  fs.mkdirSync(wDir, { recursive: true });
+  const startPath = path.join(wDir, 'W1-start.md');
+  const startText = '# Start request\n- **Tool:** antigravity\n- **Type:** implementation\n- **Requested:** 2020-01-01 00:00:00\n';
+  fs.writeFileSync(startPath, startText, 'utf8');
+  fs.writeFileSync(path.join(agyDir, 'tasks', 'T-20261130-01-smoke', 'status.md'), '**Current state:** QUEUED\n', 'utf8');
+  fs.writeFileSync(path.join(agyDir, '.relay', 'state.json'), JSON.stringify({
+    starts: {
+      'T-20261130-01-smoke/W1': { task: 'T-20261130-01-smoke', worker: 'W1', state: 'known' },
+    },
+  }), 'utf8');
+
+  const started = await ws.start();
+  assert.equal(started.ok, true);
+  assert.equal(started.running, true);
+  for (const box of started.boxes) {
+    assert.equal(box.running, true, `${box.id} relay should stay running`);
+    assert.ok(Number.isInteger(box.pid) && box.pid > 0, `${box.id} should have live pid`);
+    assert.equal(fs.existsSync(path.join(dir, box.id, '.relay', 'relay.lock')), true);
+  }
+  assert.notEqual(fs.readFileSync(startPath, 'utf8'), startText, 'known W1-start.md should be bumped');
+
+  const stopped = await ws.stop();
+  assert.equal(stopped.running, false);
+  await waitForPidsExit(started.boxes.map((b) => b.pid));
+});
+
+test('spawn-worker.ps1 -NewWorktree runs a stub worker in a path with spaces and a comma', { skip: process.platform !== 'win32' }, async (t) => {
+  const root = tempDir(t, 'pleni-ada, llc - projects-');
+  const projectsDir = path.join(root, 'repos');
+  const repoDir = path.join(projectsDir, 'demo-app');
+  fs.mkdirSync(repoDir, { recursive: true });
+  execFileSync('git', ['init', repoDir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'ada@example.com'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Ada'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'index.js'), 'console.log(1);\n', 'utf8');
+  execFileSync('git', ['-C', repoDir, 'add', '.'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'], { stdio: 'ignore' });
+  const sha = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
+  const boxRoot = path.join(root, 'mailboxes', 'antigravity');
+  const wDir = path.join(boxRoot, 'tasks', 'T-20261130-02-path', 'workers');
+  fs.mkdirSync(path.join(boxRoot, 'bin'), { recursive: true });
+  fs.mkdirSync(wDir, { recursive: true });
+  for (const f of fs.readdirSync(path.join(RELAY_SRC_DIR, 'bin'))) {
+    if (f.endsWith('.ps1')) fs.copyFileSync(path.join(RELAY_SRC_DIR, 'bin', f), path.join(boxRoot, 'bin', f));
+  }
+  const stubAgy = path.join(root, 'stub-agy.js');
+  fs.writeFileSync(
+    stubAgy,
+    [
+      'console.log(JSON.stringify({ event: "init", conversation_id: "conv-path", init: { model: "gemini-2.5-pro" } }));',
+      'console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "ok" } }));',
+    ].join('\n'),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(boxRoot, 'bin', 'relay-settings.json'),
+    JSON.stringify({ projects_dir: projectsDir, worker_tools: ['antigravity'], antigravity_exe: stubAgy }, null, 2),
+    'utf8',
+  );
+  const wtDir = path.join(projectsDir, '_worktrees', 'claude', 'T-20261130-02-path', 'demo-app');
+  fs.writeFileSync(
+    path.join(wDir, 'W1-brief.md'),
+    [
+      '# Worker brief',
+      '- **Type:** implementation',
+      `- **Worktree (your only working directory):** ${wtDir}`,
+      `- **Repo folder:** ${repoDir}`,
+      '- **Branch:** claude/T-20261130-02-path',
+      `- **Base commit:** ${sha}`,
+      '- **Tool:** antigravity',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+
+  const psExe = `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+  const out = execFileSync(
+    psExe,
+    [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', path.join(boxRoot, 'bin', 'spawn-worker.ps1'),
+      '-TaskId', 'T-20261130-02-path', '-Worker', 'W1', '-Type', 'implementation',
+      '-Tool', 'antigravity', '-Effort', 'high', '-NewWorktree',
+    ],
+    { cwd: os.tmpdir(), encoding: 'utf8' },
+  );
+  assert.match(out, /Made the worktree/);
+  const runFile = path.join(wDir, 'W1.run.json');
+  const runsLedger = path.join(wDir, 'runs.md');
+  let runJson = null;
+  for (let i = 0; i < 40; i++) {
+    if (fs.existsSync(runFile) && fs.existsSync(runsLedger)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(runFile, 'utf8').replace(/^\uFEFF/, ''));
+        if (parsed.state && parsed.state !== 'running') {
+          runJson = parsed;
+          break;
+        }
+      } catch {
+        // Runner may still be finishing its write.
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  assert.ok(runJson, 'W1.run.json should reach a terminal state');
+  assert.equal(runJson.state, 'finished');
+  assert.equal(fs.realpathSync.native(runJson.worktree), fs.realpathSync.native(wtDir));
+  await waitForPidsExit([runJson.pid]);
 });

@@ -7249,8 +7249,8 @@ function relayStatusHtml() {
   const demo = !!(d.demo || (S.snap && S.snap.demo === true));
   const unsupported = d.supported === false;
   const disabled = !canControl() || demo || unsupported || !!r.acting;
-  const btn = (act, label, primary) =>
-    `<button type="button" class="btn${primary ? ' primary' : ''}" id="relay-${act === 'clearHalt' ? 'clear-halt' : act}" data-relay-act="${act}"${disabled ? ' disabled' : ''}${r.acting === act ? ' aria-busy="true"' : ''}>${esc(label)}</button>`;
+  const btn = (act, label, primary, extraDisabled = false) =>
+    `<button type="button" class="btn${primary ? ' primary' : ''}" id="relay-${act === 'clearHalt' ? 'clear-halt' : act}" data-relay-act="${act}"${disabled || extraDisabled ? ' disabled' : ''}${r.acting === act ? ' aria-busy="true"' : ''}>${esc(label)}</button>`;
   const when = isTime(d.startedAt)
     ? `Started ${agoHtml(d.startedAt)}`
     : isTime(d.updatedAt)
@@ -7259,6 +7259,9 @@ function relayStatusHtml() {
   const msg = r.msg ? `<p class="roll-msg${r.msg.bad ? ' bad' : ''}" id="relay-msg" role="status">${esc(r.msg.text)}</p>` : '<p class="roll-msg" id="relay-msg" role="status"></p>';
   const staleErr = r.error ? `<p class="note bad">Pleni could not refresh relay status. ${esc(r.error)}</p>` : '';
   const topErr = typeof d.error === 'string' && d.error ? `<p class="note bad">${esc(d.error)}</p>` : '';
+  const haltHelp = d.halted || overall === 'halted'
+    ? '<p class="note">A halt means a mailbox paused itself after 3 errors in a row or an unexpected file change. Fix the problem above, then click <b>Clear halt</b> to unpause it.</p>'
+    : '<p class="note"><b>Clear halt</b> unpauses a mailbox if it ever stops itself after repeated errors.</p>';
   return (
     `<div class="relay-head"><span class="relay-overall"><b>Relay status:</b> <span class="pill ${overallCls}">${esc(overallLabel)}</span></span>` +
     `${when ? `<span class="quiet">${when}</span>` : ''}</div>` +
@@ -7267,7 +7270,8 @@ function relayStatusHtml() {
     (demo ? '<p class="note">The demo shows made-up relay status and does not run the relay.</p>' : '') +
     (unsupported ? '<p class="note">This computer does not run Windows, so the mailbox relay cannot start here.</p>' : '') +
     `<ul class="relay-list" aria-label="Workspace mailboxes">${rows}</ul>` +
-    `<div class="roll-btns">${btn('start', r.acting === 'start' ? 'Starting…' : 'Start relay', overall === 'stopped')}${btn('stop', r.acting === 'stop' ? 'Stopping…' : 'Stop relay', false)}${btn('clearHalt', r.acting === 'clearHalt' ? 'Clearing…' : 'Clear halt', overall === 'halted')}</div>` +
+    `<div class="roll-btns">${btn('start', r.acting === 'start' ? 'Starting…' : 'Start relay', overall === 'stopped')}${btn('stop', r.acting === 'stop' ? 'Stopping…' : 'Stop relay', false)}${btn('clearHalt', r.acting === 'clearHalt' ? 'Clearing…' : 'Clear halt', overall === 'halted', !d.halted && overall !== 'halted')}</div>` +
+    haltHelp +
     msg +
     staleErr
   );
@@ -7379,7 +7383,22 @@ async function relayAction(action) {
       if (res.relay && typeof res.relay === 'object') r.data = res.relay;
       else if (res.mailboxes || res.boxes || typeof res.running === 'boolean') r.data = res;
     }
-    r.msg = { text: (res && typeof res.message === 'string' && res.message) || okText };
+    if (action === 'start') {
+      const boxList = r.data && Array.isArray(r.data.boxes) ? r.data.boxes : null;
+      const runningCount = boxList ? boxList.filter((b) => b && b.running).length : (r.data && r.data.running ? 1 : 0);
+      if (!r.data || !r.data.running || runningCount === 0) {
+        r.msg = {
+          text: (res && typeof res.message === 'string' && res.message) || 'The relay did not stay running. Restart Pleni if you just updated it, then try Start relay again.',
+          bad: true,
+        };
+      } else if (boxList && runningCount < boxList.length) {
+        r.msg = { text: `Started ${runningCount} of ${boxList.length} mailbox relays.`, bad: true };
+      } else {
+        r.msg = { text: (res && typeof res.message === 'string' && res.message) || okText };
+      }
+    } else {
+      r.msg = { text: (res && typeof res.message === 'string' && res.message) || okText };
+    }
   } catch (err) {
     r.msg = { text: `${failText} ${plainError(err)}`, bad: true };
   } finally {
