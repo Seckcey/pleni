@@ -11,8 +11,27 @@ const RELAY_SRC_DIR = fileURLToPath(new URL('../relay', import.meta.url));
 
 function tempDir(t, prefix = 'pleni-workspace-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 }));
   return dir;
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+async function waitForPidsExit(pids, timeoutMs = 5000) {
+  const list = pids.filter((pid) => Number.isInteger(pid) && pid > 0);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (list.every((pid) => !isPidAlive(pid))) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 test('stripApiKeys removes all 8 API billing env keys case-insensitively and preserves normal vars', () => {
@@ -394,6 +413,7 @@ test('createWorkspace.start launches live Windows PowerShell relays, bumps known
 
   const stopped = await ws.stop();
   assert.equal(stopped.running, false);
+  await waitForPidsExit(started.boxes.map((b) => b.pid));
 });
 
 test('spawn-worker.ps1 -NewWorktree runs a stub worker in a path with spaces and a comma', { skip: process.platform !== 'win32' }, async (t) => {
@@ -454,13 +474,14 @@ test('spawn-worker.ps1 -NewWorktree runs a stub worker in a path with spaces and
       '-TaskId', 'T-20261130-02-path', '-Worker', 'W1', '-Type', 'implementation',
       '-Tool', 'antigravity', '-Effort', 'high', '-NewWorktree',
     ],
-    { cwd: boxRoot, encoding: 'utf8' },
+    { cwd: os.tmpdir(), encoding: 'utf8' },
   );
   assert.match(out, /Made the worktree/);
   const runFile = path.join(wDir, 'W1.run.json');
+  const runsLedger = path.join(wDir, 'runs.md');
   let runJson = null;
   for (let i = 0; i < 40; i++) {
-    if (fs.existsSync(runFile)) {
+    if (fs.existsSync(runFile) && fs.existsSync(runsLedger)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(runFile, 'utf8').replace(/^\uFEFF/, ''));
         if (parsed.state && parsed.state !== 'running') {
@@ -476,4 +497,5 @@ test('spawn-worker.ps1 -NewWorktree runs a stub worker in a path with spaces and
   assert.ok(runJson, 'W1.run.json should reach a terminal state');
   assert.equal(runJson.state, 'finished');
   assert.equal(fs.realpathSync.native(runJson.worktree), fs.realpathSync.native(wtDir));
+  await waitForPidsExit([runJson.pid]);
 });
