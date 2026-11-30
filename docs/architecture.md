@@ -635,7 +635,7 @@ export function createMailboxSource({ root, settings, now = Date.now, hq = false
 // -> { poll(): MailboxState }
 MailboxState = {
   ok, error, root, name,
-  tasks: [{ id, title, state, updatedAt, attention: ('question' | 'review')[], workers: [{ id, state, model, startedAt, finishedAt, worktree, tool, sessionId }] }],
+  tasks: [{ id, title, state, startError?, updatedAt, attention: ('question' | 'review')[], workers: [{ id, state, model, startedAt, finishedAt, worktree, tool, sessionId }] }],
                                                                  // tool: the run note's tool in small letters (a letter, then up to 19 letters,
                                                                  // digits or '-'), null when it names none or a blank one, else 'unknown'
   events: [{ at, dir: 'down' | 'up', taskId, file, title }],   // newest first, max 300
@@ -657,8 +657,12 @@ MailboxState = {
 - `state` comes from the `**Current state:**` line: its leading run of capital words joined with
   `_` (`NO CLAUDE DISPATCH — reason` → `NO_CLAUDE_DISPATCH`, `IN PROGRESS` → `IN_PROGRESS`), or,
   when the state is not written in capitals, its first word in capitals (`done` → `DONE`); `-`
-  becomes `_`; at most 40 characters. `title` is the first heading of `assignment.md` (only with
-  snippets; otherwise the task id).
+  becomes `_`; at most 40 characters. When `state` is `QUEUED`, `deriveQueuedState` also checks
+  `.relay/state.json` `starts["<TASK-ID>/W1"]` and `workers/*.run.json`: `launching` or a
+  `running`/`launching` worker run shows `IN_PROGRESS`, `refused` or a `failed`/`error` worker run
+  shows `BLOCKED` (with `startError` set from `start.message` when `content` is `'snippets'`), and
+  all worker runs `completed`/`done`/`finished` shows `IN_REVIEW`. `title` is the first heading of
+  `assignment.md` (only with snippets; otherwise the task id).
 - Finished states: `DONE`, `CANCELLED`, `CANCELED`, `COMPLETE`, `COMPLETED` and
   `NO_CLAUDE_DISPATCH`, alone or followed by `_` and more words (`DONE_PR`). Finished tasks are read
   again only when the task listing refreshes.
@@ -738,7 +742,7 @@ Snapshot = {
   tasks: null | [MailboxState['tasks'][number] & { box, boxName }],  // every mailbox's; box and boxName: 'hq' and 'HQ' or a mailbox's id and name in an HQ, else null
   boxes?: [{ id, name, root: null, error, project }],  // only for an HQ: HQ first ({ id: 'hq', name: 'HQ' }), then each listed mailbox; error: why Pleni cannot read it, else null; project: linked project tile name or null; never a folder path
   hiddenSessions: [{ key, title, platform, kind }],  // recent sessions with Role "Hide it": off the map, named in Settings
-  projects: [{ id, name, folders: [{ label }], repos: [{ repo, label }] }],  // the Projects page, in projectList order; each folder's short name only, never a folder path (the paths stay in settings)
+  projects: [{ id, name, folders: [{ label }], repos: [{ repo, label }] }],  // the Projects page, in projectList order; each folder's short name only, never a folder path (the paths stay in settings); outside the demo, repos also include any github.com origin remotes detected from local project folders' .git/config
   actions: { openTerminal: boolean, newAgent: boolean, send: boolean, answers: boolean, dispatchTask: boolean },  // the page may show each button (window buttons and Send: Pleni on Windows and not demo; answers: setting on any system; dispatchTask: false in demo)
   asks: Ask[],  // the questions Pleni holds for the person (src/answers.js), oldest first
   toolTiles: boolean,  // settings.toolTiles: the Map's AI tools button is pressed, and the tree has tool tiles
@@ -1223,12 +1227,12 @@ authenticated `controlSession`.
 ```js
 export function listMailboxes({ settings, roots, platform })
 // -> { ok, hq, boxes: [{ id, name, root }], error? } (uses readHqProjects when HQ is active, or the single mailbox)
-export function createTaskDispatcher({ now, platform })
-// -> { dispatch, readTask, updateTask, setTaskState, deleteTask }
+export function createTaskDispatcher({ now, platform, readHeadSha })
+// -> { dispatch, readTask, updateTask, setTaskState, deleteTask, deleteTasks }
 export const DISPATCH_TOOLS       // ['codex', 'claude', 'antigravity', 'grok']
 export const DISPATCH_PRIORITIES  // ['1', '2', '3', '4', '5']
 export const DISPATCH_EFFORTS     // ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-export const DISPATCH_STATES      // ['NEW', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW', 'DONE', 'CANCELLED']
+export const DISPATCH_STATES      // ['QUEUED', 'NEW', 'IN_PROGRESS', 'BLOCKED', 'IN_REVIEW', 'DONE', 'CANCELLED']
 export const DISPATCH_MESSAGES
 ```
 
@@ -1237,17 +1241,23 @@ export const DISPATCH_MESSAGES
   configured mailbox (`default`). `GET /api/dispatch` strips `root` and never sends raw filesystem
   folder paths to the page.
 - **Create (`dispatch`):** accepts `{ settings, roots, box, tool, workerType, model, effort,
-  priority, title, instructions, repoFolder }`. Validates title (≤120 chars), instructions
-  (≤32,768 chars), workerType (≤80 chars), model, priority (`1..5`), tool (`DISPATCH_TOOLS`), effort
-  (`DISPATCH_EFFORTS`), and optional `repoFolder` (≤500 chars; writes `- **Repo folder:** <path>`
-  when set). Rate-limited to 20 dispatches per minute and 99 tasks per day (`T-YYYYMMDD-NN-slug`).
-  Creates `tasks/<TASK-ID>/assignment.md` atomically (`openSync('wx', 0o600)`, `fsyncSync`, temp
-  file + `rename` with retry).
+  priority, title, instructions, repoFolder, spawnWorker }`. Validates title (≤120 chars),
+  instructions (≤32,768 chars), workerType (≤80 chars), model, priority (`1..5`), tool
+  (`DISPATCH_TOOLS`), effort (`DISPATCH_EFFORTS`), and optional `repoFolder` (≤500 chars; writes
+  `- **Repo folder:** <path>` when set). Rate-limited to 20 dispatches per minute and 99 tasks per
+  day (`T-YYYYMMDD-NN-slug`). Creates `tasks/<TASK-ID>/assignment.md` atomically (`openSync('wx',
+  0o600)`, `fsyncSync`, temp file + `rename` with retry). When the target mailbox has
+  `start_requests: true` in `bin/relay-settings.json`, no coordinator is enrolled (`.relay/coordinator.json`
+  is missing or has no `session_id`), `repoFolder` is set, and `spawnWorker !== false`, dispatch requires `repoFolder` to
+  be a Git repository with a committed `HEAD` (`400`/`409` otherwise) and auto-stages `status.md` (`QUEUED`),
+  `workers/W1-brief.md` (with `Repo folder` and `Base commit`), and `workers/W1-start.md` so the
+  relay spawns the worker directly.
 - **Read (`readTask`):** validates non-symlink directory inside `tasks/`, reads up to 512 KB per doc
-  (`assignment.md`, `status.md`, `questions.md`, `handoff.md`) and up to 64 KB per
-  `workers/*.run.json`, returning `{ ok: true, task: { id, box, boxName, title, state, priority, tool,
-  workerType, model, effort, repoFolder, instructions, assignmentRaw, statusRaw, questionsRaw,
-  handoffRaw, workers } }`.
+  (`assignment.md`, `status.md`, `questions.md`, `handoff.md`), up to 64 KB per `workers/*.run.json`,
+  `workers/W1-report.md`, `workers/W1.log` (last 8,000 chars), and `.relay/state.json` start status,
+  returning `{ ok: true, task: { id, box, boxName, title, state, startState, startError, priority,
+  tool, workerType, model, effort, repoFolder, instructions, assignmentRaw, statusRaw,
+  questionsRaw, handoffRaw, workerReport, workerLog, workers } }`.
 - **Update (`updateTask`):** rewrites `assignment.md` atomically (`openSync('wx', 0o600)`, `fsyncSync`,
   `rename`) keeping the original `Assigned:` line when present and adding `- **Updated:** <stamp> via
   Pleni` and `## <stamp> — Updated` -> `{ ok: true, id, box, boxName }`.
@@ -1255,9 +1265,10 @@ export const DISPATCH_MESSAGES
   `**Current state:**` line in `status.md` (creating `status.md` if missing/empty, skipping fenced
   code blocks) and appends `### <stamp> — <STATE>\n- Updated in Pleni.` atomically ->
   `{ ok: true, id, box, state }`.
-- **Delete (`deleteTask`):** verifies `path.relative(tasksDir, taskDir) === id` and non-symlink
-  directory, then removes only that one `tasks/<TASK-ID>/` folder via `fs.rmSync(..., { recursive:
-  true, force: false })` -> `{ ok: true, id, box }`.
+- **Delete (`deleteTask`, `deleteTasks`):** verifies `path.relative(tasksDir, taskDir) === id` and
+  non-symlink directory, then removes only that one `tasks/<TASK-ID>/` folder via `fs.rmSync(...,
+  { recursive: true, force: false })` -> `{ ok: true, id, box }`. `deleteTasks` deletes `1..200`
+  tasks in one batch -> `{ ok: true, deletedCount, deleted, failed }`.
 
 ## Workspace and relay (`src/workspace.js`)
 
@@ -1299,12 +1310,15 @@ export function createWorkspace({ dir, relaySrcDir, projectsDir, platform, spawn
   `{ ok: true, demo: false, supported: platform === 'win32', running, halted, orchestrator, boxes }`
   where each entry in `boxes` has `{ id, name, tool, running, pid, halted, haltReason, pending,
   coordinator, planner }`. `halted` is true when `state.halted === true`, `haltText !== null`, or
-  consecutive failures ≥ 3; `pending` counts items with `state === 'pending'` in `state.notes`.
+  consecutive failures ≥ 3; `pending` counts items with `state === 'pending'` in `state.notes`,
+  plus waiting `state.starts` (`new` or `launching`) and unstarted open-task `workers/W*-start.md`
+  files.
 - **Relay lifecycle (`start`, `stop`, `clearHalt`, `close`):**
   - `start(settings)`: Windows-only (`409` otherwise). Calls `ensure(settings)` then spawns
-    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <box>/bin/bridge-relay.ps1 -Start`
-    detached and hidden with `stripApiKeys(env)` for each non-running box, settling `300` ms before
-    returning `status(settings)`.
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <box>/bin/bridge-relay.ps1 -Start -DebounceSeconds 3 -PollSeconds 4`
+    detached and hidden with `stripApiKeys(env)` for each non-running box (also bumping pre-existing
+    unstarted `W*-start.md` files on freshly started boxes), settling up to `3,000` ms for lock and
+    state files before returning `status(settings)`.
   - `stop(settings)`: Windows-only (`409` otherwise). Runs `-StopAll` in `hqRoot` and `-Stop` in
     each still-running box (`45,000` ms command timeout) and kills tracked children.
   - `clearHalt(boxId = 'all', settings)`: validates `boxId` (`'all'` or known box id, else `400`),
@@ -1702,9 +1716,11 @@ export function browserCommand(url, platform)  // -> [command, args]
 ```
 
 - Bind `127.0.0.1`. `start()` creates the `./mailboxes/` workspace (`createWorkspace()`), passes its
-  `hqRoot` as the `defaultMailbox` fallback to `resolveRoots`, ensures workspace files exist via
-  `workspace.ensure(first.settings)`, and closes the workspace alongside the server and LAN
-  listeners on shutdown. With Wi-Fi access on (see Wi-Fi access), more listeners answer on this
+  `hqRoot` as the `defaultMailbox` fallback to `resolveRoots` (clearing any legacy
+  `sources.mailbox.root` override when `defaultMailbox` is active and keeping `sources.mailbox.enabled: true`),
+  ensures workspace files exist via `workspace.ensure(first.settings)`, and closes the workspace
+  alongside the server and LAN listeners on shutdown. With Wi-Fi access on (see Wi-Fi access),
+  more listeners answer on this
   computer's home-network addresses with the same handler. Their connections are marked
   (`homeSockets`), so the gates never take them for this computer, whatever they send.
   `createServer({ signin })` takes the sign-in store (`createSignin()`, in memory, when left out;
@@ -1886,8 +1902,7 @@ export function browserCommand(url, platform)  // -> [command, args]
   `controlSession` and `readJsonPost`. Any `action` is refused in the demo (`409`). When
   `orchestrator` is given, cleans it with `cleanOrchestrator`, saves `settings.orchestrator`,
   reloads the store, and syncs live workspace config files (`workspace.ensure(settings)`). Then runs
-  `start`, `stop`, or `clearHalt(box || 'all')` if `action` was given, returning the updated relay
-  status.
+  `action` was given, reloads the store when `action` ran, and returns the updated relay status.
 - **GET /api/dispatch** needs an authenticated `controlSession`. It answers
   `{ on: !demo, demo, hq, boxes: [{ id, name }], error }` from `listMailboxes`, never exposing raw
   folder paths.
@@ -1898,7 +1913,8 @@ export function browserCommand(url, platform)  // -> [command, args]
   task detail from the matching snapshot task; otherwise delegates to `dispatcher.readTask`.
 - **POST /api/tasks/update**, **POST /api/tasks/state**, and **POST /api/tasks/delete** require
   `controlSession`, are refused in the demo (`409`), delegate to `dispatcher.updateTask`,
-  `dispatcher.setTaskState`, and `dispatcher.deleteTask`, and reload the store on success.
+  `dispatcher.setTaskState`, and `dispatcher.deleteTask` / `dispatcher.deleteTasks` (when `{ tasks }`
+  list is sent), and reload the store on success.
 - **GET /api/folders?path=<dir>** requires `controlSession` and is refused in the demo (`409`).
   Calls `listFolders({ dir, platform })` in `src/folders.js` and returns `{ ok: true, current,
   parent, home, entries }` (or `400`/`403`/`404`).
@@ -1909,11 +1925,13 @@ export function browserCommand(url, platform)  // -> [command, args]
 - **GET /api/github** (`?fresh=1` for Look again) needs the key or device cookie. It answers `{ on, merge,
   method, error, repos }`. `on` is `settings.github.live`; `merge` is true when `live` and `merge`
   are both on and the request is an authenticated `controlSession`; `method` is
-  `settings.github.mergeMethod`. When `on` is false, `repos` is empty and nothing runs. Otherwise
+  `github.live` is true. When `on` is false, `repos` is empty and nothing runs. Otherwise
   `error` and `repos` come from `github.status` for the repositories on the map (`node.github`,
   reviewers left out), then every repository of each of the person's projects
-  (`settings.projectList[].repos[].repo`, in list order, each once), or from `demoGithub` in the
-  demo. The same list is the `known` set a merge must be in. `createServer({ github })` lets tests replace `createGithub()`.
+  (`settings.projectList[].repos[].repo` plus any `github.com` remote detected in
+  `settings.projectList[].folders[].path`, in list order, each once ignoring case), or from
+  `demoGithub` in the demo. The same list is the `known` set a merge must be in.
+  `createServer({ github })` lets tests replace `createGithub()`.
 - **GET /api/github/repos** (`?fresh=1` for Look again) needs an authenticated `controlSession`.
   In the demo returns sample entries (`8west/billing-api`, `8west/web-app`); otherwise calls
   `github.repos({ fresh })` (`gh repo list`) and returns `{ ok: true, at, repos, error }`.
@@ -2038,6 +2056,22 @@ export function browserCommand(url, platform)  // -> [command, args]
   stays open until the next Esc. Changing the view leaves full screen too, the browser's included.
   The map refits on its own when the person has not moved it.
 - **Map:** a left-to-right tidy tree of tiles joined by rounded orthogonal lines, with a
+  two-mode **Detailed / Compact** layout (`FL_DETAILED` / `FL_COMPACT`, stored in `settings.mapDensity`
+  or `localStorage`), an **AI tools** toggle, and a **repo badge** on every session/agent tile showing
+  which repository or project folder it works in (including when placed under a project tile).
+- **Pull requests:** shows every GitHub repository from non-reviewer sessions on the map
+  (`node.github`), configured Pleni projects (`snapshot.projects[].repos`, including repos detected
+  from project folders), and live GitHub results, with **Project**, **Repository**, and **Show**
+  filter dropdowns, a quick **GitHub** actions dropdown menu (**Open repository**, **Branches**,
+  **Actions & checks**, **New pull request**), button actions (**Pull requests**, **View PR**,
+  **Create PR**, **Find PR** opening GitHub in a new tab with `rel="noopener noreferrer"`), and
+  clickable agent chips per PR or active branch. With live GitHub status on, the page asks
+  `GET /api/github` when the view shows and then once a minute while visible (**Refresh** asks with
+  `?fresh=1`); when off, signed-in control sessions see **Enable live PRs** to turn `github.live`
+  on directly. Open pull requests show status pills and failing checks, closed/merged PRs sit in a
+  collapsible **Recent merged & closed** dropdown, and when `merge` is true, ready open pull
+  requests offer **Merge** (`POST /api/github/merge` with confirmation). A session's Details tab
+  retains a GitHub row with direct repository and branch links.
   **Detailed / Compact** density toggle (`data-map-density="detailed" | "compact"`, persisted in
   `localStorage` as `pleni-density` and synced with `settings.mapDensity`):
   - **Detailed** (`FL_DETAILED`): `W 244 × H 104`, gaps `76 × 18`, padding `36`.
@@ -2116,26 +2150,7 @@ export function browserCommand(url, platform)  // -> [command, args]
   `grok`), AI tool (`codex`, `claude`, `antigravity`, `grok`), Worker type / Model & Effort,
   Priority (`1..5`), Repo folder (project folder list or custom path), Title, and Instructions,
   posting to `/api/dispatch`.
-- **Pull requests:** one card per GitHub repository (`node.github`) of the sessions on the map, with
-  links to its Pull requests, Branches and Checks (Actions) pages on github.com. Under it, each
-  branch (the session's `subtitle`), main branches (`main`, `master`, `trunk`, `develop`) first,
-  with the main sessions on it; a helper shows only on a branch no main session of its repository
-  works on. A branch that is not a main branch and whose name is only letters, digits and
-  `. _ / -` links to **Its pull request** (`/pulls?q=is:pr head:<branch>`) and **Open a pull
-  request** (`/compare/<branch>?expand=1`). Links open in a new tab with `rel="noopener
-  noreferrer"`. A session's Details tab has a GitHub row with the same links. With live GitHub
-  status on, the page asks `GET /api/github` when the view shows and then once a minute while it
-  stays open and visible; **Look again** asks with `?fresh=1`. A bar says "Live from GitHub, checked
-  <time>". Each branch shows its pull request (an open one first, else the newest; none for a main
-  branch or one from a fork): `#<number> <title>` linking to it, when it last changed, pills for its
-  state, checks, review and merge state, and up to three failing checks. An open one takes the place
-  of the branch's two links. Open pull requests on other branches show under **Other open pull
-  requests**. An error shows once at the top when every repository has the same one, else on each
-  card. When `merge` is true, an open pull request that `canMerge` has **Merge**,
-  which asks first ("Merge #17 into main with “Squash and merge”? This changes main on GitHub.",
-  **Merge now**, **Cancel**) and posts `/api/github/merge` with the commit id the page showed. The
-  answer shows in the row, takes the focus, and is read out. One that cannot be merged yet says why.
-  Saving Settings drops the last answer, so the view asks again.
+- **Pull requests (session Details):** every branch (`subtitle`) links to pull requests; see **Pull requests** above for the full view.
 - **Drawer:** clicking a tile opens the session's details and live recent events from
   `/api/session`. Esc closes it; focus is trapped while open and returned afterwards. Control
   buttons are shown only when signed in. On Windows (when not in demo), the Now tab of a Claude

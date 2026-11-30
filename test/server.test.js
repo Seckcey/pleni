@@ -1426,6 +1426,23 @@ test('GitHub status also asks about the repositories of the person\'s projects',
   );
 });
 
+test('GitHub status detects GitHub origin remotes from local project folders', async (t) => {
+  const dir = tempDir(t, 'pleni-gh-folder-');
+  const localRepo = path.join(dir, 'service');
+  fs.mkdirSync(path.join(localRepo, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(localRepo, '.git', 'config'), '[remote "origin"]\n\turl = git@github.com:ada/service.git\n');
+
+  const github = fakeGithub();
+  const projectList = [{ id: 'projsvc1', name: 'Service', folders: [{ path: localRepo, label: null }], repos: [] }];
+  const { port } = await startServer(t, { store: githubStore(), github, settings: { github: { live: true }, projectList } });
+  const res = await request(port, { path: '/api/github' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(
+    github.calls[0],
+    ['status', { repos: ['ada/notes', 'ada/site', 'ada/service'], fresh: false }],
+  );
+});
+
 test('GitHub status in the demo is made up, and asks nothing', async (t) => {
   const github = fakeGithub();
   const { port } = await startServer(t, { store: githubStore(true), github, settings: { github: { live: true } } });
@@ -2885,4 +2902,41 @@ test('all mutating endpoints reject missing/invalid/removed auth (401) and spoof
     assertPlainError(await pageReq(port, endpoint, body, { 'x-forwarded-for': '100.64.0.7' }), 403);
     assertPlainError(await pageReq(port, endpoint, body, { 'tailscale-user-login': 'ada@example.com' }), 403);
   }
+});
+
+test('POST /api/tasks/delete accepts a batch tasks list and reloads the snapshot', async (t) => {
+  const dir = tempDir(t);
+  const mailboxRoot = path.join(dir, 'box');
+  for (const [id, title] of [['T-20261130-01-a', 'Batch A'], ['T-20261130-02-b', 'Batch B'], ['T-20261130-03-c', 'Keep C']]) {
+    const tDir = path.join(mailboxRoot, 'tasks', id);
+    fs.mkdirSync(tDir, { recursive: true });
+    fs.writeFileSync(path.join(tDir, 'assignment.md'), `# ${title}\n`);
+    fs.writeFileSync(path.join(tDir, 'status.md'), '**Current state:** NEW\n');
+  }
+  let clock = Date.UTC(2026, 10, 30, 12, 0, 0);
+  const settings = cleanSettings({ sources: { mailbox: { enabled: true, root: mailboxRoot } } });
+  const memory = memorySettings(settings);
+  memory.state.roots = resolveRoots(settings);
+  const store = createStore({ settings, roots: memory.state.roots, now: () => clock });
+  t.after(() => store.close());
+  const { port } = await startServer(t, { store, settings, memory });
+
+  const before = await request(port, { path: '/api/snapshot' });
+  assert.equal(before.json.tasks.length, 3);
+
+  const res = await pageReq(port, '/api/tasks/delete', {
+    tasks: [
+      { box: 'default', id: 'T-20261130-01-a' },
+      { box: 'default', id: 'T-20261130-02-b' },
+    ],
+  });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.deletedCount, 2);
+  assert.equal(fs.existsSync(path.join(mailboxRoot, 'tasks', 'T-20261130-01-a')), false);
+  assert.equal(fs.existsSync(path.join(mailboxRoot, 'tasks', 'T-20261130-02-b')), false);
+  assert.equal(fs.existsSync(path.join(mailboxRoot, 'tasks', 'T-20261130-03-c')), true);
+
+  clock += 11_000;
+  const after = await request(port, { path: '/api/snapshot' });
+  assert.deepEqual(after.json.tasks.map((task) => task.id), ['T-20261130-03-c']);
 });

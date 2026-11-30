@@ -299,3 +299,37 @@ test('createWorkspace enforces Windows PowerShell checks and strips API keys on 
     assert.equal(call.options.env.PATH, 'C:\\Windows\\System32');
   }
 });
+
+test('status counts waiting starts and unstarted open W*-start files in pending without double-counting', (t) => {
+  const root = tempDir(t);
+  const dir = path.join(root, 'mailboxes');
+  const projectsDir = path.join(root, 'projects');
+  fs.mkdirSync(projectsDir, { recursive: true });
+  const ws = createWorkspace({ dir, relaySrcDir: RELAY_SRC_DIR, projectsDir, platform: 'win32' });
+  ws.ensure();
+
+  const claudeDir = path.join(dir, 'claude');
+  fs.mkdirSync(path.join(claudeDir, '.relay'), { recursive: true });
+  fs.writeFileSync(path.join(claudeDir, '.relay', 'state.json'), JSON.stringify({
+    starts: {
+      'T-1/W1': { task: 'T-1', worker: 'W1', state: 'launching' },
+      'T-2/W1': { task: 'T-2', worker: 'W1', state: 'completed' },
+    },
+  }));
+
+  for (const [id, state, addStart] of [
+    ['T-1', 'QUEUED', true],
+    ['T-2', 'IN_REVIEW', false],
+    ['T-3', 'QUEUED', true],
+    ['T-4', 'DONE', true],
+  ]) {
+    const tDir = path.join(claudeDir, 'tasks', id, 'workers');
+    fs.mkdirSync(tDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeDir, 'tasks', id, 'status.md'), `**Current state:** ${state}\n`);
+    if (addStart) fs.writeFileSync(path.join(tDir, 'W1-start.md'), '# Start\n');
+  }
+
+  const st = ws.status();
+  const claudeBox = st.boxes.find((b) => b.id === 'claude');
+  assert.equal(claudeBox.pending, 2);
+});

@@ -388,7 +388,22 @@ function Get-ToolProgram([string]$Name) {
         }
         return $set
     }
-    if ($Name -eq 'claude') { return (Join-Path $env:APPDATA 'npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe') }
+    if ($Name -eq 'claude') {
+        if ($env:APPDATA) {
+            $npmClaude = Join-Path $env:APPDATA 'npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe'
+            if (Test-Path -LiteralPath $npmClaude -PathType Leaf) { return $npmClaude }
+        }
+        if ($env:USERPROFILE) {
+            $localClaude = [IO.Path]::Combine($env:USERPROFILE, '.local', 'bin', 'claude.exe')
+            if (Test-Path -LiteralPath $localClaude -PathType Leaf) { return $localClaude }
+        }
+        foreach ($n in @('claude.exe', 'claude.cmd')) {
+            $c = Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($c) { return $c.Path }
+        }
+        if ($env:APPDATA) { return (Join-Path $env:APPDATA 'npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe') }
+        throw 'Claude Code was not found. Install it, or set claude_exe in bin\relay-settings.json.'
+    }
     $command = $Name
     if ($Name -eq 'antigravity') {
         # Antigravity CLI's own installer puts agy.exe here on Windows.
@@ -449,9 +464,21 @@ function New-TaskWorktree {
     $repoName = $parts[1]
     if ($repoName -notmatch '^[A-Za-z0-9._-]{1,100}$' -or $repoName -match '^\.+$') { throw "Refusing: '$repoName' is not a plain repo folder name. Nothing was started." }
     if (Test-Path -LiteralPath $Worktree) { throw "Refusing: $Worktree is already there; New worktree: yes only makes a new one. Set it to no. Nothing was started." }
-    if (-not ($rs -and $rs.projects_dir)) { throw "Refusing: a new worktree needs projects_dir in $rsFile (the folder that holds $repoName). Nothing was started." }
-    $repo = Join-Path ([IO.Path]::GetFullPath([string]$rs.projects_dir).TrimEnd('\')) $repoName
-    if (-not (Test-Path -LiteralPath (Join-Path $repo '.git') -PathType Container)) { throw "Refusing: $repo is not a Git repository folder (it has no .git folder). Nothing was started." }
+    $repo = ''
+    $repoLine = Select-String -LiteralPath $Brief -Pattern '^\s*-\s*\*\*Repo folder:\*\*\s*(.+?)\s*$' | Select-Object -First 1
+    if ($repoLine) {
+        $rawRepo = $repoLine.Matches[0].Groups[1].Value.Trim().Trim([char]0x60).Trim()
+        if (-not [IO.Path]::IsPathRooted($rawRepo)) { throw "Refusing: the Repo folder in the brief must be a full path (got $rawRepo). Nothing was started." }
+        if (-not (Test-Path -LiteralPath $rawRepo -PathType Container)) { throw "Refusing: Repo folder does not exist: $rawRepo. Nothing was started." }
+        $ri = Get-Item -LiteralPath $rawRepo -Force
+        if ($ri.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing: Repo folder cannot be a symbolic link or junction ($rawRepo). Nothing was started." }
+        $repo = [IO.Path]::GetFullPath($rawRepo).TrimEnd('\')
+        if ((Split-Path -Leaf $repo) -ine $repoName) { throw "Refusing: Repo folder leaf name must match worktree repo name '$repoName' (got $repo). Nothing was started." }
+    } else {
+        if (-not ($rs -and $rs.projects_dir)) { throw "Refusing: a new worktree needs projects_dir in $rsFile (the folder that holds $repoName). Nothing was started." }
+        $repo = Join-Path ([IO.Path]::GetFullPath([string]$rs.projects_dir).TrimEnd('\')) $repoName
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $repo '.git'))) { throw "Refusing: $repo is not a Git repository folder (it has no .git folder). Nothing was started." }
     $branchLine = Select-String -LiteralPath $Brief -Pattern '^\s*-\s*\*\*Branch:\*\*\s*`?([^\s`]+)' | Select-Object -First 1
     $baseLine = Select-String -LiteralPath $Brief -Pattern '^\s*-\s*\*\*Base commit:\*\*\s*`?([0-9a-fA-F]{7,40})(?![0-9A-Za-z])' | Select-Object -First 1
     $branch = "claude/$TaskId"

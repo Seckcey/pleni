@@ -928,3 +928,105 @@ test('HTTP routes GET /api/tasks and POST /api/tasks/update|state|delete work ac
   assert.equal((await pageReq(demo.port, '/api/tasks/delete', { id: seeded.id })).status, 409);
   assert.equal(fs.existsSync(path.join(demoRoot, 'tasks', seeded.id, 'assignment.md')), true);
 });
+
+test('dispatch auto-stages worker brief/start for start_requests boxes, reads worker report/log, and bulk deletes', async (t) => {
+  const dir = tempDir(t, 'pleni-dispatch-auto-');
+  const hq = makeMailbox(path.join(dir, 'hq'));
+  const claudeBox = makeMailbox(path.join(dir, 'claude'));
+  fs.mkdirSync(path.join(claudeBox, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(claudeBox, 'bin', 'relay-settings.json'), JSON.stringify({ start_requests: true, worker_tools: ['claude'] }));
+  fs.mkdirSync(path.join(hq, 'bin'), { recursive: true });
+  fs.writeFileSync(
+    path.join(hq, 'bin', 'relay-settings.json'),
+    JSON.stringify({
+      role: 'hq',
+      start_requests: true,
+      projects: [{ id: 'claude', name: 'Claude Code', mailbox: claudeBox }],
+    }),
+  );
+
+  const repoDir = path.join(dir, 'app');
+  const nonGitDir = path.join(dir, 'plain');
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(nonGitDir, { recursive: true });
+
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const dispatcher = createTaskDispatcher({
+    now: () => Date.UTC(2026, 10, 30, 12, 0, 0),
+    readHeadSha: (p) => (path.resolve(p) === path.resolve(repoDir) ? sha : null),
+  });
+  const base = mailboxInput(hq);
+
+  const badGit = dispatcher.dispatch({ ...base, box: 'claude', tool: 'claude', title: 'No git', instructions: 'Fail cleanly.', repoFolder: nonGitDir });
+  assert.equal(badGit.ok, false);
+  assert.equal(badGit.status, 409);
+
+  const first = dispatcher.dispatch({
+    ...base,
+    box: 'claude',
+    tool: 'claude',
+    model: 'claude-sonnet-4-6',
+    effort: 'high',
+    title: 'Auto stage one',
+    instructions: 'Implement feature.',
+    repoFolder: repoDir,
+  });
+  assert.equal(first.ok, true);
+  assert.equal(first.box, 'claude');
+
+  const taskDir = path.join(claudeBox, 'tasks', first.id);
+  const statusMd = fs.readFileSync(path.join(taskDir, 'status.md'), 'utf8');
+  const briefMd = fs.readFileSync(path.join(taskDir, 'workers', 'W1-brief.md'), 'utf8');
+  const startMd = fs.readFileSync(path.join(taskDir, 'workers', 'W1-start.md'), 'utf8');
+  assert.match(statusMd, /\*\*Current state:\*\* QUEUED/);
+  assert.match(briefMd, new RegExp(`\\*\\*Repo folder:\\*\\* ${repoDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(briefMd, new RegExp(`\\*\\*Base commit:\\*\\* ${sha}`));
+  assert.match(briefMd, /\*\*Tool:\*\* claude/);
+  assert.match(startMd, /\/ W1\b/);
+  assert.match(startMd, /\*\*New worktree:\*\* yes/);
+
+  fs.writeFileSync(path.join(taskDir, 'workers', 'W1-report.md'), '# Report\nAll done.\n');
+  fs.writeFileSync(path.join(taskDir, 'workers', 'W1.log'), 'line 1\nline 2\n');
+  fs.mkdirSync(path.join(claudeBox, '.relay'), { recursive: true });
+  fs.writeFileSync(path.join(claudeBox, '.relay', 'state.json'), JSON.stringify({
+    starts: { [`${first.id}/W1`]: { task: first.id, worker: 'W1', state: 'refused', message: 'Worker startup blocked' } },
+  }));
+
+  const read = dispatcher.readTask({ ...base, box: 'claude', id: first.id });
+  assert.equal(read.task.startState, 'refused');
+  assert.equal(read.task.startError, 'Worker startup blocked');
+  assert.match(read.task.workerReport, /All done\./);
+  assert.match(read.task.workerLog, /line 2/);
+
+  const second = dispatcher.dispatch({
+    ...base,
+    box: 'claude',
+    tool: 'claude',
+    title: 'Auto stage two',
+    instructions: 'Keep me.',
+    repoFolder: repoDir,
+  });
+  const third = dispatcher.dispatch({
+    ...base,
+    box: 'hq',
+    tool: 'codex',
+    title: 'HQ keep me',
+    instructions: 'Keep HQ task.',
+    spawnWorker: false,
+  });
+
+  const badBatch = dispatcher.deleteTasks({ ...base, tasks: [] });
+  assert.equal(badBatch.ok, false);
+  assert.equal(badBatch.status, 400);
+  const delRes = dispatcher.deleteTasks({
+    ...base,
+    tasks: [
+      { box: 'claude', id: first.id },
+      { box: 'hq', id: third.id },
+    ],
+  });
+  assert.equal(delRes.deletedCount, 2);
+  assert.equal(fs.existsSync(taskDir), false);
+  assert.equal(fs.existsSync(path.join(hq, 'tasks', third.id)), false);
+  assert.equal(fs.existsSync(path.join(claudeBox, 'tasks', second.id)), true);
+});

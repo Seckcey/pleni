@@ -9,8 +9,8 @@ const POLL_MS = 2500;
 const QUIET_MS = 10 * 60 * 1000; // a session stays on the Working map this long after it was last active
 const ANNOUNCE_MS = 15000; // screen readers hear the count summary at most this often
 const FEED_PAGE = 150;
-const FL_DETAILED = { W: 244, H: 104, GX: 76, GY: 18, PAD: 36 };
-const FL_COMPACT = { W: 176, H: 50, GX: 42, GY: 8, PAD: 24 };
+const FL_DETAILED = { W: 248, H: 118, GX: 76, GY: 18, PAD: 36 };
+const FL_COMPACT = { W: 184, H: 62, GX: 42, GY: 8, PAD: 24 };
 const ZOOM_MIN = 0.3;
 const ZOOM_MAX = 1.6;
 const VIEWS = ['map', 'list', 'projects', 'activity', 'tasks', 'pulls', 'settings'];
@@ -82,6 +82,7 @@ const ICONS = {
   antigravity: '<path d="M5 20 12 4l7 16M7.6 14h8.8"/>',
   human: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   group: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
+  repo: '<circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="8" r="2.2"/><circle cx="6" cy="18" r="2.2"/><path d="M6 8.2v7.6M18 10.2c0 4-3.5 5.3-9.8 5.6"/>',
   relay: '<path d="M4 8h13.5M14 4.5 17.5 8 14 11.5M20 16H6.5M10 12.5 6.5 16l3.5 3.5"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   popout: '<path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
@@ -130,6 +131,7 @@ const S = {
   // project waiting for "Delete this project?".
   proj: { form: null, msg: null, confirm: null, sig: '', v: 0, focus: '' },
   ghRepos: { list: null, loading: false, error: '', openFor: -1, query: '' },
+  pullsUi: { project: 'all', repo: 'all', filter: 'all', enabling: false },
 };
 
 const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
@@ -320,7 +322,7 @@ function setText(el, text) {
 // Repaint a region only when its markup changed, so clicks and focus are not lost to a refresh.
 // If something inside had focus, the matching new element gets it back.
 const painted = new WeakMap();
-const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
+const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-task-select', 'data-task-sel-all', 'data-task-sel-open', 'data-task-sel-clear', 'data-task-bulk-delete', 'data-guide-show', 'data-guide-dismiss', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-gh-enable', 'data-pulls-reset', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
 let restoringFocus = false;
 function setHtml(el, html) {
   if (!el) return false;
@@ -1165,7 +1167,7 @@ function render() {
   renderVersion();
   renderSignIn();
   $('#nav-tasks').hidden = !(S.snap && (Array.isArray(S.snap.tasks) || canDispatchTask()));
-  $('#nav-pulls').hidden = !repoGroups().length;
+  $('#nav-pulls').hidden = !repoGroups().length && !(S.snap && Array.isArray(S.snap.projects) && S.snap.projects.length > 0);
   const asking = (S.snap && S.snap.counts && S.snap.counts.needs) || 0;
   document.title = `${asking ? `(${asking}) ` : ''}${pageName()} · Pleni`;
   if (S.view === 'map') renderMap();
@@ -1623,6 +1625,26 @@ function compactCountsText(c) {
   return c.total ? plural(c.total, 'session', 'sessions') : 'No sessions';
 }
 
+function sessionRepoInfo(n) {
+  if (!isSession(n)) return null;
+  const branch = typeof n.subtitle === 'string' && !MAIN_BRANCHES.has(n.subtitle) ? n.subtitle : '';
+  if (typeof n.github === 'string' && GITHUB_PATH.test(n.github)) {
+    const short = n.github.split('/')[1];
+    return {
+      short,
+      display: n.github.length <= 24 ? n.github : short,
+      full: n.github,
+      branch,
+      isGithub: true,
+    };
+  }
+  if (n.project && n.project !== 'Other') {
+    const name = n.projectLabel || n.project;
+    return { short: name, display: name, full: name, branch, isGithub: false };
+  }
+  return null;
+}
+
 // The time is left out of the tile's name and given as its description instead, so the name and
 // markup stay the same as the minutes pass and the time can be updated in place.
 function tileHtml(p, L, ix, i) {
@@ -1636,6 +1658,7 @@ function tileHtml(p, L, ix, i) {
   if (ix.lit.has(n.key)) cls.push('lit');
   const title = titleOf(n);
   const rank = rankLine(n);
+  const repo = sessionRepoInfo(n);
   const quiet = L.quiet.get(n.key) || 0;
   let body;
   let label;
@@ -1645,11 +1668,16 @@ function tileHtml(p, L, ix, i) {
       const model = modelText(n);
       const shortModel = n.modelLabel || prettyModel(n.model) || '';
       const words = STATUS_WORDS[status] || 'Unknown';
+      const repoTip = repo ? (repo.branch ? `${repo.full} (${repo.branch})` : repo.full) : '';
+      const repoHtml = repo
+        ? `<span class="tile-repo" title="${esc(repoTip)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span></span>`
+        : '<span class="tile-repo empty">No repo</span>';
       body =
+        repoHtml +
         `<span class="tile-meta"><span class="pill">${esc(words)}</span>` +
         (shortModel ? `<span class="tile-model" title="${esc(model)}">${esc(shortModel)}</span>` : '') +
         '</span>';
-      label = [title, rank, words, model].filter(Boolean).join(', ');
+      label = [title, rank, repo ? repo.full : '', words, model].filter(Boolean).join(', ');
     } else if (isRelay(n)) {
       const c = ix.counts.get(n.key) || { total: 0 };
       const words = STATUS_WORDS[status] || 'Unknown';
@@ -1681,11 +1709,28 @@ function tileHtml(p, L, ix, i) {
     const timeId = `tile-ago-${i}`;
     const when = agoHtml(n.lastAt, ` class="tile-ago" id="${timeId}"`);
     if (when) described = ` aria-describedby="${timeId}"`;
+    const tileRank = [n.rank, PLATFORM_WORDS[n.platform]].filter(Boolean).join(' · ') || rank;
+    const repoTip = repo ? (repo.branch ? `${repo.full} (${repo.branch})` : repo.full) : '';
+    const repoHtml = repo
+      ? `<span class="tile-repo" title="${esc(repoTip)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.display)}</span>${repo.branch ? `<span class="tile-repo-branch">· ${esc(repo.branch)}</span>` : ''}</span>`
+      : '<span class="tile-repo empty">No repo folder</span>';
     body =
+      repoHtml +
       `<span class="tile-meta"><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span>` +
       `<span class="tile-model"${model ? ` title="${esc(model)}"` : ''}>${esc(model)}</span>${when || '<span class="tile-ago"></span>'}</span>` +
       (d ? `<span class="tile-text">${doingHtml(d)}</span>` : '');
-    label = [title, rank, STATUS_WORDS[status], model].filter(Boolean).join(', ');
+    label = [title, tileRank, repo ? repo.full : '', STATUS_WORDS[status], model].filter(Boolean).join(', ');
+    if (quiet) label += `, ${quiet} quiet not shown`;
+    return (
+      `<button type="button" class="${cls.join(' ')}" data-node="${esc(n.key)}" style="left:${f1(p.x)}px;top:${f1(p.y)}px" aria-label="${esc(label)}"${described}>` +
+      (p.parent ? '<span class="hd l" aria-hidden="true"></span>' : '') +
+      (p.kids ? '<span class="hd r" aria-hidden="true"></span>' : '') +
+      markHtml(n) +
+      `<span class="tile-title">${esc(title)}</span><span class="tile-rank">${esc(tileRank)}</span>` +
+      body +
+      (quiet ? `<span class="tile-quiet" aria-hidden="true">+${quiet} quiet</span>` : '') +
+      '</button>'
+    );
   } else if (isRelay(n)) {
     const c = ix.counts.get(n.key) || { total: 0 };
     const words = STATUS_WORDS[status] || 'Unknown';
@@ -1740,11 +1785,65 @@ function flowsHtml(ix) {
   return flows.slice(0, 3).map((f) => f.html).join('') + more;
 }
 
+const GUIDE_KEY = 'pleni.guide.dismissed';
+
+function guideDismissed() {
+  return readStore(GUIDE_KEY) === '1';
+}
+
+function setGuideDismissed(hide) {
+  writeStore(GUIDE_KEY, hide ? '1' : null);
+  render();
+  if (S.view === 'settings' && S.set) renderSettingsForm();
+}
+
+function relayAnyRunning() {
+  if (S.relay && S.relay.data && S.relay.data.running === true) return true;
+  const nodes = S.snap && Array.isArray(S.snap.nodes) ? S.snap.nodes : [];
+  return nodes.some((n) => n && n.kind === 'relay' && n.status === 'working');
+}
+
+function guideHtml(where) {
+  if (guideDismissed() || S.popout) return '';
+  const hasProjects =
+    (S.snap && Array.isArray(S.snap.projects) && S.snap.projects.length > 0) ||
+    projectFolderEntries().length > 0;
+  const relayOn = relayAnyRunning();
+  const hasTasks = !!(S.snap && Array.isArray(S.snap.tasks) && S.snap.tasks.length > 0);
+  const stepBadge = (done) =>
+    `<span class="pill ${done ? 'st-working' : 'st-idle'}">${done ? 'Done' : 'Next'}</span>`;
+  const step = (numText, done, body, action) =>
+    `<li class="guide-step${done ? ' done' : ''}">` +
+    `<div class="guide-step-top"><span>${esc(numText)}</span>${stepBadge(done)}</div>` +
+    `<p>${esc(body)}</p>` +
+    `<div class="guide-step-act">${action}</div>` +
+    '</li>';
+  const dispatchAct = canDispatchTask()
+    ? '<button type="button" class="btn primary" data-dispatch-open="">Dispatch task</button>'
+    : '<a class="btn" href="#/tasks">Open Tasks</a>';
+  return (
+    '<section class="guide" aria-label="How to set up your AI dev team">' +
+    '<div class="guide-head">' +
+    '<div><h2>How to run your AI dev team</h2>' +
+    '<p class="guide-sub">Set up Pleni as your command center for OpenAI Codex, Claude Code, Antigravity Gemini, and Grok Build using only your existing plans.</p></div>' +
+    '<button type="button" class="btn" data-guide-dismiss>Dismiss guide</button>' +
+    '</div>' +
+    '<ol class="guide-steps">' +
+    step('1. Add a project folder', hasProjects, 'Pick your local Git repository folder so agents work in safe branches instead of your main checkout.', '<a class="btn" href="#/projects">Open Projects</a>') +
+    step('2. Start the relay', relayOn, 'Pick your OpenAI Planner and Coordinator models under Orchestrator, then start the relay so queued tasks launch automatically.', where === 'orchestrator' ? '<a class="btn" href="#s-h-relay">Go to Relay below</a>' : '<a class="btn" href="#/settings/orchestrator">Open Orchestrator</a>') +
+    step('3. Dispatch a task', hasTasks, 'Choose an AI lab (Codex, Claude, Antigravity, or Grok), pick your project folder, and send work. Pleni creates a git worktree and starts the worker.', dispatchAct) +
+    step('4. Watch & merge', false, 'Watch live hand-offs on the Map, approve questions under Needs you, check logs in Tasks, and merge branches in Pull requests.', '<a class="btn" href="#/">View Map</a>') +
+    '</ol></section>'
+  );
+}
+
 function renderMap() {
   const density = mapDensityNow();
   for (const b of $$('[data-map-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mapMode === S.mapMode));
   for (const b of $$('[data-map-density]')) b.setAttribute('aria-pressed', String(b.dataset.mapDensity === density));
   for (const b of $$('[data-tool-tiles]')) b.setAttribute('aria-pressed', String(toolTilesOn()));
+  for (const b of $$('[data-guide-show]')) b.hidden = !guideDismissed() || !!S.popout;
+  setHtml($('#map-guide'), guideHtml('map'));
   if (!S.snap) return;
   const ix = S.index;
   // With the AI tools button on, the tool tiles show even before any session does.
@@ -3474,11 +3573,29 @@ function renderActivity() {
 // ---------------------------------------------------------------------------------------------
 
 const STATE_WORDS = {
-  IN_PROGRESS: 'In progress', IN_REVIEW: 'In review', DONE: 'Done', CANCELLED: 'Cancelled', CANCELED: 'Cancelled', COMPLETE: 'Complete',
+  QUEUED: 'Queued', IN_PROGRESS: 'In progress', IN_REVIEW: 'In review', DONE: 'Done', CANCELLED: 'Cancelled', CANCELED: 'Cancelled', COMPLETE: 'Complete',
   COMPLETED: 'Completed', NO_CLAUDE_DISPATCH: 'No Claude dispatch', BLOCKED: 'Blocked', NEW: 'New', ACCEPTED: 'Accepted', RETURNED: 'Sent back for changes',
 };
 // The same finished states as CLOSED in src/sources/mailbox.js. Keep the two in step.
 const CLOSED_STATE = /^(DONE|CANCELL?ED|COMPLETED?|NO_CLAUDE_DISPATCH)(_|$)/;
+const TASK_SELECT = { ids: new Set(), confirmDelete: false, deleting: false, msg: null };
+
+function taskSelKey(t) {
+  return `${t.box || ''}:${t.id}`;
+}
+
+function parseTaskSelKey(key) {
+  const idx = key.indexOf(':');
+  return idx === -1 ? { box: '', id: key } : { box: key.slice(0, idx), id: key.slice(idx + 1) };
+}
+
+function syncTaskSelection(tasks) {
+  const valid = new Set((tasks || []).map(taskSelKey));
+  for (const k of [...TASK_SELECT.ids]) {
+    if (!valid.has(k)) TASK_SELECT.ids.delete(k);
+  }
+  if (!TASK_SELECT.ids.size) TASK_SELECT.confirmDelete = false;
+}
 
 function taskState(state) {
   const s = String(state || '').trim();
@@ -3487,6 +3604,7 @@ function taskState(state) {
   if (CLOSED_STATE.test(word)) cls = 's-closed';
   else if (/BLOCKED/.test(word)) cls = 's-blocked';
   else if (/REVIEW/.test(word)) cls = 's-review';
+  else if (word === 'QUEUED') cls = 's-queued';
   const label = STATE_WORDS[word] || (s ? cap(s.replace(/_/g, ' ').toLowerCase()) : 'No state yet');
   return { label, cls, closed: cls === 's-closed' };
 }
@@ -3498,10 +3616,24 @@ function taskHtml(t) {
   const workers = (Array.isArray(t.workers) ? t.workers : []).filter((w) => w && typeof w === 'object').map(
     (w) => `<span class="wtag">${esc([w.id, w.state ? String(w.state).toLowerCase() : '', prettyModel(w.model)].filter(Boolean).join(' · '))}</span>`,
   );
+  const errLine = t.startError ? `<p class="task-err">${esc(t.startError)}</p>` : '';
   const inner =
     `<span class="task-head">` +
     `<span class="task-title">${esc(t.title || t.id)}</span><span class="task-state ${st.cls}">${esc(st.label)}</span>${st.closed ? '' : badges}</span>` +
-    `<span class="task-sub"><span class="mono">${esc(t.id)}</span>${isTime(t.updatedAt) ? `<span>updated ${agoHtml(t.updatedAt)}</span>` : ''}${workers.join('')}</span>`;
+    `<span class="task-sub"><span class="mono">${esc(t.id)}</span>${isTime(t.updatedAt) ? `<span>updated ${agoHtml(t.updatedAt)}</span>` : ''}${workers.join('')}</span>` +
+    errLine;
+  const selectable = canControl() && !(S.snap && S.snap.demo === true);
+  if (selectable) {
+    const key = taskSelKey(t);
+    const checked = TASK_SELECT.ids.has(key);
+    return (
+      `<li class="task${attention.length && !st.closed ? ' needs' : ''}">` +
+      '<div class="task-row">' +
+      `<input type="checkbox" class="task-check" data-task-select="${esc(key)}" aria-label="${esc(`Select ${t.title || t.id}`)}"${checked ? ' checked' : ''}>` +
+      `<button type="button" class="task-open" data-task-open="${esc(t.id)}" data-task-box="${esc(t.box || '')}">${inner}</button>` +
+      '</div></li>'
+    );
+  }
   if (canControl()) {
     return (
       `<li class="task${attention.length && !st.closed ? ' needs' : ''}">` +
@@ -3516,13 +3648,77 @@ function canDispatchTask() {
   return canControl() && !!S.snap && !(S.snap.demo === true);
 }
 
+function tasksBarHtml(tasks) {
+  if (!canDispatchTask() || !tasks || !tasks.length) {
+    return TASK_SELECT.msg ? `<p class="roll-msg${TASK_SELECT.msg.bad ? ' bad' : ''}" role="status">${esc(TASK_SELECT.msg.text)}</p>` : '';
+  }
+  const open = tasks.filter((t) => !taskState(t.state).closed);
+  const allSelected = TASK_SELECT.ids.size === tasks.length;
+  const n = TASK_SELECT.ids.size;
+  if (TASK_SELECT.confirmDelete && n > 0) {
+    return (
+      '<div class="tasks-bar confirming" role="group" aria-label="Confirm delete selected tasks">' +
+      `<span class="tasks-bar-count">${esc(`Delete ${plural(n, 'selected task', 'selected tasks')} and remove ${n === 1 ? 'its folder' : 'their folders'}?`)}</span>` +
+      `<button type="button" class="btn danger" data-task-bulk-delete="yes"${TASK_SELECT.deleting ? ' disabled aria-busy="true"' : ''}>${TASK_SELECT.deleting ? 'Deleting…' : 'Yes, delete'}</button>` +
+      `<button type="button" class="btn" data-task-bulk-delete="no"${TASK_SELECT.deleting ? ' disabled' : ''}>Cancel</button>` +
+      '</div>'
+    );
+  }
+  const msg = TASK_SELECT.msg ? `<p class="roll-msg${TASK_SELECT.msg.bad ? ' bad' : ''}" role="status">${esc(TASK_SELECT.msg.text)}</p>` : '';
+  return (
+    '<div class="tasks-bar" role="group" aria-label="Task selection">' +
+    `<button type="button" class="btn" data-task-sel-all="${allSelected ? 'none' : 'all'}"${TASK_SELECT.deleting ? ' disabled' : ''}>${allSelected ? 'Deselect all' : 'Select all'}</button>` +
+    (open.length && open.length < tasks.length
+      ? `<button type="button" class="btn" data-task-sel-open${TASK_SELECT.deleting ? ' disabled' : ''}>Select open (${open.length})</button>`
+      : '') +
+    `<span class="tasks-bar-count">${n ? esc(`${plural(n, 'task', 'tasks')} selected`) : 'Tick tasks to select multiple'}</span>` +
+    (n
+      ? `<button type="button" class="btn" data-task-sel-clear${TASK_SELECT.deleting ? ' disabled' : ''}>Clear</button>` +
+        `<button type="button" class="btn danger-btn" data-task-bulk-delete="ask"${TASK_SELECT.deleting ? ' disabled' : ''}>Delete selected (${n})</button>`
+      : '') +
+    '</div>' +
+    msg
+  );
+}
+
+async function bulkDeleteSelectedTasks() {
+  if (TASK_SELECT.deleting || !TASK_SELECT.ids.size || !canDispatchTask()) return;
+  const items = [...TASK_SELECT.ids].map(parseTaskSelKey);
+  TASK_SELECT.deleting = true;
+  TASK_SELECT.msg = null;
+  renderTasks();
+  try {
+    const res = await postJson('/api/tasks/delete', { tasks: items });
+    const count = res && Number.isFinite(res.deletedCount) ? res.deletedCount : items.length;
+    TASK_SELECT.ids.clear();
+    TASK_SELECT.confirmDelete = false;
+    TASK_SELECT.deleting = false;
+    const text = `Deleted ${plural(count, 'task', 'tasks')}.`;
+    TASK_SELECT.msg = { text };
+    toast(text);
+    say(text);
+    S.etag = null;
+    await pollNow().catch(() => {});
+  } catch (err) {
+    TASK_SELECT.deleting = false;
+    TASK_SELECT.confirmDelete = false;
+    TASK_SELECT.msg = { text: `Could not delete tasks. ${plainError(err)}`, bad: true };
+    say(TASK_SELECT.msg.text);
+  }
+  renderTasks();
+}
+
 function renderTasks() {
   const showDispatch = canDispatchTask();
+  const guideBtn = guideDismissed() && !S.popout ? '<button type="button" class="btn" data-guide-show>Setup guide</button>' : '';
   setHtml(
     $('#tasks-actions'),
-    showDispatch ? '<button type="button" class="btn primary" id="tasks-dispatch-btn" data-dispatch-open="">Dispatch task</button>' : '',
+    guideBtn + (showDispatch ? '<button type="button" class="btn primary" id="tasks-dispatch-btn" data-dispatch-open="">Dispatch task</button>' : ''),
   );
+  setHtml($('#tasks-guide'), guideHtml('tasks'));
   const tasks = S.snap && Array.isArray(S.snap.tasks) ? S.snap.tasks.filter((t) => t && t.id) : null;
+  syncTaskSelection(tasks || []);
+  setHtml($('#tasks-bar'), tasksBarHtml(tasks));
   if (!tasks) {
     setText($('#tasks-meta'), '');
     setHtml(
@@ -3610,6 +3806,39 @@ const DISPATCH_PRIORITIES = [
   ['5', '5 (Backlog)'],
 ];
 const DISPATCH_WORKER_OTHER = '__other';
+const TOOL_MODEL_PRESETS = {
+  codex: [
+    ['gpt-5.4', 'GPT-5.4'],
+    ['gpt-5.4-mini', 'GPT-5.4 Mini'],
+    ['gpt-5.3-codex', 'GPT-5.3 Codex'],
+    ['gpt-5.2-codex', 'GPT-5.2 Codex'],
+    ['gpt-5.2', 'GPT-5.2'],
+    ['gpt-5.1-codex-max', 'GPT-5.1 Codex Max'],
+    ['o3', 'o3'],
+    ['o4-mini', 'o4-mini'],
+  ],
+  claude: [
+    ['claude-opus-4-6', 'Claude Opus 4.6'],
+    ['claude-sonnet-4-6', 'Claude Sonnet 4.6'],
+    ['claude-haiku-4-5', 'Claude Haiku 4.5'],
+    ['opus', 'Opus (alias)'],
+    ['sonnet', 'Sonnet (alias)'],
+    ['haiku', 'Haiku (alias)'],
+  ],
+  antigravity: [
+    ['gemini-3.1-pro-preview', 'Gemini 3.1 Pro'],
+    ['gemini-3-flash-preview', 'Gemini 3 Flash'],
+    ['gemini-2.5-pro', 'Gemini 2.5 Pro'],
+    ['gemini-2.5-flash', 'Gemini 2.5 Flash'],
+  ],
+  grok: [
+    ['grok-4', 'Grok 4'],
+    ['grok-4-fast', 'Grok 4 Fast'],
+    ['grok-code-fast-1', 'Grok Code Fast 1'],
+    ['grok-3', 'Grok 3'],
+    ['grok-3-mini', 'Grok 3 Mini'],
+  ],
+};
 const DISPATCH = {
   open: false,
   busy: false,
@@ -3621,6 +3850,7 @@ const DISPATCH = {
   hq: false,
   modelsData: null,
   projectList: null,
+  relayRunning: null,
   loadError: '',
   error: '',
   draft: null,
@@ -3652,11 +3882,37 @@ function dispatchWorkerOptionsHtml(tool, selected, customMode) {
   return opts.join('');
 }
 
-function dispatchModelsListHtml(tool) {
+function dispatchModelChoices(tool) {
+  const map = new Map();
+  for (const [id, label] of TOOL_MODEL_PRESETS[tool] || []) map.set(id, label);
   const { models } = dispatchToolInfo(tool);
-  return models
-    .map((m) => `<option value="${esc(m.id)}">${esc(m.label && m.label !== m.id ? m.label : m.id)}</option>`)
-    .join('');
+  for (const m of models) {
+    if (!map.has(m.id)) map.set(m.id, m.label && m.label !== m.id ? m.label : m.id);
+  }
+  return [...map];
+}
+
+function dispatchModelOptionsHtml(tool, selected, customMode) {
+  const choices = dispatchModelChoices(tool);
+  const opts = [`<option value=""${!customMode && !selected ? ' selected' : ''}>Default</option>`];
+  for (const [id, label] of choices) {
+    opts.push(`<option value="${esc(id)}"${!customMode && selected === id ? ' selected' : ''}>${esc(label)}</option>`);
+  }
+  opts.push(`<option value="${DISPATCH_WORKER_OTHER}"${customMode ? ' selected' : ''}>Custom model…</option>`);
+  return opts.join('');
+}
+
+function syncModelSelect(draft, value, customWrap, customEl) {
+  if (value === DISPATCH_WORKER_OTHER) {
+    draft.modelMode = 'other';
+    draft.model = customEl ? customEl.value.trim() : '';
+    if (customWrap) customWrap.hidden = false;
+    if (customEl) customEl.focus();
+    return;
+  }
+  draft.modelMode = value ? 'pick' : '';
+  draft.model = value;
+  if (customWrap) customWrap.hidden = true;
 }
 
 function projectFolderEntries() {
@@ -3728,8 +3984,17 @@ function dispatchFormHtml() {
   const effortOpts = DISPATCH_EFFORTS.map(([id, label]) => `<option value="${id}"${d.effort === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
   const priorityOpts = DISPATCH_PRIORITIES.map(([id, label]) => `<option value="${id}"${d.priority === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
   const customMode = d.workerMode === 'other';
+  const customModel = d.modelMode === 'other';
   const customRepo = d.repoMode === 'other';
+  const folders = projectFolderEntries();
+  const relayWarn = DISPATCH.relayRunning === false
+    ? '<p class="note">The relay is stopped right now. Your task will wait as Queued until you start the relay in <a href="#/settings/orchestrator">Orchestrator settings</a>.</p>'
+    : '';
+  const noReposHelp = !folders.length
+    ? '<p class="help">No saved project folders yet. <a href="#/projects">Add a project</a> or choose Custom folder path.</p>'
+    : '';
   return (
+    relayWarn +
     '<form class="dp-form" id="dp-form" novalidate>' +
     boxRow +
     '<div class="dp-grid">' +
@@ -3740,14 +4005,15 @@ function dispatchFormHtml() {
     `<div class="dp-row"><label for="dp-worker">Worker type</label><select class="field" id="dp-worker">${dispatchWorkerOptionsHtml(d.tool, d.workerType, customMode)}</select>` +
     `<div id="dp-worker-other-wrap"${customMode ? '' : ' hidden'}><label class="sr-only" for="dp-worker-other">Custom worker type</label>` +
     `<input class="field dp-worker-other" id="dp-worker-other" type="text" maxlength="80" placeholder="Worker type name" autocomplete="off" spellcheck="false" value="${esc(customMode ? d.workerType : '')}"></div></div>` +
-    `<div class="dp-row"><label for="dp-model">Model</label><input class="field" id="dp-model" type="text" list="dp-models" maxlength="80" placeholder="Default" autocomplete="off" spellcheck="false" value="${esc(d.model)}">` +
-    `<datalist id="dp-models">${dispatchModelsListHtml(d.tool)}</datalist></div>` +
+    `<div class="dp-row"><label for="dp-model">Model</label><select class="field" id="dp-model">${dispatchModelOptionsHtml(d.tool, d.model, customModel)}</select>` +
+    `<div id="dp-model-custom-wrap"${customModel ? '' : ' hidden'}><label class="sr-only" for="dp-model-custom">Custom model name</label>` +
+    `<input class="field dp-worker-other" id="dp-model-custom" type="text" maxlength="80" placeholder="Type model ID" autocomplete="off" spellcheck="false" value="${esc(customModel ? d.model : '')}"></div></div>` +
     '</div>' +
     '<div class="dp-grid">' +
     `<div class="dp-row"><label for="dp-effort">Effort</label><select class="field" id="dp-effort">${effortOpts}</select></div>` +
     `<div class="dp-row"><label for="dp-repo-folder">Project / Repo folder</label><select class="field" id="dp-repo-folder">${repoFolderOptionsHtml(d.repoFolder, customRepo)}</select>` +
     `<div id="dp-repo-custom-wrap"${customRepo ? '' : ' hidden'}><label class="sr-only" for="dp-repo-custom">Custom folder path</label>` +
-    `<input class="field dp-worker-other" id="dp-repo-custom" type="text" maxlength="500" placeholder="/home/ada/project or C:\\Users\\ada\\project" autocomplete="off" spellcheck="false" value="${esc(customRepo ? d.repoFolder : '')}"></div></div>` +
+    `<input class="field dp-worker-other" id="dp-repo-custom" type="text" maxlength="500" placeholder="/home/ada/project or C:\\Users\\ada\\project" autocomplete="off" spellcheck="false" value="${esc(customRepo ? d.repoFolder : '')}"></div>${noReposHelp}</div>` +
     '</div>' +
     `<div class="dp-row"><label for="dp-title">Task title</label><input class="field" id="dp-title" type="text" maxlength="120" required autocomplete="off" placeholder="Short summary of the task" value="${esc(d.title)}"></div>` +
     `<div class="dp-row"><label for="dp-instructions">Task instructions &amp; acceptance criteria</label><textarea class="field" id="dp-instructions" rows="6" maxlength="32768" required placeholder="Describe what the worker should do and how to check it.">${esc(d.instructions)}</textarea></div>` +
@@ -3789,18 +4055,21 @@ async function openDispatch(opener, presetBox = '') {
   DISPATCH.boxes = [];
   DISPATCH.hq = false;
   DISPATCH.modelsData = null;
+  DISPATCH.relayRunning = null;
   DISPATCH.loadError = '';
   DISPATCH.error = '';
-  DISPATCH.draft = { box: presetBox || '', tool: 'codex', workerMode: '', workerType: '', model: '', effort: '', priority: '3', repoMode: '', repoFolder: '', title: '', instructions: '' };
+  const labTool = ['codex', 'claude', 'antigravity', 'grok'].includes(presetBox) ? presetBox : 'codex';
+  DISPATCH.draft = { box: presetBox || '', tool: labTool, workerMode: '', workerType: '', modelMode: '', model: '', effort: '', priority: '3', repoMode: '', repoFolder: '', title: '', instructions: '' };
   paintDispatch();
   $('#dispatch-body').scrollTop = 0;
   dlg.showModal();
 
   const needSettings = !(S.set && S.set.info && S.set.info.settings && Array.isArray(S.set.info.settings.projectList));
-  const [dispRes, modelsRes, settingsRes] = await Promise.allSettled([
+  const [dispRes, modelsRes, settingsRes, relayRes] = await Promise.allSettled([
     getJson('/api/dispatch'),
     getJson('/api/models'),
     needSettings ? getJson('/api/settings') : Promise.resolve(null),
+    getJson('/api/relay'),
   ]);
   if (run !== DISPATCH.run || !DISPATCH.open) return;
   DISPATCH.busy = false;
@@ -3810,6 +4079,14 @@ async function openDispatch(opener, presetBox = '') {
   if (settingsRes.status === 'fulfilled' && settingsRes.value && settingsRes.value.settings) {
     DISPATCH.projectList = Array.isArray(settingsRes.value.settings.projectList) ? settingsRes.value.settings.projectList : [];
     if (typeof settingsRes.value.platform === 'string') S.hostPlatform = settingsRes.value.platform;
+  }
+  if (relayRes.status === 'fulfilled' && relayRes.value && typeof relayRes.value === 'object') {
+    if (relayRes.value.supported !== false) DISPATCH.relayRunning = relayRes.value.running === true;
+  }
+  const firstRepo = projectFolderEntries()[0];
+  if (!DISPATCH.draft.repoFolder && firstRepo) {
+    DISPATCH.draft.repoMode = 'pick';
+    DISPATCH.draft.repoFolder = firstRepo.path;
   }
   if (dispRes.status === 'rejected') {
     DISPATCH.loadError = plainError(dispRes.reason);
@@ -3832,6 +4109,9 @@ async function openDispatch(opener, presetBox = '') {
     } else if (DISPATCH.boxes.length > 1 && !DISPATCH.boxes.some((b) => b.id === DISPATCH.draft.box)) {
       DISPATCH.draft.box = DISPATCH.boxes[0].id;
     }
+    if (['codex', 'claude', 'antigravity', 'grok'].includes(DISPATCH.draft.box)) {
+      DISPATCH.draft.tool = DISPATCH.draft.box;
+    }
   }
   paintDispatch();
   const titleEl = $('#dp-title');
@@ -3848,8 +4128,14 @@ function closeDispatch(back = true) {
 function syncDispatchTool(tool) {
   const d = DISPATCH.draft;
   d.tool = tool;
+  if (['codex', 'claude', 'antigravity', 'grok'].includes(d.box) && DISPATCH.boxes.some((b) => b.id === tool)) {
+    d.box = tool;
+    const boxEl = $('#dp-box');
+    if (boxEl) boxEl.value = tool;
+  }
   d.workerMode = '';
   d.workerType = '';
+  d.modelMode = '';
   d.model = '';
   d.effort = '';
   const workerEl = $('#dp-worker');
@@ -3858,10 +4144,12 @@ function syncDispatchTool(tool) {
   if (otherWrap) otherWrap.hidden = true;
   const otherEl = $('#dp-worker-other');
   if (otherEl) otherEl.value = '';
-  const listEl = $('#dp-models');
-  if (listEl) listEl.innerHTML = dispatchModelsListHtml(tool);
   const modelEl = $('#dp-model');
-  if (modelEl) modelEl.value = '';
+  if (modelEl) modelEl.innerHTML = dispatchModelOptionsHtml(tool, '', false);
+  const modelWrap = $('#dp-model-custom-wrap');
+  if (modelWrap) modelWrap.hidden = true;
+  const modelCustomEl = $('#dp-model-custom');
+  if (modelCustomEl) modelCustomEl.value = '';
   const effortEl = $('#dp-effort');
   if (effortEl) effortEl.value = '';
 }
@@ -3886,9 +4174,15 @@ function syncDispatchWorker(value) {
   const m = match.model && typeof match.model.value === 'string' ? match.model.value.trim() : '';
   const e = match.effort && typeof match.effort.value === 'string' ? match.effort.value.trim().toLowerCase() : '';
   if (m) {
+    const knownModel = dispatchModelChoices(d.tool).some(([id]) => id === m);
     d.model = m;
+    d.modelMode = knownModel ? 'pick' : 'other';
     const modelEl = $('#dp-model');
-    if (modelEl) modelEl.value = m;
+    if (modelEl) modelEl.innerHTML = dispatchModelOptionsHtml(d.tool, m, !knownModel);
+    const modelWrap = $('#dp-model-custom-wrap');
+    if (modelWrap) modelWrap.hidden = knownModel;
+    const modelCustomEl = $('#dp-model-custom');
+    if (modelCustomEl) modelCustomEl.value = knownModel ? '' : m;
   }
   if (e && DISPATCH_EFFORT_SET.has(e)) {
     d.effort = e;
@@ -3905,7 +4199,8 @@ async function submitDispatch() {
   const tool = ($('#dp-tool') ? $('#dp-tool').value : d.tool) || 'codex';
   const workerPick = $('#dp-worker') ? $('#dp-worker').value : '';
   const workerType = (workerPick === DISPATCH_WORKER_OTHER ? ($('#dp-worker-other')?.value || '') : workerPick).trim();
-  const model = ($('#dp-model') ? $('#dp-model').value : d.model).trim();
+  const modelPick = $('#dp-model') ? $('#dp-model').value : '';
+  const model = (modelPick === DISPATCH_WORKER_OTHER ? ($('#dp-model-custom')?.value || '') : modelPick).trim();
   const effort = ($('#dp-effort') ? $('#dp-effort').value : d.effort) || '';
   const priority = ($('#dp-priority') ? $('#dp-priority').value : d.priority) || '3';
   const repoPick = $('#dp-repo-folder') ? $('#dp-repo-folder').value : '';
@@ -3913,6 +4208,12 @@ async function submitDispatch() {
   const title = ($('#dp-title') ? $('#dp-title').value : d.title).trim();
   const instructions = ($('#dp-instructions') ? $('#dp-instructions').value : d.instructions).trim();
 
+  if (!repoFolder) {
+    setDispatchError('Pick a Git project folder (or add one in Projects) so the worker can create a branch.');
+    say(DISPATCH.error);
+    ($('#dp-repo-folder') && $('#dp-repo-folder').value === DISPATCH_WORKER_OTHER ? $('#dp-repo-custom') : $('#dp-repo-folder'))?.focus();
+    return;
+  }
   if (!title) {
     setDispatchError('Give the task a short title.');
     say(DISPATCH.error);
@@ -3985,9 +4286,16 @@ dispatchBody.addEventListener('change', (ev) => {
   const d = DISPATCH.draft;
   if (!d) return;
   const t = ev.target;
-  if (t.id === 'dp-box') d.box = t.value;
-  else if (t.id === 'dp-tool') syncDispatchTool(t.value);
+  if (t.id === 'dp-box') {
+    d.box = t.value;
+    if (['codex', 'claude', 'antigravity', 'grok'].includes(t.value) && d.tool !== t.value) {
+      const toolEl = $('#dp-tool');
+      if (toolEl) toolEl.value = t.value;
+      syncDispatchTool(t.value);
+    }
+  } else if (t.id === 'dp-tool') syncDispatchTool(t.value);
   else if (t.id === 'dp-worker') syncDispatchWorker(t.value);
+  else if (t.id === 'dp-model') syncModelSelect(d, t.value, $('#dp-model-custom-wrap'), $('#dp-model-custom'));
   else if (t.id === 'dp-effort') d.effort = t.value;
   else if (t.id === 'dp-priority') d.priority = t.value;
   else if (t.id === 'dp-repo-folder') syncRepoSelect(d, t.value, $('#dp-repo-custom-wrap'), $('#dp-repo-custom'));
@@ -3999,11 +4307,13 @@ dispatchBody.addEventListener('input', (ev) => {
   if (!d) return;
   const t = ev.target;
   if (t.id === 'dp-worker-other') d.workerType = t.value;
-  else if (t.id === 'dp-repo-custom') {
+  else if (t.id === 'dp-model-custom') {
+    d.modelMode = 'other';
+    d.model = t.value;
+  } else if (t.id === 'dp-repo-custom') {
     d.repoMode = 'other';
     d.repoFolder = t.value;
-  } else if (t.id === 'dp-model') d.model = t.value;
-  else if (t.id === 'dp-title') d.title = t.value;
+  } else if (t.id === 'dp-title') d.title = t.value;
   else if (t.id === 'dp-instructions') d.instructions = t.value;
   if (DISPATCH.error) setDispatchError('');
 });
@@ -4020,6 +4330,8 @@ const TASK_DOC_TABS = [
   ['questions.md', 'questions.md'],
   ['handoff.md', 'handoff.md'],
   ['assignment.md', 'assignment.md'],
+  ['W1-report.md', 'W1-report.md'],
+  ['W1.log', 'W1.log'],
 ];
 
 const TASK_MODAL = {
@@ -4102,6 +4414,8 @@ function normalizeTaskResponse(data, reqId, reqBox) {
     'questions.md': docTextOf(srcDocs['questions.md'] ?? raw.questionsRaw ?? raw.questionsMd ?? raw.questions),
     'handoff.md': docTextOf(srcDocs['handoff.md'] ?? raw.handoffRaw ?? raw.handoffMd ?? raw.handoff),
     'assignment.md': docTextOf(srcDocs['assignment.md'] ?? raw.assignmentRaw ?? raw.assignmentMd ?? raw.assignment),
+    'W1-report.md': docTextOf(srcDocs['W1-report.md'] ?? raw.workerReport),
+    'W1.log': docTextOf(srcDocs['W1.log'] ?? raw.workerLog),
   };
   const parsed = parseAssignmentFallback(docs['assignment.md']);
   const box = str(raw.box ?? data?.box ?? snapTask?.box ?? reqBox);
@@ -4118,6 +4432,8 @@ function normalizeTaskResponse(data, reqId, reqBox) {
     boxName,
     title: str(raw.title || parsed.title || snapTask?.title || reqId),
     state: raw.state ?? (typeof raw.status === 'string' ? raw.status : null) ?? snapTask?.state ?? '',
+    startState: str(raw.startState || snapTask?.startState),
+    startError: str(raw.startError || snapTask?.startError),
     updatedAt: raw.updatedAt ?? snapTask?.updatedAt ?? null,
     workers: Array.isArray(raw.workers) ? raw.workers : Array.isArray(snapTask?.workers) ? snapTask.workers : [],
     tool,
@@ -4135,6 +4451,8 @@ function buildTaskEditDraft(task) {
   const wt = task.workerType || '';
   const { types } = dispatchToolInfo(task.tool);
   const knownWorker = wt && types.some((t) => dispatchWorkerName(t) === wt);
+  const mod = task.model || '';
+  const knownModel = mod && dispatchModelChoices(task.tool || 'codex').some(([id]) => id === mod);
   const rf = task.repoFolder || '';
   const knownRepo = rf && projectFolderEntries().some((e) => e.path === rf);
   return {
@@ -4143,7 +4461,8 @@ function buildTaskEditDraft(task) {
     priority: task.priority || '3',
     workerMode: !wt ? '' : knownWorker ? 'pick' : 'other',
     workerType: wt,
-    model: task.model || '',
+    modelMode: !mod ? '' : knownModel ? 'pick' : 'other',
+    model: mod,
     effort: task.effort || '',
     repoMode: !rf ? '' : knownRepo ? 'pick' : 'other',
     repoFolder: rf,
@@ -4158,6 +4477,7 @@ function taskEditFormHtml() {
   const effortOpts = DISPATCH_EFFORTS.map(([id, label]) => `<option value="${id}"${d.effort === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
   const priorityOpts = DISPATCH_PRIORITIES.map(([id, label]) => `<option value="${id}"${d.priority === id ? ' selected' : ''}>${esc(label)}</option>`).join('');
   const customWorker = d.workerMode === 'other';
+  const customModel = d.modelMode === 'other';
   const customRepo = d.repoMode === 'other';
   return (
     '<form class="dp-form" id="ti-edit-form" novalidate>' +
@@ -4170,8 +4490,9 @@ function taskEditFormHtml() {
     `<div class="dp-row"><label for="ti-worker">Worker type</label><select class="field" id="ti-worker">${dispatchWorkerOptionsHtml(d.tool, d.workerType, customWorker)}</select>` +
     `<div id="ti-worker-other-wrap"${customWorker ? '' : ' hidden'}><label class="sr-only" for="ti-worker-other">Custom worker type</label>` +
     `<input class="field dp-worker-other" id="ti-worker-other" type="text" maxlength="80" placeholder="Worker type name" autocomplete="off" spellcheck="false" value="${esc(customWorker ? d.workerType : '')}"></div></div>` +
-    `<div class="dp-row"><label for="ti-model">Model</label><input class="field" id="ti-model" type="text" list="ti-models" maxlength="80" placeholder="Default" autocomplete="off" spellcheck="false" value="${esc(d.model)}">` +
-    `<datalist id="ti-models">${dispatchModelsListHtml(d.tool)}</datalist></div>` +
+    `<div class="dp-row"><label for="ti-model">Model</label><select class="field" id="ti-model">${dispatchModelOptionsHtml(d.tool, d.model, customModel)}</select>` +
+    `<div id="ti-model-custom-wrap"${customModel ? '' : ' hidden'}><label class="sr-only" for="ti-model-custom">Custom model name</label>` +
+    `<input class="field dp-worker-other" id="ti-model-custom" type="text" maxlength="80" placeholder="Type model ID" autocomplete="off" spellcheck="false" value="${esc(customModel ? d.model : '')}"></div></div>` +
     '</div>' +
     '<div class="dp-grid">' +
     `<div class="dp-row"><label for="ti-effort">Effort</label><select class="field" id="ti-effort">${effortOpts}</select></div>` +
@@ -4205,6 +4526,7 @@ function taskModalHtml() {
     `<span class="ti-box-badge">${esc(t.boxName || 'Mailbox')}</span>` +
     `<span class="ti-state-pill ${st.cls}">${esc(st.label)}</span>` +
     '</div>' +
+    (t.startError ? `<p class="note bad">${esc(t.startError)}</p>` : '') +
     (workers.length ? `<div class="ti-workers">${workers.join('')}</div>` : '') +
     (t.repoFolder ? `<p class="ti-meta-repo">Folder: <code>${esc(t.repoFolder)}</code></p>` : '');
   const stateBar = m.demo
@@ -4226,7 +4548,7 @@ function taskModalHtml() {
     : '';
   const msg = `<p class="roll-msg${m.error ? ' bad' : ''}" id="ti-msg" role="status">${m.error ? esc(m.error) : ''}</p>`;
   if (m.editing) return top + stateBar + confirm + msg + taskEditFormHtml();
-  const docTabs = TASK_DOC_TABS.filter(([file]) => file !== 'assignment.md' || m.docs['assignment.md']);
+  const docTabs = TASK_DOC_TABS.filter(([file]) => !['assignment.md', 'W1-report.md', 'W1.log'].includes(file) || m.docs[file]);
   if (!docTabs.some(([file]) => file === m.tab)) m.tab = 'status.md';
   const tabBar =
     '<div class="tabs ti-tabs" role="tablist" aria-label="Task files">' +
@@ -4375,7 +4697,8 @@ async function saveTaskEdit() {
   const priority = ($('#ti-priority') ? $('#ti-priority').value : d.priority) || '3';
   const workerPick = $('#ti-worker') ? $('#ti-worker').value : '';
   const workerType = (workerPick === DISPATCH_WORKER_OTHER ? ($('#ti-worker-other')?.value || '') : workerPick).trim();
-  const model = ($('#ti-model') ? $('#ti-model').value : d.model).trim();
+  const modelPick = $('#ti-model') ? $('#ti-model').value : '';
+  const model = (modelPick === DISPATCH_WORKER_OTHER ? ($('#ti-model-custom')?.value || '') : modelPick).trim();
   const effort = ($('#ti-effort') ? $('#ti-effort').value : d.effort) || '';
   const repoPick = $('#ti-repo-folder') ? $('#ti-repo-folder').value : '';
   const repoFolder = (repoPick === DISPATCH_WORKER_OTHER ? ($('#ti-repo-custom')?.value || '') : repoPick).trim();
@@ -4467,6 +4790,7 @@ function syncTaskEditTool(tool) {
   d.tool = tool;
   d.workerMode = '';
   d.workerType = '';
+  d.modelMode = '';
   d.model = '';
   d.effort = '';
   const workerEl = $('#ti-worker');
@@ -4475,10 +4799,12 @@ function syncTaskEditTool(tool) {
   if (otherWrap) otherWrap.hidden = true;
   const otherEl = $('#ti-worker-other');
   if (otherEl) otherEl.value = '';
-  const listEl = $('#ti-models');
-  if (listEl) listEl.innerHTML = dispatchModelsListHtml(tool);
   const modelEl = $('#ti-model');
-  if (modelEl) modelEl.value = '';
+  if (modelEl) modelEl.innerHTML = dispatchModelOptionsHtml(tool, '', false);
+  const modelWrap = $('#ti-model-custom-wrap');
+  if (modelWrap) modelWrap.hidden = true;
+  const modelCustomEl = $('#ti-model-custom');
+  if (modelCustomEl) modelCustomEl.value = '';
   const effortEl = $('#ti-effort');
   if (effortEl) effortEl.value = '';
 }
@@ -4584,6 +4910,7 @@ taskBody.addEventListener('change', (ev) => {
   if (t.id === 'ti-tool') syncTaskEditTool(t.value);
   else if (t.id === 'ti-priority') d.priority = t.value;
   else if (t.id === 'ti-worker') syncTaskEditWorker(t.value);
+  else if (t.id === 'ti-model') syncModelSelect(d, t.value, $('#ti-model-custom-wrap'), $('#ti-model-custom'));
   else if (t.id === 'ti-effort') d.effort = t.value;
   else if (t.id === 'ti-repo-folder') syncRepoSelect(d, t.value, $('#ti-repo-custom-wrap'), $('#ti-repo-custom'));
   TASK_MODAL.error = '';
@@ -4594,11 +4921,13 @@ taskBody.addEventListener('input', (ev) => {
   if (!d) return;
   const t = ev.target;
   if (t.id === 'ti-worker-other') d.workerType = t.value;
-  else if (t.id === 'ti-repo-custom') {
+  else if (t.id === 'ti-model-custom') {
+    d.modelMode = 'other';
+    d.model = t.value;
+  } else if (t.id === 'ti-repo-custom') {
     d.repoMode = 'other';
     d.repoFolder = t.value;
-  } else if (t.id === 'ti-model') d.model = t.value;
-  else if (t.id === 'ti-title') d.title = t.value;
+  } else if (t.id === 'ti-title') d.title = t.value;
   else if (t.id === 'ti-instructions') d.instructions = t.value;
   if (TASK_MODAL.error) {
     TASK_MODAL.error = '';
@@ -4644,31 +4973,65 @@ const REVIEW_WORDS = { approved: ['Approved', 'gh-ok'], changes: ['Changes asked
 const MERGE_WORDS = { ready: ['Ready to merge', 'gh-ok'], conflict: ['Merge conflict', 'gh-bad'], behind: ['Behind its base branch', 'gh-wait'] };
 const METHOD_WORDS = { squash: 'Squash and merge', merge: 'Create a merge commit', rebase: 'Rebase and merge' };
 
-// [[repo, [[branch, sessions], ...]], ...], sorted. Main sessions first; a helper shows only on a
-// branch no main session of its repository works on.
+// [{ repo, projects, repoLabels, branches: [[branch, sessions], ...] }], sorted by repo name.
+// Includes every GitHub repository of non-reviewer map sessions AND every Pleni project's repositories.
 function repoGroups() {
   const repos = new Map();
+  const byLower = new Map();
+  const ensure = (rawRepo) => {
+    if (typeof rawRepo !== 'string' || !GITHUB_PATH.test(rawRepo)) return null;
+    const low = rawRepo.toLowerCase();
+    const canon = byLower.get(low) || rawRepo;
+    if (!byLower.has(low)) byLower.set(low, canon);
+    if (!repos.has(canon)) repos.set(canon, { repo: canon, projects: [], repoLabels: [], branchMap: new Map() });
+    return repos.get(canon);
+  };
   const nodes = S.index ? S.index.nodes.filter((n) => isSession(n) && n.kind !== 'reviewer' && typeof n.github === 'string' && GITHUB_PATH.test(n.github)) : [];
   for (const pass of ['session', 'agent']) {
-    const before = new Map([...repos].map(([repo, branches]) => [repo, new Set(branches.keys())]));
+    const before = new Map([...repos].map(([repo, g]) => [repo, new Set(g.branchMap.keys())]));
     for (const n of nodes) {
       if ((n.kind === 'session') !== (pass === 'session')) continue;
+      const entry = ensure(n.github);
+      if (!entry) continue;
       const branch = typeof n.subtitle === 'string' ? n.subtitle : '';
-      if (pass === 'agent' && before.get(n.github)?.has(branch)) continue;
-      if (!repos.has(n.github)) repos.set(n.github, new Map());
-      const branches = repos.get(n.github);
-      if (!branches.has(branch)) branches.set(branch, []);
-      branches.get(branch).push(n);
+      if (pass === 'agent' && before.get(entry.repo)?.has(branch)) continue;
+      if (!entry.branchMap.has(branch)) entry.branchMap.set(branch, []);
+      entry.branchMap.get(branch).push(n);
     }
   }
+  const snapProjects = S.snap && Array.isArray(S.snap.projects) ? S.snap.projects : [];
+  for (const p of snapProjects) {
+    if (!p || typeof p !== 'object') continue;
+    const pName = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : '';
+    for (const r of Array.isArray(p.repos) ? p.repos : []) {
+      const entry = ensure(r && r.repo);
+      if (!entry) continue;
+      if (pName && !entry.projects.includes(pName)) entry.projects.push(pName);
+      const lbl = r && typeof r.label === 'string' && r.label.trim() ? r.label.trim() : '';
+      if (lbl && !entry.repoLabels.includes(lbl)) entry.repoLabels.push(lbl);
+    }
+  }
+  const ghRepos = S.gh.data && S.gh.data.on === true && Array.isArray(S.gh.data.repos) ? S.gh.data.repos : [];
+  for (const r of ghRepos) {
+    if (r && typeof r.repo === 'string') ensure(r.repo);
+  }
   const order = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
-  return [...repos]
-    .sort((a, b) => order(a[0], b[0]))
-    .map(([repo, branches]) => [repo, [...branches].sort((a, b) => Number(MAIN_BRANCHES.has(b[0])) - Number(MAIN_BRANCHES.has(a[0])) || order(a[0], b[0]))]);
+  return [...repos.values()]
+    .sort((a, b) => order(a.repo, b.repo))
+    .map((g) => ({
+      repo: g.repo,
+      projects: g.projects,
+      repoLabels: g.repoLabels,
+      branches: [...g.branchMap].sort((a, b) => Number(MAIN_BRANCHES.has(b[0])) - Number(MAIN_BRANCHES.has(a[0])) || order(a[0], b[0])),
+    }));
 }
 
 function githubLink(repo, rest, text) {
   return `<a class="ext" href="${esc(`https://github.com/${repo}${rest}`)}" target="_blank" rel="noopener noreferrer">${esc(text)}<span class="sr-only"> (opens GitHub in a new tab)</span></a>`;
+}
+
+function ghBtnLink(url, label, extraCls = '') {
+  return `<a class="btn btn-sm${extraCls ? ` ${extraCls}` : ''}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}<span class="sr-only"> (opens GitHub in a new tab)</span></a>`;
 }
 
 // Links for one branch: its pull request (if any) and a page to open one. None for a main branch or
@@ -4680,11 +5043,21 @@ function branchLinks(repo, branch) {
     githubLink(repo, `/compare/${path}?expand=1`, 'Open a pull request');
 }
 
-function pullSessionHtml(n) {
+function branchButtonsHtml(repo, branch) {
+  if (!branch || MAIN_BRANCHES.has(branch) || !LINK_BRANCH.test(branch)) return '';
+  const path = branch.split('/').map(encodeURIComponent).join('/');
+  return (
+    ghBtnLink(`https://github.com/${repo}/compare/${path}?expand=1`, 'Create PR') +
+    ghBtnLink(`https://github.com/${repo}/pulls?q=${encodeURIComponent(`is:pr head:${branch}`)}`, 'Find PR')
+  );
+}
+
+function pullSessionChipHtml(n) {
   const status = statusOf(n);
   return (
-    `<li><span class="who">${markHtml(n, 'small')}<button type="button" class="open" data-node="${esc(n.key)}">${esc(titleOf(n))}</button></span>` +
-    `<span class="sub">${esc(rankLine(n))}</span><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span></li>`
+    `<button type="button" class="session-chip" data-node="${esc(n.key)}" title="${esc(rankLine(n))}">` +
+    `${markHtml(n, 'small')}<span>${esc(titleOf(n))}</span>` +
+    `<span class="pill st-${safeClass(status || 'idle')}">${esc(STATUS_WORDS[status] || 'Unknown')}</span></button>`
   );
 }
 
@@ -4730,6 +5103,14 @@ function githubView() {
   };
 }
 
+function ghRepoInfo(gh, repo) {
+  if (!gh || !gh.repos) return null;
+  if (gh.repos.has(repo)) return gh.repos.get(repo);
+  const low = String(repo || '').toLowerCase();
+  for (const [k, v] of gh.repos) if (k.toLowerCase() === low) return v;
+  return null;
+}
+
 // The pull request of a branch: an open one first, else the newest.
 function pullFor(pulls, branch) {
   const mine = pulls.filter((p) => p.branch === branch && p.fork !== true);
@@ -4745,45 +5126,50 @@ function ghPill(map, key) {
   return `<span class="pill${color ? ` ${color}` : ''}">${esc(words)}</span>`;
 }
 
-function pullHtml(repo, p, gh) {
-  const pills = [ghPill(PULL_STATES, p.state)];
+function pullHtml(repo, p, gh, branchSessions = []) {
+  const pills = [];
   if (isOpenPull(p)) pills.push(ghPill(CHECK_WORDS, p.checks), ghPill(REVIEW_WORDS, p.review), ghPill(MERGE_WORDS, p.merge));
   const failing = isOpenPull(p) && p.checks === 'failing' && Array.isArray(p.failing) && p.failing.length
     ? `<span class="gh-fail">Failing: ${esc(p.failing.filter((x) => typeof x === 'string').join(', '))}</span>`
     : '';
-  return (
-    `<div class="pull"><div class="pull-head">${githubLink(repo, `/pull/${p.number}`, `#${p.number} ${typeof p.title === 'string' && p.title ? p.title : 'Pull request'}`)}` +
-    `${isTime(p.updatedAt) ? `<span class="quiet">changed ${agoHtml(p.updatedAt)}</span>` : ''}</div>` +
-    `<div class="pull-pills">${pills.join('')}${failing}</div>${mergeHtml(repo, p, gh)}</div>`
-  );
-}
-
-// The Merge button, its confirm step, or why it cannot be merged yet. Only when signed in and
-// the server allows it.
-function mergeHtml(repo, p, gh) {
   const id = `${repo}#${p.number}`;
   const msg = S.gh.msg && S.gh.msg.id === id
     ? `<p class="roll-msg${S.gh.msg.bad ? ' bad' : ''}" id="gh-msg" tabindex="-1">${esc(S.gh.msg.text)}</p>`
     : '';
-  if (!gh.merge || !isOpenPull(p)) return msg;
-  if (S.gh.merging === id) return `<p class="roll-msg">Merging #${p.number}…</p>`;
-  if (!p.canMerge || !COMMIT_ID.test(p.head || '')) {
-    return `<p class="quiet gh-why">Not ready to merge. ${esc(typeof p.why === 'string' ? p.why : '')}</p>${msg}`;
+  const ref = p.branch ? `<code class="pull-ref">${esc(p.branch)}${p.base ? ` → ${esc(p.base)}` : ''}</code>` : '';
+  const viewBtn = ghBtnLink(`https://github.com/${repo}/pull/${p.number}`, 'View PR');
+  let mergeCtrl = '';
+  let confirmBox = '';
+  let whyLine = '';
+  if (gh.merge && isOpenPull(p)) {
+    if (S.gh.merging === id) {
+      mergeCtrl = `<span class="quiet">Merging…</span>`;
+    } else if (!p.canMerge || !COMMIT_ID.test(p.head || '')) {
+      if (p.why) whyLine = `<p class="quiet gh-why">Not ready to merge. ${esc(p.why)}</p>`;
+    } else if (S.gh.confirm === id) {
+      const into = typeof p.base === 'string' && p.base ? `<code>${esc(p.base)}</code>` : 'its base branch';
+      confirmBox =
+        `<div class="merge-ask" role="group" aria-label="${esc(`Merge #${p.number}`)}"><p>Merge #${p.number} into ${into} with “${esc(METHOD_WORDS[gh.method])}”? This changes ${into} on GitHub.</p>` +
+        `<div class="merge-buttons"><button type="button" class="btn btn-sm primary" data-merge-yes="${esc(id)}">Merge now</button>` +
+        `<button type="button" class="btn btn-sm" data-merge-no="${esc(id)}">Cancel</button></div></div>`;
+    } else {
+      mergeCtrl = `<button type="button" class="btn btn-sm primary" data-merge="${esc(id)}">Merge</button>`;
+    }
   }
-  if (S.gh.confirm === id) {
-    const into = typeof p.base === 'string' && p.base ? `<code>${esc(p.base)}</code>` : 'its base branch';
-    return (
-      `<div class="merge-ask" role="group" aria-label="${esc(`Merge #${p.number}`)}"><p>Merge #${p.number} into ${into} with “${esc(METHOD_WORDS[gh.method])}”? This changes ${into} on GitHub.</p>` +
-      `<div class="merge-buttons"><button type="button" class="btn primary" data-merge-yes="${esc(id)}">Merge now</button>` +
-      `<button type="button" class="btn" data-merge-no="${esc(id)}">Cancel</button></div></div>${msg}`
-    );
-  }
-  return `<div class="merge-buttons"><button type="button" class="btn" data-merge="${esc(id)}">Merge</button></div>${msg}`;
+  const agents = branchSessions.length ? `<div class="pull-agents">${branchSessions.map(pullSessionChipHtml).join('')}</div>` : '';
+  return (
+    `<article class="pull-card${isOpenPull(p) ? '' : ' is-closed'}">` +
+    `<div class="pull-top">${ghPill(PULL_STATES, p.state)}<span class="pull-num">#${p.number}</span>` +
+    `<span class="pull-title">${esc(typeof p.title === 'string' && p.title ? p.title : 'Pull request')}</span>` +
+    `${ref}${isTime(p.updatedAt) ? `<span class="pull-when quiet">${agoHtml(p.updatedAt)}</span>` : ''}</div>` +
+    `<div class="pull-bar"><div class="pull-pills">${pills.join('')}${failing}</div><div class="pull-actions">${viewBtn}${mergeCtrl}</div></div>` +
+    `${whyLine}${confirmBox}${agents}${msg}</article>`
+  );
 }
 
 function findPull(id) {
   const m = PULL_ID.exec(id || '');
-  const info = m && githubView().repos.get(m[1]);
+  const info = m && ghRepoInfo(githubView(), m[1]);
   const pull = info && info.pulls.find((p) => p.number === Number(m[2]));
   return pull ? { repo: m[1], pull } : null;
 }
@@ -4827,17 +5213,44 @@ async function mergeNow(id) {
   }
 }
 
-function githubBarHtml(gh) {
-  if (!gh.on) return S.gh.error ? `<p class="note bad">GitHub status: ${esc(S.gh.error)}</p>` : '';
-  const ats = [...gh.repos.values()].map((r) => r.at).filter(isTime);
-  const when = ats.length ? `, checked ${agoHtml(Math.min(...ats))}` : '';
-  const errors = [...gh.repos.values()].map((r) => r.error);
-  const shared = gh.error || (errors.length && errors.every((e) => e && e === errors[0]) ? errors[0] : '');
+async function enableLiveGithub() {
+  if (S.pullsUi.enabling || !canControl() || (S.snap && S.snap.demo === true)) return;
+  S.pullsUi.enabling = true;
+  renderPulls();
+  try {
+    const info = await getJson('/api/settings');
+    const current = info && info.settings && typeof info.settings === 'object' ? info.settings : clone(DEFAULTS);
+    const next = { ...current, github: { ...(current.github || DEFAULTS.github), live: true } };
+    const res = await fetch('/api/settings', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'X-Pleni': 'settings' },
+      body: JSON.stringify(next),
+    });
+    const body = await readJson(res);
+    if (!res.ok) throw answerError(res, body);
+    S.gh.askedAt = 0;
+    toast('Live GitHub status turned on.');
+    say('Live GitHub status turned on.');
+    await askGithub(true);
+  } catch (err) {
+    const msg = plainError(err);
+    S.gh.error = msg;
+    say(msg);
+  } finally {
+    S.pullsUi.enabling = false;
+    if (S.view === 'pulls') renderPulls();
+  }
+}
+
+function repoMenuHtml(repo) {
+  const item = (rest, label) =>
+    `<a class="gh-menu-item" role="menuitem" href="${esc(`https://github.com/${repo}${rest}`)}" target="_blank" rel="noopener noreferrer">${esc(label)}<span class="sr-only"> (opens GitHub in a new tab)</span></a>`;
   return (
-    `<div class="gh-bar"><span>Live from GitHub${when}${S.gh.asking ? '. Asking GitHub…' : ''}</span>` +
-    '<button type="button" class="btn" data-gh-again="1">Look again</button></div>' +
-    (shared ? `<p class="note bad">${esc(shared)}</p>` : '') +
-    (S.gh.error ? `<p class="note bad">${esc(S.gh.error)}</p>` : '')
+    '<details class="gh-menu">' +
+    '<summary class="btn btn-sm">GitHub ▾</summary>' +
+    `<div class="gh-menu-list" role="menu">${item('', 'Open repository')}${item('/branches', 'Branches')}${item('/actions', 'Actions & checks')}${item('/compare', 'New pull request')}</div>` +
+    '</details>'
   );
 }
 
@@ -4847,47 +5260,156 @@ function renderPulls() {
     setText($('#pulls-meta'), '');
     setHtml(
       $('#pulls'),
-      '<p class="empty">No session on the map works in a GitHub repository. Pleni finds a repository from the git settings in a session\'s folder: the address of its origin remote, on github.com.</p>',
+      '<div class="empty-card"><p class="empty">No GitHub repositories are linked to Pleni yet. Add a project folder or GitHub repository in Projects, or open a session inside a GitHub repo.</p>' +
+      '<p><a class="btn btn-sm primary" href="#/projects">Open Projects</a></p></div>',
     );
     return;
   }
   askGithubSoon();
   const gh = githubView();
+  const projectList = [];
+  const seenProj = new Set();
+  let hasUnassigned = false;
+  for (const g of groups) {
+    if (!g.projects.length) hasUnassigned = true;
+    for (const p of g.projects) {
+      if (!seenProj.has(p)) {
+        seenProj.add(p);
+        projectList.push(p);
+      }
+    }
+  }
+  projectList.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  if (S.pullsUi.project !== 'all' && S.pullsUi.project !== '__none__' && !seenProj.has(S.pullsUi.project)) S.pullsUi.project = 'all';
+  if (S.pullsUi.project === '__none__' && !hasUnassigned) S.pullsUi.project = 'all';
+
+  const projectMatched = groups.filter((g) => {
+    if (S.pullsUi.project === 'all') return true;
+    if (S.pullsUi.project === '__none__') return g.projects.length === 0;
+    return g.projects.includes(S.pullsUi.project);
+  });
+  if (S.pullsUi.repo !== 'all' && !projectMatched.some((g) => g.repo === S.pullsUi.repo)) S.pullsUi.repo = 'all';
+  const repoMatched = S.pullsUi.repo === 'all' ? projectMatched : projectMatched.filter((g) => g.repo === S.pullsUi.repo);
+
+  const visibleGroups = repoMatched.filter((g) => {
+    const info = ghRepoInfo(gh, g.repo) || { pulls: [], error: '' };
+    const openCount = info.pulls.filter((p) => isOpenPull(p) || (S.gh.msg && S.gh.msg.id === `${g.repo}#${p.number}`)).length;
+    if (S.pullsUi.filter === 'open') return openCount > 0;
+    if (S.pullsUi.filter === 'active') return g.branches.length > 0;
+    return true;
+  });
+
   const errors = [...gh.repos.values()].map((r) => r.error);
+  const shared = gh.error || (errors.length && errors.every((e) => e && e === errors[0]) ? errors[0] : '');
   const sharedError = errors.length > 0 && errors.every((e) => e && e === errors[0]);
-  const branchCount = groups.reduce((sum, [, branches]) => sum + branches.length, 0);
-  const sessionCount = groups.reduce((sum, [, branches]) => sum + branches.reduce((n, [, list]) => n + list.length, 0), 0);
+  const totalOpenPulls = groups.reduce((sum, g) => {
+    const info = ghRepoInfo(gh, g.repo);
+    return sum + (info ? info.pulls.filter(isOpenPull).length : 0);
+  }, 0);
+  const sessionCount = groups.reduce((sum, g) => sum + g.branches.reduce((n, [, list]) => n + list.length, 0), 0);
   setText(
     $('#pulls-meta'),
-    `${plural(groups.length, 'GitHub repository', 'GitHub repositories')} · ${plural(branchCount, 'branch', 'branches')} · ${plural(sessionCount, 'session', 'sessions')}`,
+    `${plural(groups.length, 'repository', 'repositories')}${gh.on ? ` · ${plural(totalOpenPulls, 'open PR', 'open PRs')}` : ''} · ${plural(sessionCount, 'active agent', 'active agents')}`,
   );
-  const cards = groups.map(([repo, branches], i) => {
-    const info = gh.repos.get(repo) || { pulls: [], error: '' };
-    const shown = new Set();
-    const rows = branches.map(([branch, list]) => {
-      const name = branch ? `<code>${esc(branch)}</code>` : '<span class="quiet">No branch known</span>';
-      const main = MAIN_BRANCHES.has(branch) ? ' <span class="quiet">(main branch)</span>' : '';
-      const pull = branch && !MAIN_BRANCHES.has(branch) ? pullFor(info.pulls, branch) : null;
-      if (pull) shown.add(pull.number);
-      const links = pull && isOpenPull(pull) ? '' : branchLinks(repo, branch);
-      return `<li class="branch"><div class="branch-head"><span class="branch-name">${name}${main}</span><span class="links">${links}</span></div>` +
-        `${pull ? pullHtml(repo, pull, gh) : ''}<ul class="branch-who">${list.map(pullSessionHtml).join('')}</ul></li>`;
+
+  const projOpts =
+    `<option value="all"${S.pullsUi.project === 'all' ? ' selected' : ''}>All projects (${groups.length})</option>` +
+    projectList.map((p) => `<option value="${esc(p)}"${S.pullsUi.project === p ? ' selected' : ''}>${esc(p)}</option>`).join('') +
+    (hasUnassigned ? `<option value="__none__"${S.pullsUi.project === '__none__' ? ' selected' : ''}>Unassigned</option>` : '');
+  const repoOpts =
+    `<option value="all"${S.pullsUi.repo === 'all' ? ' selected' : ''}>All repositories (${projectMatched.length})</option>` +
+    projectMatched.map((g) => `<option value="${esc(g.repo)}"${S.pullsUi.repo === g.repo ? ' selected' : ''}>${esc(g.repo)}</option>`).join('');
+  const filterOpts = [
+    ['all', 'All repositories'],
+    ['open', 'With open PRs'],
+    ['active', 'With active agents'],
+    ['closed', 'Show closed & merged'],
+  ].map(([val, label]) => `<option value="${val}"${S.pullsUi.filter === val ? ' selected' : ''}>${label}</option>`).join('');
+
+  const ats = [...gh.repos.values()].map((r) => r.at).filter(isTime);
+  const when = ats.length ? `Checked ${agoHtml(Math.min(...ats))}` : '';
+  const statusBtns = gh.on
+    ? `<span class="pill gh-ok">Live</span>${when ? `<span class="quiet">${when}</span>` : ''}` +
+      `<button type="button" class="btn btn-sm" data-gh-again="1"${S.gh.asking ? ' disabled aria-busy="true"' : ''}>${S.gh.asking ? 'Refreshing…' : 'Refresh'}</button>` +
+      '<a class="btn btn-sm" href="#/settings/sources">Settings</a>'
+    : '<span class="pill">Live status off</span>' +
+      (canControl() && !(S.snap && S.snap.demo === true)
+        ? `<button type="button" class="btn btn-sm primary" data-gh-enable${S.pullsUi.enabling ? ' disabled aria-busy="true"' : ''}>${S.pullsUi.enabling ? 'Enabling…' : 'Enable live PRs'}</button>`
+        : '') +
+      '<a class="btn btn-sm" href="#/settings/sources">Settings</a>';
+
+  const toolbar =
+    '<div class="pulls-toolbar">' +
+    '<div class="pulls-filters">' +
+    `<label class="pulls-ctl"><span>Project</span><select class="field" id="pulls-project">${projOpts}</select></label>` +
+    `<label class="pulls-ctl"><span>Repository</span><select class="field" id="pulls-repo">${repoOpts}</select></label>` +
+    `<label class="pulls-ctl"><span>Show</span><select class="field" id="pulls-filter">${filterOpts}</select></label>` +
+    '</div>' +
+    `<div class="pulls-status">${statusBtns}</div>` +
+    '</div>' +
+    (shared ? `<p class="note bad">${esc(shared)}</p>` : '') +
+    (S.gh.error && S.gh.error !== shared ? `<p class="note bad">${esc(S.gh.error)}</p>` : '') +
+    (groups.length > 30 ? '<p class="note">Live GitHub checks cover the first 30 repositories. Pick a project above to narrow down.</p>' : '');
+
+  const cards = visibleGroups.map((g, i) => {
+    const repo = g.repo;
+    const slash = repo.indexOf('/');
+    const owner = slash > 0 ? repo.slice(0, slash) : '';
+    const repoName = slash > 0 ? repo.slice(slash + 1) : repo;
+    const info = ghRepoInfo(gh, repo) || { pulls: [], error: '' };
+    const activeByBranch = new Map(g.branches);
+    const openPulls = info.pulls.filter((p) => isOpenPull(p) || (S.gh.msg && S.gh.msg.id === `${repo}#${p.number}`));
+    const closedPulls = info.pulls.filter((p) => !isOpenPull(p) && !(S.gh.msg && S.gh.msg.id === `${repo}#${p.number}`));
+    const shownBranches = new Set();
+    const pullCards = openPulls.map((p) => {
+      const sess = p.branch && p.fork !== true ? (activeByBranch.get(p.branch) || []) : [];
+      if (p.branch && p.fork !== true) shownBranches.add(p.branch);
+      return pullHtml(repo, p, gh, sess);
     });
-    // One merged from here stays until the next change, so its message can be read.
-    const others = info.pulls.filter((p) => (isOpenPull(p) || (S.gh.msg && S.gh.msg.id === `${repo}#${p.number}`)) && !shown.has(p.number));
+    const extraBranches = g.branches.filter(([branch]) => !shownBranches.has(branch));
+    const branchRows = extraBranches.map(([branch, list]) => {
+      const bName = branch ? `<code>${esc(branch)}</code>` : '<span class="quiet">No branch known</span>';
+      const main = MAIN_BRANCHES.has(branch) ? ' <span class="pill">main</span>' : '';
+      return (
+        `<li class="branch-row"><div class="branch-top"><div class="branch-id">${bName}${main}</div>` +
+        `<div class="branch-acts">${branchButtonsHtml(repo, branch)}</div></div>` +
+        `<div class="branch-chips">${list.map(pullSessionChipHtml).join('')}</div></li>`
+      );
+    });
+    const projBadges = g.projects.map((p) => `<span class="repo-proj-badge">${esc(p)}</span>`).join('');
+    const openBadge = gh.on
+      ? `<span class="pill ${openPulls.length ? 'gh-info' : ''}">${openPulls.length} open</span>`
+      : '';
+    const closedBox = closedPulls.length
+      ? `<details class="pulls-closed"${S.pullsUi.filter === 'closed' ? ' open' : ''}><summary>Recent merged &amp; closed (${closedPulls.length})</summary><div class="pull-list">${closedPulls.map((p) => pullHtml(repo, p, gh)).join('')}</div></details>`
+      : '';
+    const emptyBody = !pullCards.length && !branchRows.length && !closedBox
+      ? `<p class="repo-empty">${gh.on ? 'No open pull requests or active agent branches right now.' : 'Live GitHub status is off. Click Enable live PRs above to check open pull requests, or open GitHub using the menu.'}</p>`
+      : '';
     return (
-      `<section class="repo" aria-labelledby="repo-${i}"><div class="repo-head"><h2 id="repo-${i}">${esc(repo)}</h2>` +
-      `<span class="links">${githubLink(repo, '/pulls', 'Pull requests')}${githubLink(repo, '/branches', 'Branches')}${githubLink(repo, '/actions', 'Checks')}</span></div>` +
+      `<section class="repo-card" aria-labelledby="repo-${i}">` +
+      '<div class="repo-head">' +
+      `<div class="repo-ident"><span class="mark small mk-group" aria-hidden="true">${svgIcon(ICONS.repo)}</span>` +
+      `<h2 id="repo-${i}">${owner ? `<span class="repo-owner">${esc(owner)}/</span>` : ''}${esc(repoName)}</h2>` +
+      `${projBadges}${openBadge}</div>` +
+      `<div class="repo-actions">${ghBtnLink(`https://github.com/${repo}/pulls`, 'Pull requests')}${repoMenuHtml(repo)}</div>` +
+      '</div>' +
       (info.error && !sharedError ? `<p class="note bad">${esc(info.error)}</p>` : '') +
-      `<ul class="branches">${rows.join('')}</ul>` +
-      (others.length ? `<h3 class="gh-others">Other open pull requests</h3><ul class="pulls-more">${others.map((p) => `<li>${pullHtml(repo, p, gh)}</li>`).join('')}</ul>` : '') +
+      (pullCards.length ? `<div class="pull-list">${pullCards.join('')}</div>` : '') +
+      (branchRows.length ? `<ul class="branch-list">${branchRows.join('')}</ul>` : '') +
+      closedBox +
+      emptyBody +
       '</section>'
     );
   });
+
+  const body = visibleGroups.length
+    ? cards.join('')
+    : '<p class="empty">No repositories match the current filters. <button type="button" class="btn btn-sm" data-pulls-reset>Show all repositories</button></p>';
   const note = gh.on
-    ? 'Pleni asks GitHub through the GitHub CLI (gh) on the computer that runs it, about once a minute while this page is open. The links open GitHub in a new tab.'
-    : 'Pleni only links to GitHub; it sends nothing there. To see checks and reviews here, turn on Live GitHub status in Settings, under Sources.';
-  setHtml($('#pulls'), githubBarHtml(gh) + cards.join('') + `<p class="note">${esc(note)}</p>`);
+    ? 'Pleni asks GitHub through the GitHub CLI (gh) on this computer about once a minute while this page is open.'
+    : 'Pleni shows your project and session repositories here without contacting GitHub until you turn on Live GitHub status.';
+  setHtml($('#pulls'), toolbar + `<div class="repo-grid">${body}</div><p class="note">${esc(note)}</p>`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6495,7 +7017,18 @@ function settingsState() {
 // ---- orchestrator & subscription relay ----
 // Settings > Orchestrator picks the OpenAI models and effort for the HQ planner and coordinator,
 // watches HQ and the four subscription-lab mailboxes, and starts or stops the relay (GET/POST /api/relay).
-const ORCH_MODELS = ['gpt-5.4', 'gpt-5.4-mini', 'o3'];
+const ORCH_MODELS = [
+  ['gpt-5.4', 'GPT-5.4'],
+  ['gpt-5.4-mini', 'GPT-5.4 Mini'],
+  ['gpt-5.3-codex', 'GPT-5.3 Codex'],
+  ['gpt-5.2-codex', 'GPT-5.2 Codex'],
+  ['gpt-5.2', 'GPT-5.2'],
+  ['gpt-5.1-codex-max', 'GPT-5.1 Codex Max'],
+  ['gpt-5.1-codex', 'GPT-5.1 Codex'],
+  ['gpt-5.1-codex-mini', 'GPT-5.1 Codex Mini'],
+  ['o3', 'o3'],
+  ['o4-mini', 'o4-mini'],
+];
 const ORCH_EFFORTS = [
   ['low', 'Low'],
   ['medium', 'Medium'],
@@ -6559,21 +7092,37 @@ function paintOrchMsg() {
   el.classList.toggle('bad', !!(m && m.bad));
 }
 
-function orchestratorModelsListHtml() {
-  const choices = new Map();
-  for (const id of ORCH_MODELS) choices.set(id, id);
+function orchestratorModelChoices() {
+  const choices = new Map(ORCH_MODELS);
   const codex = S.models && S.models.data && S.models.data.codex;
   for (const m of (codex && Array.isArray(codex.models) ? codex.models : [])) {
     if (!m || typeof m.id !== 'string' || !m.id) continue;
     const label = typeof m.label === 'string' && m.label && m.label !== m.id ? m.label : m.id;
     if (!choices.has(m.id)) choices.set(m.id, label);
   }
-  return [...choices].map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
+  return [...choices];
+}
+
+function orchestratorModelOptionsHtml(selected, customMode) {
+  const choices = orchestratorModelChoices();
+  const opts = choices.map(([id, label]) => `<option value="${esc(id)}"${!customMode && selected === id ? ' selected' : ''}>${esc(label)}</option>`);
+  opts.push(`<option value="${DISPATCH_WORKER_OTHER}"${customMode ? ' selected' : ''}>Custom model…</option>`);
+  return opts.join('');
 }
 
 function paintOrchestratorModels() {
-  const list = $('#o-codex-models');
-  if (list) setHtml(list, orchestratorModelsListHtml());
+  const choices = orchestratorModelChoices();
+  for (const id of ['o-planner-model', 'o-coord-model']) {
+    const sel = $(`#${id}`);
+    if (!sel) continue;
+    const customEl = $(`#${id}-custom`);
+    const customWrap = $(`#${id}-custom-wrap`);
+    const cur = sel.value === DISPATCH_WORKER_OTHER ? (customEl ? customEl.value.trim() : '') : sel.value;
+    const known = !!cur && choices.some(([mid]) => mid === cur);
+    const customMode = !cur || !known ? sel.value === DISPATCH_WORKER_OTHER : false;
+    sel.innerHTML = orchestratorModelOptionsHtml(known ? cur : '', customMode);
+    if (customWrap) customWrap.hidden = !customMode;
+  }
 }
 
 function orchestratorValue(field) {
@@ -6590,9 +7139,14 @@ function orchestratorEffortRow(id, label, path, help) {
 
 function orchestratorModelRow(id, label, path, help) {
   const value = orchestratorValue(path.split('.')[1]);
+  const choices = orchestratorModelChoices();
+  const custom = !!value && !choices.some(([mid]) => mid === value);
   return (
-    `<div class="srow"><label for="${id}">${esc(label)}</label><div><input class="field" id="${id}" type="text" list="o-codex-models" data-path="${path}" data-kind="text"` +
-    ` value="${esc(value)}" maxlength="100" placeholder="${esc(DEFAULTS.orchestrator.plannerModel)}" autocomplete="off" spellcheck="false"${desc(id, help)}></div>${helpHtml(id, help)}</div>`
+    `<div class="srow"><label for="${id}">${esc(label)}</label><div>` +
+    `<select class="field" id="${id}" data-orch-select="${path}"${desc(id, help)}>${orchestratorModelOptionsHtml(value, custom)}</select>` +
+    `<div id="${id}-custom-wrap"${custom ? '' : ' hidden'}><label class="sr-only" for="${id}-custom">Custom ${esc(label.toLowerCase())}</label>` +
+    `<input class="field dp-worker-other" id="${id}-custom" type="text" data-orch-custom="${path}" value="${esc(custom ? value : '')}" maxlength="100" placeholder="${esc(DEFAULTS.orchestrator.plannerModel)}" autocomplete="off" spellcheck="false"></div>` +
+    `</div>${helpHtml(id, help)}</div>`
   );
 }
 
@@ -6605,13 +7159,13 @@ function orchestratorCardHtml() {
     : demo
       ? '<p class="note">The demo does not change orchestrator settings.</p>'
       : '';
+  const modelHelp = 'Options include GPT-5.4, GPT-5.4 Mini, GPT-5.3 Codex, o3, and o4-mini, plus Codex models found on this computer, or pick Custom model.';
   return (
     '<div data-orchestrator>' +
-    orchestratorModelRow('o-planner-model', 'Planner model', 'orchestrator.plannerModel', 'Options include gpt-5.4, gpt-5.4-mini, and o3, plus any Codex models found on this computer.') +
+    orchestratorModelRow('o-planner-model', 'Planner model', 'orchestrator.plannerModel', modelHelp) +
     orchestratorEffortRow('o-planner-effort', 'Planner effort', 'orchestrator.plannerEffort', 'How hard the planner thinks before handing out work.') +
-    orchestratorModelRow('o-coord-model', 'Coordinator model', 'orchestrator.coordinatorModel', 'Options include gpt-5.4, gpt-5.4-mini, and o3, plus any Codex models found on this computer.') +
+    orchestratorModelRow('o-coord-model', 'Coordinator model', 'orchestrator.coordinatorModel', modelHelp) +
     orchestratorEffortRow('o-coord-effort', 'Coordinator effort', 'orchestrator.coordinatorEffort', 'How hard the coordinator thinks when running tasks.') +
-    `<datalist id="o-codex-models">${orchestratorModelsListHtml()}</datalist>` +
     '</div>' +
     note +
     '<div class="mbtns">' +
@@ -6719,28 +7273,52 @@ function relayStatusHtml() {
   );
 }
 
+function readOrchModelControl(id, root, fallback = '') {
+  const sel = $(`#${id}`, root);
+  if (!sel) return { el: null, value: String(fallback || '').trim() };
+  if (sel.value === DISPATCH_WORKER_OTHER) {
+    const customEl = $(`#${id}-custom`, root);
+    return { el: customEl || sel, value: (customEl ? customEl.value : '').trim() };
+  }
+  return { el: sel, value: sel.value.trim() };
+}
+
+function syncOrchModelControl(id, value) {
+  const sel = $(`#${id}`);
+  if (!sel) return;
+  const customWrap = $(`#${id}-custom-wrap`);
+  const customEl = $(`#${id}-custom`);
+  const known = orchestratorModelChoices().some(([mid]) => mid === value);
+  sel.innerHTML = orchestratorModelOptionsHtml(value, !known);
+  sel.value = known ? value : DISPATCH_WORKER_OTHER;
+  if (customWrap) customWrap.hidden = known;
+  if (customEl) customEl.value = known ? '' : value;
+}
+
 async function saveOrchestrator() {
   const st = S.set;
   if (!st || !st.draft || !canControl() || S.relay.orchBusy || (S.snap && S.snap.demo === true)) return;
-  const pEl = $('#o-planner-model');
+  const pCtrl = readOrchModelControl('o-planner-model', document, orchestratorValue('plannerModel'));
   const peEl = $('#o-planner-effort');
-  const cEl = $('#o-coord-model');
+  const cCtrl = readOrchModelControl('o-coord-model', document, orchestratorValue('coordinatorModel'));
   const ceEl = $('#o-coord-effort');
-  for (const el of [pEl, cEl]) clearFieldError(el);
-  const plannerModel = (pEl ? pEl.value : orchestratorValue('plannerModel')).trim();
-  const coordinatorModel = (cEl ? cEl.value : orchestratorValue('coordinatorModel')).trim();
+  for (const el of [$('#o-planner-model'), $('#o-planner-model-custom'), $('#o-coord-model'), $('#o-coord-model-custom')]) {
+    clearFieldError(el);
+  }
+  const plannerModel = pCtrl.value;
+  const coordinatorModel = cCtrl.value;
   const plannerEffort = peEl ? peEl.value : orchestratorValue('plannerEffort');
   const coordinatorEffort = ceEl ? ceEl.value : orchestratorValue('coordinatorEffort');
   const badModel = (v) => (!v ? 'Type or pick a model name.' : !MODEL_ID.test(v) ? 'A model name has only letters, digits and . - _ : / @ + [ ], up to 100 of them.' : '');
   const pBad = badModel(plannerModel);
   const cBad = badModel(coordinatorModel);
-  if (pBad && pEl) showFieldError(pEl, pBad);
-  if (cBad && cEl) showFieldError(cEl, cBad);
+  if (pBad && pCtrl.el) showFieldError(pCtrl.el, pBad);
+  if (cBad && cCtrl.el) showFieldError(cCtrl.el, cBad);
   if (pBad || cBad) {
     S.relay.orchMsg = { text: 'Not saved. Fix the field marked in red.', bad: true };
     paintOrchMsg();
     say(S.relay.orchMsg.text);
-    (pBad ? pEl : cEl)?.focus();
+    (pBad ? pCtrl.el : cCtrl.el)?.focus();
     return;
   }
   const orchestrator = { plannerModel, plannerEffort, coordinatorModel, coordinatorEffort };
@@ -6758,9 +7336,9 @@ async function saveOrchestrator() {
     const saved = res && res.orchestrator && typeof res.orchestrator === 'object' ? res.orchestrator : orchestrator;
     st.draft.orchestrator = clone(saved);
     if (st.info && st.info.settings) st.info.settings.orchestrator = clone(saved);
-    if (pEl) pEl.value = saved.plannerModel || plannerModel;
+    syncOrchModelControl('o-planner-model', saved.plannerModel || plannerModel);
     if (peEl) peEl.value = saved.plannerEffort || plannerEffort;
-    if (cEl) cEl.value = saved.coordinatorModel || coordinatorModel;
+    syncOrchModelControl('o-coord-model', saved.coordinatorModel || coordinatorModel);
     if (ceEl) ceEl.value = saved.coordinatorEffort || coordinatorEffort;
     updateSettingsMsg();
     if (res && typeof res === 'object') {
@@ -7875,7 +8453,8 @@ function renderSettingsForm() {
     <div class="tabs stabs" role="tablist" aria-label="Groups of settings">${SETTINGS_GROUPS.map(([id, label]) =>
       `<button type="button" role="tab" id="stab-${id}" data-stab="${id}" aria-controls="spanel-${id}" aria-selected="false" tabindex="-1">${label}</button>`).join('')}</div>
     ${group('orchestrator', 'Your OpenAI planner and coordinator, the subscription relay, and Claude Code question hooks.', `
-    <section class="panel" aria-labelledby="s-h-orchestrator" data-find="orchestrator planner coordinator openai codex model effort gpt-5.4 gpt-5.4-mini o3"><h2 id="s-h-orchestrator">OpenAI Planner &amp; Coordinator</h2>
+    ${guideDismissed() ? '<p class="note"><button type="button" class="btn" data-guide-show>Show setup guide</button></p>' : guideHtml('orchestrator')}
+    <section class="panel" aria-labelledby="s-h-orchestrator" data-find="orchestrator planner coordinator openai codex model effort gpt-5.4 gpt-5.4-mini gpt-5.3-codex o3 o4-mini"><h2 id="s-h-orchestrator">OpenAI Planner &amp; Coordinator</h2>
       <p class="note">Choose the OpenAI models and effort levels for your HQ planner and coordinator.</p>
       ${orchestratorCardHtml()}
     </section>
@@ -8146,7 +8725,24 @@ function onSettingsInput(el) {
     setAlerts(el);
     return;
   }
-  if (el.dataset.path) {
+  if (el.dataset.orchSelect) {
+    const wrap = $(`#${el.id}-custom-wrap`);
+    const customEl = $(`#${el.id}-custom`);
+    clearFieldError(el);
+    clearFieldError(customEl);
+    const isCustom = el.value === DISPATCH_WORKER_OTHER;
+    if (wrap) wrap.hidden = !isCustom;
+    if (isCustom && customEl) customEl.focus();
+    const val = isCustom ? (customEl ? customEl.value.trim() : '') : el.value;
+    setPath(st.draft, el.dataset.orchSelect, val);
+    S.relay.orchMsg = null;
+    paintOrchMsg();
+  } else if (el.dataset.orchCustom) {
+    clearFieldError(el);
+    setPath(st.draft, el.dataset.orchCustom, el.value.trim());
+    S.relay.orchMsg = null;
+    paintOrchMsg();
+  } else if (el.dataset.path) {
     if (el.type === 'radio' && !el.checked) return;
     clearFieldError(el);
     setPath(st.draft, el.dataset.path, readValue(el));
@@ -8217,11 +8813,10 @@ function settingsProblems(form) {
     if (v && !FULL_PATH.test(v)) add(el, 'Type the full path of a folder, such as /home/ada/project or C:\\Users\\ada\\project. Or leave it empty.');
   }
   for (const id of ['o-planner-model', 'o-coord-model']) {
-    const el = $(`#${id}`, form);
+    const { el, value } = readOrchModelControl(id, form);
     if (!el) continue;
-    const v = el.value.trim();
-    if (!v) add(el, 'Type or pick a model name.');
-    else if (!MODEL_ID.test(v)) add(el, 'A model name has only letters, digits and . - _ : / @ + [ ], up to 100 of them.');
+    if (!value) add(el, 'Type or pick a model name.');
+    else if (!MODEL_ID.test(value)) add(el, 'A model name has only letters, digits and . - _ : / @ + [ ], up to 100 of them.');
   }
   const remote = [
     ['s-hosts', HOST_NAME, 'is not a host name. Use a name such as pleni.example.ts.net.'],
@@ -8398,8 +8993,47 @@ $('#signin').addEventListener('submit', (ev) => {
 // clicks
 // ---------------------------------------------------------------------------------------------
 
+document.addEventListener('change', (ev) => {
+  const t = ev.target;
+  if (t && t.hasAttribute && t.hasAttribute('data-task-select')) {
+    const key = t.dataset.taskSelect;
+    if (key) {
+      if (t.checked) TASK_SELECT.ids.add(key);
+      else TASK_SELECT.ids.delete(key);
+      TASK_SELECT.confirmDelete = false;
+      TASK_SELECT.msg = null;
+      renderTasks();
+    }
+    return;
+  }
+  if (t && t.id === 'pulls-project') {
+    S.pullsUi.project = t.value;
+    S.pullsUi.repo = 'all';
+    renderPulls();
+    return;
+  }
+  if (t && t.id === 'pulls-repo') {
+    S.pullsUi.repo = t.value;
+    renderPulls();
+    return;
+  }
+  if (t && t.id === 'pulls-filter') {
+    S.pullsUi.filter = t.value;
+    renderPulls();
+  }
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    for (const m of $$('details.gh-menu[open]')) m.open = false;
+  }
+});
+
 document.addEventListener('click', (ev) => {
   if (S.ghRepos.openFor >= 0 && !ev.target.closest('.pf-repo-box')) closeRepoPop();
+  for (const m of $$('details.gh-menu[open]')) {
+    if (!ev.target.closest('details.gh-menu') || (ev.target.closest('.gh-menu-item') && m.contains(ev.target))) m.open = false;
+  }
   if (S.popout && ev.button === 0 && !(ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey)) {
     const link = ev.target.closest('a[href^="#/"]');
     if (link) {
@@ -8410,6 +9044,44 @@ document.addEventListener('click', (ev) => {
   }
   const el = ev.target.closest('button, a.skip');
   if (!el) return;
+  if (el.hasAttribute('data-guide-dismiss')) return setGuideDismissed(true);
+  if (el.hasAttribute('data-guide-show')) return setGuideDismissed(false);
+  if (el.hasAttribute('data-task-sel-all')) {
+    const tasks = S.snap && Array.isArray(S.snap.tasks) ? S.snap.tasks.filter((t) => t && t.id) : [];
+    TASK_SELECT.ids.clear();
+    if (el.dataset.taskSelAll === 'all') for (const t of tasks) TASK_SELECT.ids.add(taskSelKey(t));
+    TASK_SELECT.confirmDelete = false;
+    TASK_SELECT.msg = null;
+    return renderTasks();
+  }
+  if (el.hasAttribute('data-task-sel-open')) {
+    const tasks = S.snap && Array.isArray(S.snap.tasks) ? S.snap.tasks.filter((t) => t && t.id) : [];
+    TASK_SELECT.ids.clear();
+    for (const t of tasks) if (!taskState(t.state).closed) TASK_SELECT.ids.add(taskSelKey(t));
+    TASK_SELECT.confirmDelete = false;
+    TASK_SELECT.msg = null;
+    return renderTasks();
+  }
+  if (el.hasAttribute('data-task-sel-clear')) {
+    TASK_SELECT.ids.clear();
+    TASK_SELECT.confirmDelete = false;
+    TASK_SELECT.msg = null;
+    return renderTasks();
+  }
+  if (el.hasAttribute('data-task-bulk-delete')) {
+    const act = el.dataset.taskBulkDelete;
+    if (act === 'ask' && TASK_SELECT.ids.size) {
+      TASK_SELECT.confirmDelete = true;
+      TASK_SELECT.msg = null;
+      return renderTasks();
+    }
+    if (act === 'no') {
+      TASK_SELECT.confirmDelete = false;
+      return renderTasks();
+    }
+    if (act === 'yes') return void bulkDeleteSelectedTasks();
+    return;
+  }
   if (el.matches('a.skip')) {
     ev.preventDefault();
     $('#main').focus();
@@ -8442,6 +9114,13 @@ document.addEventListener('click', (ev) => {
   if (el.dataset.mergeNo) return mergeCancel(el.dataset.mergeNo);
   if (el.dataset.ghAgain) {
     askGithub(true);
+    return renderPulls();
+  }
+  if (el.hasAttribute('data-gh-enable')) return void enableLiveGithub();
+  if (el.hasAttribute('data-pulls-reset')) {
+    S.pullsUi.project = 'all';
+    S.pullsUi.repo = 'all';
+    S.pullsUi.filter = 'all';
     return renderPulls();
   }
   if (el.dataset.new) return newClick(el.dataset.new);

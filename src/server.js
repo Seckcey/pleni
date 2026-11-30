@@ -19,6 +19,7 @@ import {
 } from './config.js';
 import { stripBom } from './jsonl.js';
 import { snapshotTag } from './model.js';
+import { githubRepo } from './repos.js';
 import { openLimits, openSession } from './open.js';
 import { newAgent } from './newagent.js';
 import { GITHUB_MESSAGES, createGithub } from './github.js';
@@ -1079,16 +1080,27 @@ function modelsOnMap(store, platform) {
 // every repository of each of the person's projects, in list order (so pull requests that cloud
 // sessions opened in a project's repository show even when no session here works in it).
 function reposOnMap(app) {
-  const repos = new Set();
+  const seen = new Set();
+  const repos = [];
+  const add = (repo) => {
+    if (typeof repo !== 'string' || !repo) return;
+    const low = repo.toLowerCase();
+    if (seen.has(low)) return;
+    seen.add(low);
+    repos.push(repo);
+  };
   for (const n of app.store.snapshot()?.nodes ?? []) {
-    if (n && typeof n.github === 'string' && n.kind !== 'reviewer') repos.add(n.github);
+    if (n && typeof n.github === 'string' && n.kind !== 'reviewer') add(n.github);
   }
-  for (const project of app.readSettings().settings.projectList ?? []) {
-    for (const entry of project?.repos ?? []) {
-      if (entry && typeof entry.repo === 'string' && entry.repo) repos.add(entry.repo);
+  if (!app.store.demo) {
+    for (const project of app.readSettings().settings.projectList ?? []) {
+      for (const entry of project?.repos ?? []) add(entry?.repo);
+      for (const f of project?.folders ?? []) {
+        if (f && typeof f.path === 'string' && f.path) add(githubRepo(f.path, { platform: app.platform }));
+      }
     }
   }
-  return [...repos];
+  return repos;
 }
 
 // What Settings shows under Devices, for control sessions: the Tailscale addresses, the key
@@ -1306,13 +1318,25 @@ async function postTaskState(app, req, res, host, who) {
   return sendError(req, res, result.status, result.error);
 }
 
-// Deletes a task folder from its mailbox.
+// Deletes one task folder or a batch of task folders from their mailboxes.
 async function postTaskDelete(app, req, res, host, who) {
   const body = await readJsonPost(req, res, host);
   if (body === undefined) return undefined;
   const state = app.readSettings();
   if (!controlSession(app, host, req, state, who)) return sendError(req, res, 403, DISPATCH_MESSAGES.remote);
   if (app.store.demo) return sendError(req, res, 409, DISPATCH_MESSAGES.demo);
+  if (Array.isArray(body.tasks)) {
+    const result = await app.dispatcher.deleteTasks({
+      settings: state.settings,
+      roots: state.roots,
+      tasks: body.tasks,
+    });
+    if (result.ok) {
+      await app.store.reload?.(state.settings, state.roots);
+      return sendJson(req, res, 200, result);
+    }
+    return sendError(req, res, result.status, result.error);
+  }
   const result = await app.dispatcher.deleteTask({
     settings: state.settings,
     roots: state.roots,
@@ -1435,6 +1459,11 @@ async function postRelay(app, req, res, host, who) {
   else result = await app.workspace.clearHalt(body.box === undefined || body.box === null ? 'all' : body.box, state.settings);
 
   if (result?.ok === false) return sendError(req, res, result.status, result.error);
+  try {
+    await app.store.reload?.(state.settings, state.roots);
+  } catch {
+    // Relay status already succeeded; snapshot refresh catches up on next poll.
+  }
   return sendJson(req, res, 200, result);
 }
 
@@ -1584,20 +1613,36 @@ function sendError(req, res, status, message, headers = {}) {
 
 function fileSettings(file, defaultMailbox = null) {
   let state = null;
+  const normalizeMailbox = (s) => {
+    if (!defaultMailbox) return { settings: s, changed: false };
+    if (s.sources?.mailbox?.root === null && s.sources?.mailbox?.enabled === true) return { settings: s, changed: false };
+    const next = structuredClone(s);
+    next.sources.mailbox = { enabled: true, root: null };
+    return { settings: cleanSettings(next), changed: s.sources?.mailbox?.root !== null };
+  };
   const get = () => {
     if (!state) {
       const loaded = loadSettings(file);
+      const { settings, changed } = normalizeMailbox(loaded.settings);
+      if (changed && !loaded.error) {
+        try {
+          saveSettingsFile(settings, file);
+        } catch {
+          // Non-fatal if settings file cannot be rewritten right now.
+        }
+      }
       state = {
-        settings: loaded.settings,
+        settings,
         file,
-        roots: resolveRoots(loaded.settings, process.env, os.homedir(), process.platform, defaultMailbox),
+        roots: resolveRoots(settings, process.env, os.homedir(), process.platform, defaultMailbox),
         error: loaded.error,
       };
     }
     return state;
   };
   const save = (clean) => {
-    const saved = saveSettingsFile(clean, file);
+    const { settings } = normalizeMailbox(clean);
+    const saved = saveSettingsFile(settings, file);
     state = {
       settings: saved,
       file,
