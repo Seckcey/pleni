@@ -1705,3 +1705,36 @@ test('buildSnapshot exposes mapDensity from settings', () => {
   const compact = buildSnapshot({ now: NOW, settings: cleanSettings({ mapDensity: 'compact' }) });
   assert.equal(compact.mapDensity, 'compact');
 });
+
+test('relay _worktrees/claude/<taskId>/<repoName> resolves repo name, projectIds, and github', (t) => {
+  const dir = tempDir(t);
+  const repoDir = path.join(dir, 'widget');
+  const wtAdmin = path.join(repoDir, '.git', 'worktrees', 'T-20261130-01-widget');
+  fs.mkdirSync(wtAdmin, { recursive: true });
+  fs.writeFileSync(path.join(repoDir, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/ada/widget.git\n');
+  fs.writeFileSync(path.join(wtAdmin, 'commondir'), '../..\n');
+  const treeDir = path.join(dir, '_worktrees', 'claude', 'T-20261130-01-widget', 'widget');
+  fs.mkdirSync(treeDir, { recursive: true });
+  fs.writeFileSync(path.join(treeDir, '.git'), `gitdir: ${wtAdmin}\n`);
+
+  assert.equal(projectName(treeDir), 'widget');
+  const s = snap({
+    settings: { projectList: [{ id: 'projwidget1', name: 'Widget', folders: [{ path: repoDir, label: 'Core' }], repos: [] }] },
+    claude: [session(LEAD, { cwd: treeDir })],
+  });
+  const lead = node(s, LEAD);
+  assert.deepEqual(lead.projectIds, ['projwidget1']);
+  assert.equal(lead.github, 'ada/widget');
+  assert.deepEqual(s.projects[0].repos, [{ repo: 'ada/widget', label: 'Core' }]);
+  assert.equal(JSON.stringify(s.projects).includes(repoDir), false);
+});
+
+test('helper sub-agent without cwd inherits github from parent session', () => {
+  const s = snap({
+    claude: [
+      session(LEAD, { github: 'ada/widget', cwd: '/home/ada/widget' }),
+      session(HELPER, { kind: 'agent', parentKey: LEAD, cwd: null, github: null }),
+    ],
+  });
+  assert.equal(node(s, HELPER).github, 'ada/widget');
+});

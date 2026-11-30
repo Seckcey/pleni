@@ -1426,6 +1426,23 @@ test('GitHub status also asks about the repositories of the person\'s projects',
   );
 });
 
+test('GitHub status detects GitHub origin remotes from local project folders', async (t) => {
+  const dir = tempDir(t, 'pleni-gh-folder-');
+  const localRepo = path.join(dir, 'service');
+  fs.mkdirSync(path.join(localRepo, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(localRepo, '.git', 'config'), '[remote "origin"]\n\turl = git@github.com:ada/service.git\n');
+
+  const github = fakeGithub();
+  const projectList = [{ id: 'projsvc1', name: 'Service', folders: [{ path: localRepo, label: null }], repos: [] }];
+  const { port } = await startServer(t, { store: githubStore(), github, settings: { github: { live: true }, projectList } });
+  const res = await request(port, { path: '/api/github' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(
+    github.calls[0],
+    ['status', { repos: ['ada/notes', 'ada/site', 'ada/service'], fresh: false }],
+  );
+});
+
 test('GitHub status in the demo is made up, and asks nothing', async (t) => {
   const github = fakeGithub();
   const { port } = await startServer(t, { store: githubStore(true), github, settings: { github: { live: true } } });
