@@ -1310,15 +1310,17 @@ export function createWorkspace({ dir, relaySrcDir, projectsDir, platform, spawn
   `{ ok: true, demo: false, supported: platform === 'win32', running, halted, orchestrator, boxes }`
   where each entry in `boxes` has `{ id, name, tool, running, pid, halted, haltReason, pending,
   coordinator, planner }`. `halted` is true when `state.halted === true`, `haltText !== null`, or
-  consecutive failures ≥ 3; `pending` counts items with `state === 'pending'` in `state.notes`,
-  plus waiting `state.starts` (`new` or `launching`) and unstarted open-task `workers/W*-start.md`
-  files.
+  consecutive failures ≥ 3; `pending` counts items with `state === 'pending'` in `state.notes`
+  when a coordinator is enrolled (`coordinator === true`), plus waiting `state.starts` (`new` or
+  `launching`) and unstarted open-task `workers/W*-start.md` files (including those marked `known`
+  at baseline).
 - **Relay lifecycle (`start`, `stop`, `clearHalt`, `close`):**
   - `start(settings)`: Windows-only (`409` otherwise). Calls `ensure(settings)` then spawns
-    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <box>/bin/bridge-relay.ps1 -Start -DebounceSeconds 3 -PollSeconds 4`
-    detached and hidden with `stripApiKeys(env)` for each non-running box (also bumping pre-existing
-    unstarted `W*-start.md` files on freshly started boxes), settling up to `3,000` ms for lock and
-    state files before returning `status(settings)`.
+    `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <box>/bin/bridge-relay.ps1 -Start -DebounceSeconds 3 -PollSeconds 4`
+    hidden (`detached: false`, `windowsHide: true`, `stdio: 'ignore'`, `unref()`) with
+    `stripApiKeys(env)` for each non-running box, settles up to `8,000` ms for lock and state
+    files, and bumps unstarted open-task `W*-start.md` files marked `known` at baseline before
+    returning `status(settings)` (setting `message` if live PowerShell children leave `running: false`).
   - `stop(settings)`: Windows-only (`409` otherwise). Runs `-StopAll` in `hqRoot` and `-Stop` in
     each still-running box (`45,000` ms command timeout) and kills tracked children.
   - `clearHalt(boxId = 'all', settings)`: validates `boxId` (`'all'` or known box id, else `400`),

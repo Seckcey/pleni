@@ -333,9 +333,9 @@ function Read-ToolEvents([string]$Path, [int]$MaxBytes) {
 
 # ---------- status ----------
 if ($Status) {
-    if (-not (Test-Path $WorkerDir)) { throw "No workers folder for $TaskId" }
-    Get-ChildItem $WorkerDir -Filter '*.run.json' | ForEach-Object {
-        $s = Get-Content $_.FullName -Raw | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $WorkerDir)) { throw "No workers folder for $TaskId" }
+    Get-ChildItem -LiteralPath $WorkerDir -Filter '*.run.json' | ForEach-Object {
+        $s = Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
         $alive = $false
         if ($s.state -eq 'running' -and $s.pid) { $alive = [bool](Get-Process -Id $s.pid -ErrorAction SilentlyContinue) }
         $t = [string]$s.tool
@@ -428,7 +428,7 @@ function Get-ToolProgram([string]$Name) {
 # ---------- preflight ----------
 $Exe = Get-ToolProgram $Tool
 $Brief = Join-Path $WorkerDir "$Worker-brief.md"
-if (-not (Test-Path $Brief)) { throw "Brief not found: $Brief" }
+if (-not (Test-Path -LiteralPath $Brief)) { throw "Brief not found: $Brief" }
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
     if ($Tool -eq 'claude') { throw "claude.exe not found at $Exe" }
     throw "$ToolName was not found at $Exe"
@@ -437,9 +437,11 @@ if ($Exe -match '\.js$' -and -not (Get-Command node.exe -CommandType Application
     throw 'node.exe was not found (needed only for a .js program)'
 }
 
-$wtLine = Select-String -LiteralPath $Brief -Pattern '^\s*-\s*\*\*Worktree[^:]*:\*\*\s*(\S+)' | Select-Object -First 1
+$wtLine = Select-String -LiteralPath $Brief -Pattern '^\s*-\s*\*\*Worktree[^:]*:\*\*\s*(.+?)\s*$' | Select-Object -First 1
 if (-not $wtLine) { throw "Brief has no '- **Worktree ...:** <path>' line: $Brief" }
-$Worktree = $wtLine.Matches[0].Groups[1].Value.Trim('`')
+$rawWt = $wtLine.Matches[0].Groups[1].Value.Trim()
+if ($rawWt -match '^`([^`]+)`') { $Worktree = $Matches[1].Trim() }
+else { $Worktree = ($rawWt -replace '\s+\([^)]*\)\s*$', '').Trim() }
 
 # Workers run only inside the worktrees folder.
 $WorktreesDir = ''
@@ -536,12 +538,12 @@ function New-TaskWorktree {
 # -NewWorktree (a start request with New worktree: yes): make the worktree first. The runner never gets it.
 $script:WorktreeNote = ''
 if ($NewWorktree) { New-TaskWorktree }
-if (-not (Test-Path $Worktree)) { throw "Worktree from brief does not exist: $Worktree" }
+if (-not (Test-Path -LiteralPath $Worktree)) { throw "Worktree from brief does not exist: $Worktree" }
 
 $RunFile = Join-Path $WorkerDir "$Worker.run.json"
 $LogFile = Join-Path $WorkerDir "$Worker.log"
-if (Test-Path $RunFile) {
-    $prev = Get-Content $RunFile -Raw | ConvertFrom-Json
+if (Test-Path -LiteralPath $RunFile) {
+    $prev = Get-Content -LiteralPath $RunFile -Raw | ConvertFrom-Json
     if ($prev.state -eq 'running' -and $prev.pid -and (Get-Process -Id $prev.pid -ErrorAction SilentlyContinue)) {
         throw "$Worker for $TaskId is already running (pid $($prev.pid))."
     }
@@ -812,11 +814,12 @@ function Get-EffortText {
 
 # ---------- detach: re-launch this script hidden in foreground mode ----------
 if (-not $Foreground) {
-    $argList = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"",
+    $argWords = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath,
         '-TaskId', $TaskId, '-Worker', $Worker, '-Type', $Type, '-MaxBudgetUsd', $MaxBudgetUsd.ToString($Inv), '-Effort', $Effort, '-Foreground')
-    if ($Model) { $argList += @('-Model', $Model) }
-    if ($Tool -ne 'claude') { $argList += @('-Tool', $Tool) }
-    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -WindowStyle Hidden -PassThru
+    if ($Model) { $argWords += @('-Model', $Model) }
+    if ($Tool -ne 'claude') { $argWords += @('-Tool', $Tool) }
+    $argLine = ($argWords | ForEach-Object { ConvertTo-ArgToken $_ }) -join ' '
+    $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $argLine -WindowStyle Hidden -PassThru
     # For the relay (-ResultFile): the runner's pid and start time name it until its run.json says more. The runner never
     # gets -ResultFile or -NewWorktree, so only the launcher writes the result.
     $ticks = ''
@@ -899,11 +902,10 @@ if ($Tool -eq 'claude') {
     if ($Model) { $claudeArgs += @('--model', $Model) }
     $claudeArgs += @('--effort', $Effort)   # default xhigh ("Extra High")
 
-    # Start-Process joins arguments with spaces; quote each one (no argument contains a double quote).
-    $argString = ($claudeArgs | ForEach-Object { if ($_ -eq '') { '""' } elseif ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+    # Start-Process joins arguments with spaces; quote each one safely for Windows command-line parsing.
     $launch = Get-Launch $Exe
     $prefix = @($launch.prefix)
-    if ($prefix.Count) { $argString = (($prefix | ForEach-Object { '"' + $_ + '"' }) -join ' ') + ' ' + $argString }
+    $argString = ((@($prefix) + @($claudeArgs)) | ForEach-Object { ConvertTo-ArgToken $_ }) -join ' '
 
     $stdin = Join-Path $env:TEMP "claude-worker-$TaskId-$Worker.stdin"
     Set-Content -LiteralPath $stdin -Value '' -NoNewline
