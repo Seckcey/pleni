@@ -1174,3 +1174,33 @@ test('without its folder, the source says so in plain words', (t) => {
   const empty = agyHome(t);
   assert.deepEqual(createAntigravitySource({ root: empty, settings: cleanSettings({}) }).poll(), { ok: true, error: null, root: empty, sessions: [] });
 });
+
+test('reads companion Antigravity desktop folder and infers cwd and Path detail from desktop tool calls', (t) => {
+  const base = agyHome(t);
+  const cliRoot = path.join(base, 'antigravity-cli');
+  const desktopRoot = path.join(base, 'antigravity');
+  const at = T0 - 2 * MINUTE;
+
+  writeTranscript(cliRoot, CID, [ask(at, 'CLI session'), reply(at + 1000, 'Ready.')]);
+  writeMeta(cliRoot, { [CID]: { summary: { WorkspaceURIs: [`file://${FOLDER}`] } } });
+
+  const desktopId = idAt(99);
+  writeTranscript(desktopRoot, desktopId, [
+    ask(at + 2000, 'Desktop task'),
+    uses(at + 3000, [
+      call('read_file', { Path: '/home/ada/.gemini/antigravity/scratch/note.md' }),
+      call('read_file', { Path: '/home/ada/apps/portal/src/index.js' }),
+    ]),
+    ran(at + 4000, 'READ_FILE', 'Contents of index.js'),
+    reply(at + 5000, 'Done reading.'),
+  ]);
+
+  const { poll } = open(cliRoot);
+  const out = poll();
+  assert.equal(out.ok, true);
+  assert.equal(out.sessions.length, 2);
+  const desktop = out.sessions.find((s) => s.id === desktopId);
+  assert.ok(desktop);
+  assert.equal(desktop.title, 'Desktop task');
+  assert.equal(desktop.cwd, '/home/ada/apps/portal');
+});

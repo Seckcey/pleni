@@ -499,3 +499,150 @@ test('spawn-worker.ps1 -NewWorktree runs a stub worker in a path with spaces and
   assert.equal(fs.realpathSync.native(runJson.worktree), fs.realpathSync.native(wtDir));
   await waitForPidsExit([runJson.pid]);
 });
+
+test('createWorkspace.checkTools checks AI CLIs with stripped billing keys and hides local paths', async (t) => {
+  const root = tempDir(t, 'pleni-ws-tools-');
+  const dir = path.join(root, 'mailboxes');
+  const projectsDir = path.join(root, 'projects');
+  const binDir = path.join(root, 'bin');
+  fs.mkdirSync(projectsDir, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+
+  for (const exe of ['codex.exe', 'claude.exe', 'agy.exe', 'grok.exe']) {
+    fs.writeFileSync(path.join(binDir, exe), '', 'utf8');
+  }
+
+  const seenEnvs = [];
+  const execStub = (file, args, opts, cb) => {
+    seenEnvs.push(opts.env);
+    const base = path.basename(file).toLowerCase();
+    if (args[0] === '--version') {
+      return cb(null, `${base} 1.2.3\n`, '');
+    }
+    if (base === 'codex.exe') return cb(null, 'Logged in using ChatGPT\n', '');
+    if (base === 'claude.exe') return cb(Object.assign(new Error('not logged in'), { code: 1 }), JSON.stringify({ loggedIn: false }), '');
+    if (base === 'agy.exe') return cb(null, 'gemini-4-neon-high\n', '');
+    if (base === 'grok.exe') return cb(Object.assign(new Error('unauth'), { code: 1 }), '', 'You are not authenticated.');
+    return cb(null, '', '');
+  };
+
+  const ws = createWorkspace({
+    dir,
+    relaySrcDir: RELAY_SRC_DIR,
+    projectsDir,
+    platform: 'win32',
+    execFile: execStub,
+    env: {
+      PATH: binDir,
+      SystemRoot: 'C:\\Windows',
+      OPENAI_API_KEY: 'sk-secret',
+      ANTHROPIC_API_KEY: 'ant-secret',
+      XAI_API_KEY: 'xai-secret',
+      GEMINI_API_KEY: 'gem-secret',
+    },
+    now: () => 1700000000000,
+  });
+
+  const st = await ws.checkTools();
+  assert.equal(st.ok, true);
+  assert.equal(st.tools.checkedAt, 1700000000000);
+  const byId = Object.fromEntries(st.tools.items.map((item) => [item.id, item]));
+  assert.equal(byId.codex.installed, true);
+  assert.equal(byId.codex.signedIn, true);
+  assert.equal(byId.codex.version, '1.2.3');
+  assert.equal(byId.claude.signedIn, false);
+  assert.equal(byId.antigravity.signedIn, true);
+  assert.equal(byId.grok.signedIn, false);
+  assert.equal(JSON.stringify(st).includes(binDir), false);
+  assert.equal(JSON.stringify(st).includes(projectsDir), false);
+  for (const envUsed of seenEnvs) {
+    assert.equal('OPENAI_API_KEY' in envUsed, false);
+    assert.equal('ANTHROPIC_API_KEY' in envUsed, false);
+    assert.equal('XAI_API_KEY' in envUsed, false);
+    assert.equal('GEMINI_API_KEY' in envUsed, false);
+  }
+});
+
+test('createWorkspace.enroll creates HQ coordinator orders, enrolls planner and coordinator threads, and clears halt', async (t) => {
+  const root = tempDir(t, 'pleni-ws-enroll-');
+  const dir = path.join(root, 'mailboxes');
+  const projectsDir = path.join(root, 'projects');
+  const binDir = path.join(root, 'bin');
+  fs.mkdirSync(projectsDir, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, 'codex.exe'), '', 'utf8');
+
+  const calls = [];
+  const execStub = (file, args, opts, cb) => {
+    calls.push({ file, args, cwd: opts.cwd });
+    if (file.endsWith('codex.exe')) {
+      const threadId = opts.cwd === path.join(dir, 'hq') ? 'thread-planner-1' : 'thread-coord-2';
+      return cb(null, `${JSON.stringify({ type: 'thread.started', thread_id: threadId })}\n`, '');
+    }
+    return cb(null, 'OK', '');
+  };
+  const spawnStub = () => ({ pid: 0, once() {}, unref() {} });
+
+  const ws = createWorkspace({
+    dir,
+    relaySrcDir: RELAY_SRC_DIR,
+    projectsDir,
+    platform: 'win32',
+    execFile: execStub,
+    spawn: spawnStub,
+    env: { PATH: binDir, SystemRoot: 'C:\\Windows' },
+  });
+
+  const res = await ws.enroll({
+    orchestrator: { plannerModel: 'gpt-5.4', plannerEffort: 'high', coordinatorModel: 'gpt-5.4-mini', coordinatorEffort: 'medium' },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(
+    fs.existsSync(path.join(projectsDir, '_coordinators', 'hq', 'AGENTS.md')),
+    true,
+  );
+  const psCalls = calls.filter((c) => c.args.includes('-EnrollCodex') || c.args.includes('-Enroll') || c.args.includes('-ClearHalt'));
+  assert.ok(psCalls.some((c) => c.args.includes('-EnrollCodex') && c.args.includes('thread-planner-1')));
+  assert.ok(psCalls.some((c) => c.args.includes('-Enroll') && c.args.includes('thread-coord-2')));
+  assert.ok(psCalls.some((c) => c.args.includes('-ClearHalt')));
+});
+
+test('createWorkspace.enroll falls back to Codex default model when requested -m model is unsupported', async (t) => {
+  const root = tempDir(t, 'pleni-ws-model-fallback-');
+  const dir = path.join(root, 'mailboxes');
+  const projectsDir = path.join(root, 'projects');
+  const binDir = path.join(root, 'bin');
+  fs.mkdirSync(projectsDir, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, 'codex.exe'), '', 'utf8');
+
+  const execStub = (file, args, opts, cb) => {
+    if (file.endsWith('codex.exe')) {
+      if (args.includes('-m')) {
+        return cb(null, [
+          JSON.stringify({ type: 'thread.started', thread_id: 'bad-thread' }),
+          JSON.stringify({ type: 'event_msg', payload: { error: { message: 'model_not_found' } } }),
+        ].join('\n'), '');
+      }
+      const tid = opts.cwd === path.join(dir, 'hq') ? 'fallback-planner-1' : 'fallback-coord-2';
+      return cb(null, `${JSON.stringify({ type: 'thread.started', thread_id: tid })}\n`, '');
+    }
+    return cb(null, 'OK', '');
+  };
+  const spawnStub = () => ({ pid: 0, once() {}, unref() {} });
+
+  const ws = createWorkspace({
+    dir,
+    relaySrcDir: RELAY_SRC_DIR,
+    projectsDir,
+    platform: 'win32',
+    execFile: execStub,
+    spawn: spawnStub,
+    env: { PATH: binDir, SystemRoot: 'C:\\Windows' },
+  });
+
+  const res = await ws.enroll({
+    orchestrator: { plannerModel: 'gpt-5.4', plannerEffort: 'high', coordinatorModel: 'gpt-5.4', coordinatorEffort: 'high' },
+  });
+  assert.equal(res.ok, true);
+});

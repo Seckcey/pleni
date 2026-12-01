@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanSettings } from '../src/config.js';
-import { DISPATCH_TOOLS, createTaskDispatcher, listMailboxes } from '../src/dispatch.js';
+import { DISPATCH_TOOLS, buildWorkerBrief, createTaskDispatcher, listMailboxes } from '../src/dispatch.js';
 import { createServer } from '../src/server.js';
 import { createSignin } from '../src/signin.js';
 import { createMailboxesSource } from '../src/sources/mailbox.js';
@@ -1029,4 +1029,72 @@ test('dispatch auto-stages worker brief/start for start_requests boxes, reads wo
   assert.equal(fs.existsSync(taskDir), false);
   assert.equal(fs.existsSync(path.join(hq, 'tasks', third.id)), false);
   assert.equal(fs.existsSync(path.join(claudeBox, 'tasks', second.id)), true);
+});
+
+test('buildWorkerBrief omits assignment.md Read-first and readTask surfaces worktree, branch, and W1.log.err fallback', (t) => {
+  const dir = tempDir(t, 'pleni-dispatch-brief-');
+  const hq = makeMailbox(path.join(dir, 'hq'));
+  const claudeBox = makeMailbox(path.join(dir, 'claude'));
+  const repo = path.join(dir, 'sample-repo');
+  fs.mkdirSync(repo, { recursive: true });
+  const worktreeDir = path.join(dir, '_worktrees', 'claude', 'T-20261130-01-brief', 'sample-repo');
+
+  const brief = buildWorkerBrief({
+    taskId: 'T-20261130-01-brief',
+    targetRoot: claudeBox,
+    worktreeDir,
+    repoFolder: repo,
+    headSha: 'abc1234',
+    clean: {
+      tool: 'antigravity',
+      workerType: '',
+      model: 'gemini-4-neon-high',
+      effort: 'high',
+      title: 'Fix header link',
+      instructions: 'Update the header link.',
+    },
+  });
+  assert.equal(brief.includes('## Read first'), false);
+  assert.equal(brief.includes('assignment.md'), false);
+  assert.match(brief, /\*\*Branch:\*\* claude\/T-20261130-01-brief/);
+
+  fs.mkdirSync(path.join(hq, 'bin'), { recursive: true });
+  fs.writeFileSync(
+    path.join(hq, 'bin', 'relay-settings.json'),
+    JSON.stringify({ role: 'hq', projects: [{ id: 'claude', name: 'Claude Code', mailbox: claudeBox }] }),
+  );
+  const dispatcher = createTaskDispatcher();
+  const base = mailboxInput(hq);
+  const created = dispatcher.dispatch({
+    ...base,
+    box: 'claude',
+    tool: 'grok',
+    title: 'Inspect error fallback',
+    repoFolder: repo,
+    instructions: 'Check log error fallback.',
+    spawnWorker: false,
+  });
+  assert.equal(created.ok, true, created.error);
+
+  const wDir = path.join(claudeBox, 'tasks', created.id, 'workers');
+  fs.mkdirSync(wDir, { recursive: true });
+  fs.writeFileSync(path.join(wDir, 'W1-brief.md'), brief, 'utf8');
+  fs.writeFileSync(
+    path.join(wDir, 'W1.run.json'),
+    JSON.stringify({ state: 'failed (not signed in)', tool: 'grok', note: 'Run grok login first.' }),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(wDir, 'W1.log.err'), 'Not signed in. Run grok login.\n', 'utf8');
+
+  const detail = dispatcher.readTask({
+    ...base,
+    box: 'claude',
+    id: created.id,
+  });
+  assert.equal(detail.ok, true);
+  assert.equal(detail.task.worktree, worktreeDir);
+  assert.equal(detail.task.branch, 'claude/T-20261130-01-brief');
+  assert.equal(detail.task.workerLog, 'Not signed in. Run grok login.\n');
+  assert.equal(detail.task.workerLogErr, 'Not signed in. Run grok login.\n');
+  assert.equal(detail.task.startError, 'Run grok login first.');
 });

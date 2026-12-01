@@ -215,10 +215,25 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
     const relayState = readRealJson(path.join(target.root, '.relay', 'state.json'));
     const startRec = relayState?.starts && typeof relayState.starts === 'object' ? relayState.starts[`${id}/W1`] : null;
     const startState = typeof startRec?.state === 'string' ? startRec.state : null;
-    const startError = startState === 'refused' && typeof startRec?.message === 'string' ? startRec.message.trim() : '';
     const workerReport = readTaskText(path.join(taskDir, 'workers', 'W1-report.md'));
     const rawLog = readTaskText(path.join(taskDir, 'workers', 'W1.log'));
-    const workerLog = rawLog.length > MAX_LOG_CHARS ? rawLog.slice(-MAX_LOG_CHARS) : rawLog;
+    const rawErr = readTaskText(path.join(taskDir, 'workers', 'W1.log.err'));
+    const briefRaw = readTaskText(path.join(taskDir, 'workers', 'W1-brief.md'));
+    const brief = parseWorkerBrief(briefRaw);
+    const w1Run = readRealJson(path.join(taskDir, 'workers', 'W1.run.json'));
+    const worktree = brief.worktree || workers.find((w) => w.worktree)?.worktree || '';
+    const branch = brief.branch || (typeof w1Run?.branch === 'string' ? w1Run.branch.trim() : '');
+    const workerLogErr = rawErr.length > MAX_LOG_CHARS ? rawErr.slice(-MAX_LOG_CHARS) : rawErr;
+    const combinedLog = rawLog && rawErr
+      ? `${rawLog.trimEnd()}\n\n--- Errors (W1.log.err) ---\n${rawErr}`
+      : (rawLog || rawErr);
+    const workerLog = combinedLog.length > MAX_LOG_CHARS ? combinedLog.slice(-MAX_LOG_CHARS) : combinedLog;
+    const w1Note = typeof w1Run?.note === 'string' ? w1Run.note.trim() : '';
+    const firstErrLine = rawErr.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
+    const workerFailed = workers.some((w) => /^(failed|error)\b/i.test(String(w.state || '')));
+    const startError = startState === 'refused' && typeof startRec?.message === 'string'
+      ? startRec.message.trim()
+      : (workerFailed ? (w1Note || firstErrLine) : '');
 
     return {
       ok: true,
@@ -236,6 +251,8 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
         model: parsed.model,
         effort: parsed.effort,
         repoFolder: parsed.repoFolder,
+        worktree,
+        branch,
         instructions: parsed.instructions,
         assignmentRaw,
         statusRaw,
@@ -243,6 +260,7 @@ export function createTaskDispatcher({ now = Date.now, platform = process.platfo
         handoffRaw,
         workerReport,
         workerLog,
+        workerLogErr,
         workers,
       },
     };
@@ -399,7 +417,7 @@ function normalizeStartModel(tool, model) {
   return m;
 }
 
-function buildWorkerBrief({ taskId, targetRoot, worktreeDir, repoFolder, headSha, clean }) {
+export function buildWorkerBrief({ taskId, targetRoot, worktreeDir, repoFolder, headSha, clean }) {
   const workerType = /review/i.test(clean.workerType) ? 'read-only review' : 'implementation';
   const effort = normalizeStartEffort(clean.tool, clean.effort);
   const model = normalizeStartModel(clean.tool, clean.model) || 'default';
@@ -417,9 +435,6 @@ function buildWorkerBrief({ taskId, targetRoot, worktreeDir, repoFolder, headSha
     `- **Model and effort:** ${model}, ${effort}   (why: chosen when the task was dispatched)`,
     `- **Tool:** ${clean.tool}`,
     ...(clean.workerType ? [`- **Worker type:** ${clean.workerType}`] : []),
-    '',
-    '## Read first',
-    `- \`${targetRoot}\\tasks\\${taskId}\\assignment.md\``,
     '',
     '## Do',
     `1. Complete the task instructions for "${clean.title}".`,
@@ -822,6 +837,16 @@ function withoutClosingHashes(text) {
   while (start > 0 && text[start - 1] === '#') start--;
   if (start < end && start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) end = start;
   return text.slice(0, end);
+}
+
+function parseWorkerBrief(text) {
+  if (typeof text !== 'string' || !text) return { worktree: '', branch: '' };
+  const worktreeMatch = /^- \*\*Worktree[^:]*:\*\*\s*(.+)$/mi.exec(text);
+  const branchMatch = /^- \*\*Branch:\*\*\s*(.+)$/mi.exec(text);
+  return {
+    worktree: worktreeMatch ? worktreeMatch[1].trim() : '',
+    branch: branchMatch ? branchMatch[1].trim() : '',
+  };
 }
 
 function readWorkers(taskDir) {

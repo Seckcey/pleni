@@ -933,7 +933,9 @@ if ($Tool -eq 'claude') {
             -RedirectStandardInput $stdin -RedirectStandardOutput $LogFile -RedirectStandardError $errFile
         $exit = $proc.ExitCode
     } catch {
-        "launcher error: $($_.Exception.Message)" | Add-Content -LiteralPath $errFile
+        $msg = $_.Exception.Message
+        "launcher error: $msg" | Add-Content -LiteralPath $errFile
+        $state.note = $msg
         $exit = -1
     } finally {
         foreach ($name in $previousEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process') }
@@ -1355,7 +1357,8 @@ if ($Tool -eq 'claude') {
                     }
                 }
                 if ($why) { $why = Get-ShortText $why }
-                if ($errText -match '(?i)not logged in|authentication required|unauthorized|sign in' -or $why -match '(?i)not logged in|authentication required|unauthorized|sign in') {
+                $authErrRe = '(?i)not (?:logged|signed) in|not authenticated|authentication required|unauthorized|sign in'
+                if ($errText -match $authErrRe -or $why -match $authErrRe) {
                     $state.state = 'failed (not signed in)'
                 }
                 if ($why) { $state.note = "Grok stopped (exit $exit): $why" }

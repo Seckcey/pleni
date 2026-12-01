@@ -38,11 +38,58 @@ const MAX_ALERT_CHARS = 300;
 const START_SETTLE_MS = 300;
 const START_WAIT_MS = 8_000;
 const RELAY_COMMAND_TIMEOUT_MS = 45_000;
+const TOOL_CHECK_TIMEOUT_MS = 15_000;
+const ENROLL_TIMEOUT_MS = 90_000;
 
 const MESSAGES = Object.freeze({
   windowsOnly: 'The mailbox relay runs on Windows PowerShell.',
   unknownBox: 'Unknown mailbox.',
+  codexMissing: 'Codex CLI was not found on this computer. Install Codex and run "codex login" first.',
+  enrollDirMissing: 'Create the projects folder before enrolling HQ.',
 });
+
+const AI_TOOLS = Object.freeze([
+  Object.freeze({
+    id: 'codex',
+    name: 'Codex',
+    cmd: 'codex',
+    fallbackDirs: Object.freeze(['LocalAppData\\Programs\\OpenAI\\Codex\\bin', 'AppData\\npm']),
+    versionArgs: Object.freeze(['--version']),
+    statusArgs: Object.freeze(['login', 'status']),
+    loginCommand: 'codex login',
+    updateCommand: 'npm install -g @openai/codex@latest',
+  }),
+  Object.freeze({
+    id: 'claude',
+    name: 'Claude Code',
+    cmd: 'claude',
+    fallbackDirs: Object.freeze(['.local\\bin', 'AppData\\npm', 'LocalAppData\\Programs\\claude-code']),
+    versionArgs: Object.freeze(['--version']),
+    statusArgs: Object.freeze(['auth', 'status']),
+    loginCommand: 'claude auth login',
+    updateCommand: 'claude update',
+  }),
+  Object.freeze({
+    id: 'antigravity',
+    name: 'Antigravity',
+    cmd: 'agy',
+    fallbackDirs: Object.freeze(['LocalAppData\\agy\\bin', 'LocalAppData\\Programs\\antigravity\\bin']),
+    versionArgs: Object.freeze(['--version']),
+    statusArgs: Object.freeze(['models']),
+    loginCommand: 'agy',
+    updateCommand: 'agy update',
+  }),
+  Object.freeze({
+    id: 'grok',
+    name: 'Grok',
+    cmd: 'grok',
+    fallbackDirs: Object.freeze(['.grok\\bin']),
+    versionArgs: Object.freeze(['--version']),
+    statusArgs: Object.freeze(['models']),
+    loginCommand: 'grok login',
+    updateCommand: 'grok update',
+  }),
+]);
 
 // Returns a shallow copy of env with API billing keys removed (matching case-insensitively on
 // Windows keys), so child processes strictly use local subscriptions.
@@ -72,7 +119,9 @@ export function createWorkspace({
     ...FIXED_LAB_BOXES.map((b) => ({ id: b.id, name: b.name, tool: b.tool, root: path.join(dir, b.id), isHq: false })),
   ];
   const tracked = new Set();
+  const coordDir = projectsDir ? path.join(projectsDir, '_coordinators', 'hq') : '';
   let lastSettings = null;
+  let lastTools = null;
 
   function ensure(settings) {
     if (settings !== undefined) lastSettings = settings;
@@ -93,6 +142,9 @@ export function createWorkspace({
     copyIfSourceExists(coordSrc, path.join(box.root, 'coordinator', 'AGENTS.md'));
     if (box.isHq) {
       copyIfSourceExists(path.join(relaySrcDir, 'ORCHESTRATOR.md'), path.join(box.root, 'AGENTS.md'));
+      if (coordDir && projectsDir && fs.existsSync(projectsDir)) {
+        copyIfSourceExists(coordSrc, path.join(coordDir, 'AGENTS.md'));
+      }
     }
 
     fs.mkdirSync(path.join(box.root, 'tasks'), { recursive: true });
@@ -162,6 +214,7 @@ export function createWorkspace({
       halted: list.some((b) => b.halted),
       orchestrator: cleanOrchestrator(current?.orchestrator),
       boxes: list,
+      tools: lastTools,
     };
   }
 
@@ -261,11 +314,72 @@ export function createWorkspace({
     return status(settings);
   }
 
+  async function checkTools(settings) {
+    if (settings !== undefined) lastSettings = settings;
+    const childEnv = stripApiKeys(env);
+    const psExe = powershellExe(env);
+    const checked = [];
+    for (const spec of AI_TOOLS) {
+      checked.push(await inspectTool(spec, execFile, psExe, env, childEnv, platform, hqRoot));
+    }
+    lastTools = { checkedAt: now(), items: checked };
+    return status(settings);
+  }
+
+  async function enroll(settings) {
+    if (settings !== undefined) lastSettings = settings;
+    if (platform !== 'win32') return refuse(409, MESSAGES.windowsOnly);
+    if (!coordDir || !projectsDir || !fs.existsSync(projectsDir)) {
+      return refuse(400, MESSAGES.enrollDirMissing);
+    }
+
+    ensure(settings);
+    const current = settings ?? lastSettings;
+    const orch = cleanOrchestrator(current?.orchestrator);
+    const psExe = powershellExe(env);
+    const childEnv = stripApiKeys(env);
+
+    // Stop HQ relay before rewriting planner/coordinator enrollments so its lock and stamps stay consistent.
+    if (readLockStatus(hqRoot).running) {
+      await runPs(execFile, psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(hqRoot, 'bin', 'bridge-relay.ps1'), '-Stop'], hqRoot, childEnv);
+    }
+
+    const codexSpec = AI_TOOLS[0];
+    const codexBin = findCliBinary(codexSpec.cmd, codexSpec.fallbackDirs, env, platform);
+    const plannerJson = readJson(path.join(hqRoot, '.relay', 'codex.json'), MAX_JSON_BYTES);
+    const coordJson = readJson(path.join(hqRoot, '.relay', 'coordinator.json'), MAX_JSON_BYTES);
+    const hasPlanner = typeof plannerJson?.thread_id === 'string' && plannerJson.thread_id.trim().length > 0;
+    const hasCoord = coordJson?.tool === 'codex' && typeof coordJson?.thread_id === 'string' && coordJson.thread_id.trim().length > 0;
+
+    if ((!hasPlanner || !hasCoord) && !codexBin) {
+      return refuse(409, MESSAGES.codexMissing);
+    }
+
+    if (!hasPlanner) {
+      const boot = await runCodexThread(execFile, psExe, codexBin, hqRoot, orch.plannerModel, orch.plannerEffort, 'Reply with READY only. Do not create tasks or edit files yet.', childEnv, platform);
+      if (!boot.ok) return refuse(409, boot.error);
+      const enr = await execResult(execFile, psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(hqRoot, 'bin', 'bridge-relay.ps1'), '-EnrollCodex', '-ThreadId', boot.threadId], { cwd: hqRoot, env: childEnv, timeout: RELAY_COMMAND_TIMEOUT_MS, windowsHide: true });
+      if (enr.code !== 0) return refuse(500, firstText(enr.stderr, enr.stdout, 'Could not save HQ planner enrollment.'));
+    }
+
+    if (!hasCoord) {
+      copyIfSourceExists(path.join(relaySrcDir, 'COORDINATOR.md'), path.join(coordDir, 'AGENTS.md'));
+      const boot = await runCodexThread(execFile, psExe, codexBin, coordDir, orch.coordinatorModel, orch.coordinatorEffort, 'Reply with READY only. Wait for relay turns.', childEnv, platform);
+      if (!boot.ok) return refuse(409, boot.error);
+      const enr = await execResult(execFile, psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(hqRoot, 'bin', 'bridge-relay.ps1'), '-Enroll', '-Tool', 'codex', '-ThreadId', boot.threadId, '-Model', orch.coordinatorModel, '-Effort', orch.coordinatorEffort], { cwd: hqRoot, env: childEnv, timeout: RELAY_COMMAND_TIMEOUT_MS, windowsHide: true });
+      if (enr.code !== 0) return refuse(500, firstText(enr.stderr, enr.stdout, 'Could not save HQ coordinator enrollment.'));
+    }
+
+    ensure(settings);
+    await runPs(execFile, psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(hqRoot, 'bin', 'bridge-relay.ps1'), '-ClearHalt'], hqRoot, childEnv);
+    return start(settings);
+  }
+
   function close() {
     terminateTracked(tracked);
   }
 
-  return { dir, hqRoot, ensure, status, start, stop, clearHalt, close };
+  return { dir, hqRoot, ensure, status, start, stop, clearHalt, checkTools, enroll, close };
 }
 
 function powershellExe(env) {
@@ -282,6 +396,175 @@ function runPs(execFile, file, args, cwd, env) {
       resolve();
     }
   });
+}
+
+function execResult(execFile, file, args, opts) {
+  return new Promise((resolve) => {
+    try {
+      const child = execFile(file, args, opts, (err, stdout = '', stderr = '') => {
+        const code = err ? (Number.isInteger(err.code) ? err.code : 1) : 0;
+        resolve({ code, stdout: String(stdout || ''), stderr: String(stderr || ''), err: err || null });
+      });
+      child?.stdin?.end?.();
+    } catch (err) {
+      resolve({ code: 1, stdout: '', stderr: err?.message ? String(err.message) : '', err });
+    }
+  });
+}
+
+function runCli(execFile, psExe, binPath, args, cwd, childEnv, platform, timeoutMs = TOOL_CHECK_TIMEOUT_MS) {
+  if (platform === 'win32' && /\.(?:cmd|ps1)$/i.test(binPath)) {
+    const psEnv = { ...childEnv, PLENI_CLI_BIN: binPath, PLENI_CLI_ARGS: JSON.stringify(args) };
+    return execResult(execFile, psExe, ['-NoProfile', '-NonInteractive', '-Command', '$a = @((ConvertFrom-Json $env:PLENI_CLI_ARGS)); & $env:PLENI_CLI_BIN @a'], { cwd, env: psEnv, timeout: timeoutMs, windowsHide: true });
+  }
+  return execResult(execFile, binPath, args, { cwd, env: childEnv, timeout: timeoutMs, windowsHide: true });
+}
+
+function findCliBinary(cmd, fallbackDirs, env, platform) {
+  const pathVal = env?.PATH ?? env?.Path ?? env?.path ?? '';
+  const dirs = String(pathVal).split(path.delimiter).filter(Boolean);
+  if (platform === 'win32') {
+    const roots = [
+      env?.LOCALAPPDATA ? path.dirname(env.LOCALAPPDATA) : '',
+      env?.USERPROFILE || '',
+      os.homedir(),
+    ].filter(Boolean);
+    for (const rel of fallbackDirs || []) {
+      for (const base of roots) {
+        if (/^(LocalAppData|AppData)\\/i.test(rel)) {
+          const special = /^LocalAppData\\/i.test(rel) ? env?.LOCALAPPDATA : env?.APPDATA;
+          if (special) dirs.push(path.join(special, rel.replace(/^(?:LocalAppData|AppData)\\/i, '')));
+        } else {
+          dirs.push(path.join(base, rel));
+        }
+      }
+    }
+    const exts = ['.exe', '.cmd', '.ps1'];
+    for (const ext of exts) {
+      for (const dir of dirs) {
+        const candidate = path.join(dir, `${cmd}${ext}`);
+        try {
+          if (fs.statSync(candidate).isFile()) return candidate;
+        } catch {
+          // Try next directory or extension.
+        }
+      }
+    }
+    return '';
+  }
+  for (const dir of dirs) {
+    const candidate = path.join(dir, cmd);
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Try next directory.
+    }
+  }
+  return '';
+}
+
+function parseVersionText(raw) {
+  const first = String(raw || '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
+  const m = /(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)/.exec(first);
+  return m ? m[1] : clipText(first, 40) || '';
+}
+
+async function inspectTool(spec, execFile, psExe, env, childEnv, platform, cwd) {
+  const binPath = findCliBinary(spec.cmd, spec.fallbackDirs, env, platform);
+  if (!binPath) {
+    return {
+      id: spec.id,
+      name: spec.name,
+      cmd: spec.cmd,
+      installed: false,
+      version: '',
+      signedIn: false,
+      summary: `Not found on PATH. Install ${spec.name} on this computer, then run "${spec.loginCommand}".`,
+      loginCommand: spec.loginCommand,
+      updateCommand: spec.updateCommand,
+    };
+  }
+  const safeCwd = fs.existsSync(cwd) ? cwd : os.tmpdir();
+  const verRes = await runCli(execFile, psExe, binPath, [...spec.versionArgs], safeCwd, childEnv, platform);
+  const version = parseVersionText(verRes.stdout || verRes.stderr);
+  const stRes = await runCli(execFile, psExe, binPath, [...spec.statusArgs], safeCwd, childEnv, platform);
+  const evaluated = evaluateToolStatus(spec, stRes);
+  return {
+    id: spec.id,
+    name: spec.name,
+    cmd: spec.cmd,
+    installed: true,
+    version,
+    signedIn: evaluated.signedIn,
+    summary: evaluated.summary,
+    loginCommand: spec.loginCommand,
+    updateCommand: spec.updateCommand,
+  };
+}
+
+function evaluateToolStatus(spec, res) {
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+  const authErrRe = /(not authenticated|not signed in|not logged in|unauthorized|authentication required|sign in)/i;
+  if (spec.id === 'claude') {
+    const jsonMatch = /\{[\s\S]*\}/.exec(res.stdout || '');
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        if (parsed.loggedIn === true) {
+          return { signedIn: true, summary: 'Signed in with your Claude subscription.' };
+        }
+        return { signedIn: false, summary: `Not signed in. Run "${spec.loginCommand}" in PowerShell and pick your Claude subscription.` };
+      } catch {
+        // Fall through to plain text check.
+      }
+    }
+  }
+  if (spec.id === 'codex') {
+    if (/logged in/i.test(combined) && !/not logged in/i.test(combined)) {
+      return { signedIn: true, summary: clipText(combined.split(/\r?\n/)[0], 140) || 'Signed in with ChatGPT.' };
+    }
+    return { signedIn: false, summary: `Not signed in. Run "${spec.loginCommand}" in PowerShell to sign in with ChatGPT.` };
+  }
+  if (authErrRe.test(combined)) {
+    return { signedIn: false, summary: `Not signed in. Run "${spec.loginCommand}" in PowerShell on this computer.` };
+  }
+  if (res.code === 0 && combined.length > 0) {
+    return { signedIn: true, summary: `Signed in to ${spec.name}.` };
+  }
+  return { signedIn: false, summary: `Could not confirm sign-in. Run "${spec.loginCommand}" in PowerShell.` };
+}
+
+async function runCodexThread(execFile, psExe, codexBin, cwd, model, effort, prompt, childEnv, platform) {
+  const args = ['exec', '--json', '--skip-git-repo-check', '-C', cwd];
+  if (model) args.push('-m', model);
+  if (effort) args.push('-c', `model_reasoning_effort=${effort}`);
+  args.push(prompt);
+  const res = await runCli(execFile, psExe, codexBin, args, cwd, childEnv, platform, ENROLL_TIMEOUT_MS);
+  let threadId = '';
+  let turnError = '';
+  for (const line of String(res.stdout || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const ev = JSON.parse(trimmed);
+      if (ev.type === 'thread.started' && typeof ev.thread_id === 'string' && ev.thread_id.trim()) {
+        threadId = ev.thread_id.trim();
+      }
+      const msg = ev.error?.message ?? ev.payload?.error?.message;
+      if (typeof msg === 'string' && msg.trim()) turnError = msg.trim();
+    } catch {
+      // Ignore non-JSON line.
+    }
+  }
+  if (turnError && model) {
+    return runCodexThread(execFile, psExe, codexBin, cwd, '', effort, prompt, childEnv, platform);
+  }
+  if (threadId && !turnError) return { ok: true, threadId };
+  const combined = `${turnError}\n${res.stderr || ''}\n${res.stdout || ''}`;
+  if (/(not logged in|not signed in|unauthorized|sign in)/i.test(combined)) {
+    return { ok: false, error: 'Codex is not signed in. Run "codex login" in PowerShell first.' };
+  }
+  return { ok: false, error: firstText(turnError, res.stderr, res.stdout, 'Codex did not return a conversation thread id.') };
 }
 
 function delay(ms, _now) {
