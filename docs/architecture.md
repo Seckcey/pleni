@@ -444,18 +444,21 @@ Read-only, with keys `grok:<session id>`. Grok keeps one folder per session in
 ### Antigravity CLI (`src/sources/antigravity.js`)
 
 ```js
-export function createAntigravitySource({ root, settings, now = Date.now })
+export function createAntigravitySource({ root, desktopRoot = null, settings, now = Date.now })
 // -> { poll(): { ok, error, root, sessions: Session[] }, detail(key, since) }
 ```
 
 Read-only, like Grok: no button in Pleni opens, sends to, answers or changes an Antigravity CLI
-session. Antigravity CLI (`agy`, version 1.4.12) is not open source. Its documentation gives where
-its files are, the transcript's path, and its tools and their arguments; the fields of a
-transcript's lines and of the cache and history files come from notes by others who read the files,
-so every field is read as optional.
+or Antigravity desktop session. Antigravity CLI (`agy`, version 1.4.12) is not open source. Its
+documentation gives where its files are, the transcript's path, and its tools and their arguments;
+the fields of a transcript's lines and of the cache and history files come from notes by others who
+read the files, so every field is read as optional.
 
 - **Where:** `<root>` is `~/.gemini/antigravity-cli` (on Windows, `%USERPROFILE%\.gemini\antigravity-cli`).
-  No environment variable moves it, so only Settings can. Each conversation has a folder
+  No environment variable moves it, so only Settings can. When `desktopRoot` is passed — or when
+  `<root>` ends with `antigravity-cli` or `antigravity` and a sibling folder named the other exists
+  beside it (such as `~/.gemini/antigravity` from the Antigravity desktop app) — Pleni scans both
+  folders together so desktop app and CLI sessions show under the same Antigravity source. Each conversation has a folder
   `<root>/brain/<conversation id>/` with `.system_generated/logs/transcript.jsonl`, and often the
   uncut `transcript_full.jsonl` beside it (`transcript.jsonl` cuts long tool results short), which
   Pleni reads when it is there. The listing of `brain` is refreshed every 30 s, and at once for a
@@ -508,11 +511,14 @@ so every field is read as optional.
   ["file:///…"] } } } }`; the first `file://` address that gives a full folder path wins, and Pleni
   does not check that the folder is there), from `<root>/history.jsonl` (a line for
   each prompt the person sent, `{ display, timestamp, workspace, conversationId }`; the newest line
-  wins), and from `<root>/cache/last_conversations.json` (`{ "<folder>": "<newest conversation id>" }`,
-  read the other way round). The two cache files are read whole (at most 16 MB and 1 MB) when they
-  changed, and `history.jsonl` is tailed (its last 4 MB at first), each when the listing is
-  refreshed. A helper with none takes the folder of the conversation above it; with none at all,
-  `cwd` is null.
+  wins), from `<root>/cache/last_conversations.json` (`{ "<folder>": "<newest conversation id>" }`,
+  read the other way round), and finally from tool-call file or folder paths (`DirectoryPath`,
+  `SearchDirectory`, `SearchPath`, `Path`, `AbsolutePath`, `TargetFile`, ignoring `.gemini`,
+  `.agents`, `AppData`, and stripping common code subfolders such as `/src` or `/test` from file
+  paths) when the desktop app wrote no cache entry. The two cache files are read whole (at most
+  16 MB and 1 MB) when they changed, and `history.jsonl` is tailed (its last 4 MB at first), each
+  when the listing is refreshed. A helper with none takes the folder of the conversation above it;
+  with none at all, `cwd` is null.
 - **Keys:** `antigravity:<conversation id>` (a lower-case UUID), for a conversation and a helper
   alike: a helper is a conversation of its own.
 - **Helpers:** the result of an `INVOKE_SUBAGENT` step names the conversations it started: each
@@ -1254,10 +1260,11 @@ export const DISPATCH_MESSAGES
   relay spawns the worker directly.
 - **Read (`readTask`):** validates non-symlink directory inside `tasks/`, reads up to 512 KB per doc
   (`assignment.md`, `status.md`, `questions.md`, `handoff.md`), up to 64 KB per `workers/*.run.json`,
-  `workers/W1-report.md`, `workers/W1.log` (last 8,000 chars), and `.relay/state.json` start status,
-  returning `{ ok: true, task: { id, box, boxName, title, state, startState, startError, priority,
-  tool, workerType, model, effort, repoFolder, instructions, assignmentRaw, statusRaw,
-  questionsRaw, handoffRaw, workerReport, workerLog, workers } }`.
+  `workers/W1-brief.md` (`worktree`, `branch`), `workers/W1-report.md`, `workers/W1.log` +
+  `workers/W1.log.err` (last 8,000 chars), and `.relay/state.json` start status, returning
+  `{ ok: true, task: { id, box, boxName, title, state, startState, startError, priority,
+  tool, workerType, model, effort, repoFolder, worktree, branch, instructions, assignmentRaw,
+  statusRaw, questionsRaw, handoffRaw, workerReport, workerLog, workerLogErr, workers } }`.
 - **Update (`updateTask`):** rewrites `assignment.md` atomically (`openSync('wx', 0o600)`, `fsyncSync`,
   `rename`) keeping the original `Assigned:` line when present and adding `- **Updated:** <stamp> via
   Pleni` and `## <stamp> — Updated` -> `{ ok: true, id, box, boxName }`.
@@ -1286,7 +1293,7 @@ export const FIXED_LAB_BOXES = [
 export const ORCHESTRATOR_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 export function stripApiKeys(env = process.env)  // shallow copy without API billing keys
 export function createWorkspace({ dir, relaySrcDir, projectsDir, platform, spawn, execFile, env, now } = {})
-// -> { dir, hqRoot, ensure(settings), status(settings), start(settings), stop(settings), clearHalt(boxId, settings), close() }
+// -> { dir, hqRoot, ensure(settings), status(settings), start(settings), stop(settings), clearHalt(boxId, settings), checkTools(settings), enroll(settings), close() }
 ```
 
 - **API key stripping (`stripApiKeys`):** removes `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
@@ -1325,6 +1332,12 @@ export function createWorkspace({ dir, relaySrcDir, projectsDir, platform, spawn
     each still-running box (`45,000` ms command timeout) and kills tracked children.
   - `clearHalt(boxId = 'all', settings)`: validates `boxId` (`'all'` or known box id, else `400`),
     Windows-only (`409`), runs `-ClearHalt` in each target box, and returns `status(settings)`.
+  - `checkTools(settings)`: checks `codex`, `claude`, `agy`, and `grok` CLIs (stripping API keys)
+    for install status, version, subscription login state, and sign-in/update commands, then returns
+    `status(settings)` with `tools`.
+  - `enroll(settings)`: Windows-only (`409` otherwise). Ensures `<projectsDir>/_coordinators/hq/AGENTS.md`
+    exists for HQ's Codex coordinator, creates missing Codex planner/coordinator threads in
+    isolated folders, runs `-EnrollCodex`, `-Enroll`, and `-ClearHalt`, then calls `start(settings)`.
   - `close()`: terminates tracked child processes on shutdown.
 
 ## Folder picker (`src/folders.js`)
@@ -1900,7 +1913,7 @@ export function browserCommand(url, platform)  // -> [command, args]
 - **GET /api/relay** needs an authenticated `controlSession`. In the demo, returns a fixed running
   demo status (`demoRelayStatus`: HQ plus `FIXED_LAB_BOXES`, `supported: true`); otherwise returns
   `workspace.status(state.settings)`.
-- **POST /api/relay** `{ action?: 'start' | 'stop' | 'clearHalt', box?, orchestrator? }` requires
+- **POST /api/relay** `{ action?: 'start' | 'stop' | 'clearHalt' | 'checkTools' | 'enroll', box?, orchestrator? }` requires
   `controlSession` and `readJsonPost`. Any `action` is refused in the demo (`409`). When
   `orchestrator` is given, cleans it with `cleanOrchestrator`, saves `settings.orchestrator`,
   reloads the store, and syncs live workspace config files (`workspace.ensure(settings)`). Then runs
@@ -2059,8 +2072,12 @@ export function browserCommand(url, platform)  // -> [command, args]
   The map refits on its own when the person has not moved it.
 - **Map:** a left-to-right tidy tree of tiles joined by rounded orthogonal lines, with a
   two-mode **Detailed / Compact** layout (`FL_DETAILED` / `FL_COMPACT`, stored in `settings.mapDensity`
-  or `localStorage`), an **AI tools** toggle, and a **repo badge** on every session/agent tile showing
-  which repository or project folder it works in (including when placed under a project tile).
+  or `localStorage`), an **AI tools** toggle, lab brand colors (`--pl-claude` orange, `--pl-codex`
+  emerald, `--pl-antigravity` blue, `--pl-grok` magenta) on tool tiles, lab relay tiles, sessions,
+  and helpers (`pf-<lab>` / `mk-<lab>`), and a **repo badge** on every session/agent tile showing
+  which repository or project folder it works in (including when placed under a project tile). Default
+  view mode (`S.mapMode`) is `'working'` (hiding sessions quiet for more than 5 minutes into
+  `+N quiet` unless **Everyone** is selected).
 - **Pull requests:** shows every GitHub repository from non-reviewer sessions on the map
   (`node.github`), configured Pleni projects (`snapshot.projects[].repos`, including repos detected
   from project folders), and live GitHub results, with **Project**, **Repository**, and **Show**
@@ -2141,12 +2158,14 @@ export function browserCommand(url, platform)  // -> [command, args]
 - **Activity:** the event feed, newest first.
 - **Tasks:** mailbox tasks grouped by mailbox (`HQ` first, then each listed child mailbox — fixed
   lab mailboxes and any project mailboxes — with open tasks shown, closed ones folded, and any
-  mailbox read error shown). Clicking a task opens the **Task Inspector** (`<dialog id="task-dialog">`,
-  `GET /api/tasks`): shows task id badge, mailbox badge, state pill, worker run badges, optional
-  `Repo folder`, quick state actions (**Mark Done**, **Cancel task**, **Reopen** via `POST
-  /api/tasks/state`), **Edit task** inline form (`POST /api/tasks/update`), **Delete task** with
-  two-step confirm (`POST /api/tasks/delete`), and tabbed Markdown files (`status.md`,
-  `questions.md`, `handoff.md`, `assignment.md`). When signed in and not in demo, the Tasks header
+  mailbox read error shown). Task rows with an agent worktree show a worktree link (opens the
+  inspector to `W1-report.md`) and a **Copy path** button. Clicking a task opens the **Task Inspector**
+  (`<dialog id="task-dialog">`, `GET /api/tasks`): shows task id badge, mailbox badge, state pill,
+  worker run badges, optional `Folder`, `Worktree` (with **Copy path**), and `Branch`, quick state
+  actions (**Mark Done**, **Cancel task**, **Reopen** via `POST /api/tasks/state`), **Edit task** inline
+  form (`POST /api/tasks/update`), **Delete task** with two-step confirm (`POST /api/tasks/delete`),
+  and tabbed files (`status.md`, `questions.md`, `handoff.md`, `assignment.md`, `W1-report.md`, and
+  `W1.log` with `W1.log.err` fallback). When signed in and not in demo, the Tasks header
   shows **Dispatch task** (`<dialog id="dispatch-dialog">`), asking `GET /api/dispatch`, `GET
   /api/models` and `GET /api/settings` for mailboxes (`hq` / `codex` / `claude` / `antigravity` /
   `grok`), AI tool (`codex`, `claude`, `antigravity`, `grok`), Worker type / Model & Effort,
@@ -2183,8 +2202,10 @@ export function browserCommand(url, platform)  // -> [command, args]
        `o3`, plus discovered Codex models) with **Save orchestrator** (`POST /api/relay`).
      - **Subscription Relay:** live status polled every 2.2 s (`GET /api/relay`) for `HQ`, `OpenAI
        Codex`, `Claude Code`, `Antigravity Gemini` and `Grok Build` with pending counts,
-       `Running`/`Stopped`/`Halted` pills, halt reasons, and **Start relay**, **Stop relay**,
-       **Clear halt** buttons (`POST /api/relay`).
+       HQ coordinator/planner readiness pills, `Running`/`Stopped`/`Halted` pills, halt reasons,
+       **Start relay**, **Stop relay**, **Clear halt**, **Enroll HQ workflow**, and **Check AI
+       tool CLIs** buttons (`POST /api/relay`), plus the local subscription CLI status and
+       sign-in/update command list.
      - **Answer questions:** what `GET /api/hooks` says, with **Connect Pleni to Claude Code**,
        **Connect again** or **Disconnect** posting `/api/hooks` (updates `actions.answers`), Claude
        Code's settings path, hook JSON preview in a fold, and **Hold a question for**

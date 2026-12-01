@@ -58,6 +58,8 @@ const REPLY_HINT = Buffer.from('PLANNER_RESPONSE');
 const ASK_TOOL = 'ask_question'; // waits for the person's answer, not for leave to run a tool
 // The note Antigravity CLI puts in a helper's first steps, to tell it that it is a helper.
 const REMINDER = '<subagent_reminder>';
+const APP_SKIP_PATH = /(?:^|[\\/])(?:\.gemini|\.agents|appdata|programdata|temp)(?:[\\/]|$)/i;
+const SUBFOLDER_SUFFIX = /(?:[\\/](?:src|test|tests|public|bin|relay|docs|scripts|lib|app|packages|components|pages))(?:[\\/].*)?$/i;
 const RUNNING = new Set(['RUNNING', 'PENDING', 'WAITING', 'ACTIVE']);
 // Pleni's best guess at the status of a tool step that waits for the person to allow it.
 const WAITING = 'WAITING';
@@ -83,9 +85,9 @@ const DETAIL_KEEP = { text: 4000, results: true };
 const WINDOW = { activeMinutes: 10, recentHours: 24, staleMinutes: 30 };
 const NONE = Object.freeze([]);
 
-export function createAntigravitySource({ root, settings, now = Date.now } = {}) {
+export function createAntigravitySource({ root, desktopRoot = null, settings, now = Date.now } = {}) {
   let entries = new Map(); // conversation id -> what was read of its transcript
-  const places = newPlaces(); // working folders and names, from the cache and history files
+  const placesByRoot = new Map(); // root path -> working folders and names, from cache and history files
   let missing = new Map(); // helper id -> when its transcript was last looked for, in vain
   let scannedAt = null;
 
@@ -93,32 +95,41 @@ export function createAntigravitySource({ root, settings, now = Date.now } = {})
     const fail = (error) => ({ ok: false, error, root: root ?? null, sessions: [] });
     try {
       if (!root) return fail('No Antigravity CLI folder is set.');
-      if (!isDirectory(root)) return fail('Pleni could not find the Antigravity CLI folder.');
+      const roots = activeRoots(root, desktopRoot);
+      if (!roots.length) return fail('Pleni could not find the Antigravity CLI folder.');
       const t = now();
       const cutoff = t - windowOf(settings).recentHours * HOUR;
       const due = scannedAt === null || t - scannedAt >= SCAN_MS || t < scannedAt;
       if (due) {
-        entries = scan(root, entries, cutoff);
-        readPlaces(root, places);
+        entries = scan(roots, entries, cutoff);
+        for (const r of roots) {
+          let places = placesByRoot.get(r);
+          if (!places) {
+            places = newPlaces();
+            placesByRoot.set(r, places);
+          }
+          readPlaces(r, places);
+        }
         missing = new Map();
         scannedAt = t;
       }
       for (const entry of [...entries.values()]) {
         // A conversation that moved may have started a helper since the folder was listed.
-        if (refresh(entry) && !due) addChildren(root, entries, entry, cutoff, missing, t);
+        if (refresh(entry) && !due) addChildren(roots, entries, entry, cutoff, missing, t);
       }
-      return { ok: true, error: null, root, sessions: sessionsAt(t) };
+      return { ok: true, error: null, root, sessions: sessionsAt(t, roots) };
     } catch {
       return fail('Pleni could not read the Antigravity CLI sessions.');
     }
   }
 
-  function sessionsAt(t) {
+  function sessionsAt(t, roots = []) {
     const snippets = settings?.content !== 'none';
     const w = windowOf(settings);
     const chosen = new Map();
     for (const entry of entries.values()) if (factsOf(entry).talked) chosen.set(entry.id, entry);
     const parents = parentsOf(chosen);
+    const places = roots.map((r) => placesByRoot.get(r)).filter(Boolean);
     const out = new Map();
     for (const entry of chosen.values()) {
       const x = toSession(entry, parents, chosen, places, t, w, snippets);
@@ -150,17 +161,36 @@ export function createAntigravitySource({ root, settings, now = Date.now } = {})
 
 // ---- discovery ----
 
+function companionRoot(root, desktopRoot) {
+  if (typeof desktopRoot === 'string' && desktopRoot.trim()) return desktopRoot.trim();
+  if (typeof root !== 'string' || !root) return null;
+  const base = path.basename(root).toLowerCase();
+  if (base === 'antigravity-cli') return path.join(path.dirname(root), 'antigravity');
+  if (base === 'antigravity') return path.join(path.dirname(root), 'antigravity-cli');
+  return null;
+}
+
+function activeRoots(root, desktopRoot) {
+  const roots = [];
+  if (root && isDirectory(root)) roots.push(root);
+  const alt = companionRoot(root, desktopRoot);
+  if (alt && alt !== root && isDirectory(alt)) roots.push(alt);
+  return roots;
+}
+
 // Keeps the newest MAX_FILES transcripts changed since `cutoff`, one per conversation. Known ones
 // keep what was read of them. Only the list of conversations in brain and the two transcript
 // names in each are looked at.
-function scan(root, previous, cutoff) {
-  const brain = path.join(root, 'brain');
+function scan(roots, previous, cutoff) {
   const found = [];
-  for (const item of readDir(brain)) {
-    const id = item.isDirectory() ? idOf(item.name) : null;
-    if (!id) continue;
-    const log = transcriptOf(path.join(brain, item.name));
-    if (log && log.mtimeMs >= cutoff) found.push({ id, ...log });
+  for (const r of roots) {
+    const brain = path.join(r, 'brain');
+    for (const item of readDir(brain)) {
+      const id = item.isDirectory() ? idOf(item.name) : null;
+      if (!id) continue;
+      const log = transcriptOf(path.join(brain, item.name));
+      if (log && log.mtimeMs >= cutoff) found.push({ id, ...log });
+    }
   }
   found.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.file < b.file ? -1 : 1));
   const next = new Map();
@@ -188,11 +218,15 @@ function transcriptOf(dir) {
 }
 
 // The helpers a conversation named since the folder was listed, once their transcripts are there.
-function addChildren(root, entries, entry, cutoff, missing, t) {
+function addChildren(roots, entries, entry, cutoff, missing, t) {
   for (const id of entry.children.keys()) {
     if (entries.size >= MAX_FILES) return;
     if (id === entry.id || entries.has(id) || t - (missing.get(id) ?? -Infinity) < RETRY_MS) continue;
-    const log = transcriptOf(path.join(root, 'brain', id));
+    let log = null;
+    for (const r of roots) {
+      const found = transcriptOf(path.join(r, 'brain', id));
+      if (found && (!log || found.mtimeMs > log.mtimeMs)) log = found;
+    }
     if (!log || log.mtimeMs < cutoff) {
       missing.set(id, t);
       continue;
@@ -695,7 +729,7 @@ function callsOf(raw) {
     if (!isObject(call)) continue;
     const args = argsOf(call.args ?? call.arguments);
     const name = flat(str(call.name), 80) ?? 'tool';
-    out.push({ name, detail: toolDetail(args), roles: name === INVOKE_TOOL ? rolesOf(args) : NONE });
+    out.push({ name, detail: toolDetail(args), folder: toolFolderOf(args), roles: name === INVOKE_TOOL ? rolesOf(args) : NONE });
   }
   return out;
 }
@@ -731,12 +765,40 @@ function toolDetail(args) {
   const text = firstLine(get('CommandLine', 'command'), 80)
     ?? flat(get('Query', 'query'), 140)
     ?? flat(get('Pattern', 'pattern'), 140)
-    ?? baseName(get('AbsolutePath', 'TargetFile', 'DirectoryPath', 'SearchDirectory', 'SearchPath', 'ImageName'))
+    ?? baseName(get('Path', 'AbsolutePath', 'TargetFile', 'DirectoryPath', 'SearchDirectory', 'SearchPath', 'ImageName'))
     ?? hostOf(get('Url', 'url'))
     ?? rolesOf(args).find(Boolean)
     ?? flat(get('Recipient'), 80)
     ?? firstQuestion(args);
   return text ? clip(text, 140) : null;
+}
+
+function toolFolderOf(args) {
+  if (!args) return null;
+  const get = (...names) => {
+    for (const name of names) {
+      const value = argText(args[name]);
+      if (value && value.trim()) return value;
+    }
+    return null;
+  };
+  let raw = folderPath(get('DirectoryPath', 'SearchDirectory', 'SearchPath', 'Cwd', 'cwd'));
+  let isFile = false;
+  if (!raw) {
+    const file = folderPath(get('Path', 'AbsolutePath', 'TargetFile'));
+    if (!file) return null;
+    const dir = (file.includes('\\') || /^[a-z]:/i.test(file)) ? path.win32.dirname(file) : path.posix.dirname(file);
+    raw = folderPath(dir);
+    isFile = true;
+  }
+  if (!raw || APP_SKIP_PATH.test(raw)) return null;
+  return isFile ? trimProjectSubfolder(raw) : raw;
+}
+
+function trimProjectSubfolder(dir) {
+  const next = dir.replace(SUBFOLDER_SUFFIX, '');
+  if (!next || next === dir || /^(?:[a-z]:)?[\\/]?$/i.test(next)) return dir;
+  return folderPath(next) || dir;
 }
 
 // The words of the first question of an ask_question call: `questions: [{ question, options }]`.
@@ -832,12 +894,16 @@ function factsOf(entry) {
   let model = null;
   let lastText = null;
   let prompt = null;
+  let cwd = null;
   for (const s of steps) {
     if (s.kind === 'note') continue;
     talked = true;
     if (s.model) model = s.model;
     if (s.kind === 'prompt' && prompt === null && s.text) prompt = flat(s.text, 120);
-    if (s.kind === 'reply' && s.text) lastText = flat(s.text, 280);
+    if (s.kind === 'reply') {
+      if (s.text) lastText = flat(s.text, 280);
+      if (cwd === null) cwd = s.calls.find((call) => call.folder)?.folder ?? null;
+    }
   }
   const { pairs, waiting } = pairCalls(steps);
   entry.facts = {
@@ -848,6 +914,7 @@ function factsOf(entry) {
     pairs,
     waiting,
     model,
+    cwd,
     lastText,
     prompt: entry.head.prompt ?? prompt,
     cut: entry.head.cut,
@@ -929,7 +996,7 @@ function toSession(entry, parents, chosen, places, t, w, snippets) {
     role: null,
     title: title.text,
     titleSource: title.source,
-    cwd: cwdOf(entry.id, parents, places),
+    cwd: cwdOf(entry.id, parents, places, chosen),
     branch: null,
     entrypoint: null,
     model: f.model,
@@ -973,9 +1040,15 @@ function keyOf(id) {
 function titleOf(id, role, f, places, snippets) {
   if (!snippets) return { text: null, source: null };
   if (role) return { text: role, source: 'role' };
-  const summary = places.meta.get(id)?.title;
-  if (summary) return { text: summary, source: 'summary' };
-  const typed = places.history.get(id)?.prompt;
+  for (const p of places) {
+    const summary = p.meta.get(id)?.title;
+    if (summary) return { text: summary, source: 'summary' };
+  }
+  let typed = null;
+  for (const p of places) {
+    typed = p.history.get(id)?.prompt ?? null;
+    if (typed) break;
+  }
   if (typed && f.cut) return { text: typed, source: 'history' };
   if (f.prompt) return { text: f.prompt, source: 'first-prompt' };
   if (typed) return { text: typed, source: 'history' };
@@ -983,13 +1056,22 @@ function titleOf(id, role, f, places, snippets) {
 }
 
 // The working folder, from the conversation metadata, else history.jsonl, else
-// last_conversations.json. A helper with none takes the one of the conversation above it.
-function cwdOf(id, parents, places) {
+// last_conversations.json, walking up the parent chain first; only when nothing in
+// cache or history names a folder does it fall back to tool-call paths.
+function cwdOf(id, parents, places, chosen) {
+  const chain = [];
   const seen = new Set();
   for (let at = id; at && !seen.has(at); at = parents.get(at)) {
     seen.add(at);
-    const own = places.meta.get(at)?.cwd ?? places.history.get(at)?.cwd ?? places.last.get(at) ?? null;
-    if (own) return own;
+    chain.push(at);
+    for (const p of places) {
+      const own = p.meta.get(at)?.cwd ?? p.history.get(at)?.cwd ?? p.last.get(at) ?? null;
+      if (own) return own;
+    }
+  }
+  for (const at of chain) {
+    const inferred = chosen?.get(at) ? factsOf(chosen.get(at)).cwd : null;
+    if (inferred) return inferred;
   }
   return null;
 }

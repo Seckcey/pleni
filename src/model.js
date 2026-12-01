@@ -1057,7 +1057,7 @@ function runStatus(state, finishedAt) {
   const s = typeof state === 'string' ? state.toLowerCase() : '';
   if (s.startsWith('fail') || s === 'error') return 'error';
   if ((s === 'running' || s === 'launching') && finishedAt === null) return 'working';
-  if (finishedAt !== null || ['finished', 'done', 'complete', 'completed'].includes(s)) return 'done';
+  if (finishedAt !== null || ['finished', 'done', 'complete', 'completed', 'succeeded'].includes(s)) return 'done';
   return 'idle';
 }
 

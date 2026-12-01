@@ -1255,11 +1255,14 @@ async function sendTaskDetail(app, req, res, host, who, params) {
         model: '',
         effort: '',
         repoFolder: '',
+        worktree: '',
+        branch: '',
         instructions: 'Sample task in demo mode.',
         assignmentRaw: `# ${t.title}\n`,
         statusRaw: t.state ? `**Current state:** ${t.state}\n` : '',
         questionsRaw: '',
         handoffRaw: '',
+        workerLogErr: '',
         workers: t.workers || [],
       },
     });
@@ -1394,7 +1397,7 @@ async function sendGithubRepos(app, req, res, host, who, params) {
 
 // ---- workspace relay control (src/workspace.js) ----
 
-const RELAY_ACTIONS = new Set(['start', 'stop', 'clearHalt']);
+const RELAY_ACTIONS = new Set(['start', 'stop', 'clearHalt', 'checkTools', 'enroll']);
 
 function demoRelayStatus(settings) {
   return {
@@ -1408,6 +1411,15 @@ function demoRelayStatus(settings) {
       { id: 'hq', name: 'HQ', tool: 'codex', running: true, pid: null, halted: false, haltReason: null, pending: 0, coordinator: true, planner: true },
       ...FIXED_LAB_BOXES.map((b) => ({ ...b, running: true, pid: null, halted: false, haltReason: null, pending: 0, coordinator: true, planner: false })),
     ],
+    tools: {
+      checkedAt: 0,
+      items: [
+        { id: 'codex', name: 'Codex', cmd: 'codex', installed: true, version: '0.170.0', signedIn: true, summary: 'Signed in with ChatGPT.', loginCommand: 'codex login', updateCommand: 'npm install -g @openai/codex@latest' },
+        { id: 'claude', name: 'Claude Code', cmd: 'claude', installed: true, version: '2.1.0', signedIn: true, summary: 'Signed in with your Claude subscription.', loginCommand: 'claude auth login', updateCommand: 'claude update' },
+        { id: 'antigravity', name: 'Antigravity', cmd: 'agy', installed: true, version: '1.5.0', signedIn: true, summary: 'Signed in to Antigravity.', loginCommand: 'agy', updateCommand: 'agy update' },
+        { id: 'grok', name: 'Grok', cmd: 'grok', installed: true, version: '1.0.50', signedIn: true, summary: 'Signed in to Grok.', loginCommand: 'grok login', updateCommand: 'grok update' },
+      ],
+    },
   };
 }
 
@@ -1456,6 +1468,8 @@ async function postRelay(app, req, res, host, who) {
   let result;
   if (body.action === 'start') result = await app.workspace.start(state.settings);
   else if (body.action === 'stop') result = await app.workspace.stop(state.settings);
+  else if (body.action === 'checkTools') result = await app.workspace.checkTools(state.settings);
+  else if (body.action === 'enroll') result = await app.workspace.enroll(state.settings);
   else result = await app.workspace.clearHalt(body.box === undefined || body.box === null ? 'all' : body.box, state.settings);
 
   if (result?.ok === false) return sendError(req, res, result.status, result.error);

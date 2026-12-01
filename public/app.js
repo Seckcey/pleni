@@ -6,7 +6,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 const POLL_MS = 2500;
-const QUIET_MS = 10 * 60 * 1000; // a session stays on the Working map this long after it was last active
+const QUIET_MS = 5 * 60 * 1000; // a session stays on the Working map this long after it was last active
 const ANNOUNCE_MS = 15000; // screen readers hear the count summary at most this often
 const FEED_PAGE = 150;
 const FL_DETAILED = { W: 248, H: 118, GX: 76, GY: 18, PAD: 36 };
@@ -322,7 +322,7 @@ function setText(el, text) {
 // Repaint a region only when its markup changed, so clicks and focus are not lost to a refresh.
 // If something inside had focus, the matching new element gets it back.
 const painted = new WeakMap();
-const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-task-select', 'data-task-sel-all', 'data-task-sel-open', 'data-task-sel-clear', 'data-task-bulk-delete', 'data-guide-show', 'data-guide-dismiss', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-gh-enable', 'data-pulls-reset', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
+const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-task-select', 'data-task-sel-all', 'data-task-sel-open', 'data-task-sel-clear', 'data-task-bulk-delete', 'data-copy-text', 'data-guide-show', 'data-guide-dismiss', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-gh-enable', 'data-pulls-reset', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
 let restoringFocus = false;
 function setHtml(el, html) {
   if (!el) return false;
@@ -608,10 +608,20 @@ function doingHtml(d) {
   return tool + (tool && d.text ? ' ' : '') + esc(d.text || '');
 }
 
+function labOfNode(n) {
+  if (!n) return '';
+  if (TOOLS.includes(n.platform)) return n.platform;
+  const r = /^relay:(claude|codex|grok|antigravity)$/.exec(String(n.key || ''));
+  return r ? r[1] : '';
+}
+
 function markFor(n) {
   let kind = 'codex';
   if (TOOLS.includes(n.platform)) kind = n.platform;
-  else if (n.kind === 'relay' || n.platform === 'relay') kind = 'relay';
+  else if (n.kind === 'relay' || n.platform === 'relay') {
+    const lab = labOfNode(n);
+    return { cls: `mk-${lab || 'relay'}`, svg: svgIcon(ICONS.relay) };
+  }
   else if (n.kind === 'person' || n.platform === 'human') kind = 'human';
   else if (n.kind === 'project' || n.platform === 'group') kind = 'group';
   return { cls: `mk-${kind}`, svg: svgIcon(ICONS[kind]) };
@@ -1455,7 +1465,7 @@ function welcomeHtml() {
 // ---------------------------------------------------------------------------------------------
 
 // Working mode keeps the person, sessions that are busy, waiting, failing, carrying a hand-off or
-// active in the last 10 minutes, and everything above them.
+// active in the last 5 minutes, and everything above them.
 function workingSet(ix) {
   const keep = new Set();
   const now = serverNow();
@@ -1653,7 +1663,8 @@ function tileHtml(p, L, ix, i) {
   const status = statusOf(n);
   const cls = ['tile', `k-${safeClass(n.kind || 'session')}`];
   if (compact) cls.push('compact');
-  if (n.kind === 'tool') cls.push(`pf-${safeClass(n.platform)}`);
+  const lab = labOfNode(n);
+  if (lab) cls.push(`pf-${safeClass(lab)}`);
   if (status) cls.push(`st-${status}`);
   if (ix.lit.has(n.key)) cls.push('lit');
   const title = titleOf(n);
@@ -3613,9 +3624,11 @@ function taskHtml(t) {
   const st = taskState(t.state);
   const attention = Array.isArray(t.attention) ? t.attention : [];
   const badges = attention.map((a) => `<span class="badge">${esc(a === 'question' ? 'Has a question' : a === 'review' ? 'Ready for review' : cap(a))}</span>`).join('');
-  const workers = (Array.isArray(t.workers) ? t.workers : []).filter((w) => w && typeof w === 'object').map(
+  const workerList = Array.isArray(t.workers) ? t.workers.filter((w) => w && typeof w === 'object') : [];
+  const workers = workerList.map(
     (w) => `<span class="wtag">${esc([w.id, w.state ? String(w.state).toLowerCase() : '', prettyModel(w.model)].filter(Boolean).join(' · '))}</span>`,
   );
+  const worktree = (workerList.find((w) => typeof w.worktree === 'string' && w.worktree.trim())?.worktree || '').trim();
   const errLine = t.startError ? `<p class="task-err">${esc(t.startError)}</p>` : '';
   const inner =
     `<span class="task-head">` +
@@ -3623,6 +3636,15 @@ function taskHtml(t) {
     `<span class="task-sub"><span class="mono">${esc(t.id)}</span>${isTime(t.updatedAt) ? `<span>updated ${agoHtml(t.updatedAt)}</span>` : ''}${workers.join('')}</span>` +
     errLine;
   const selectable = canControl() && !(S.snap && S.snap.demo === true);
+  const wtBar = worktree
+    ? '<div class="task-wt">' +
+      '<span class="task-wt-label">Worktree:</span>' +
+      (canControl()
+        ? `<button type="button" class="task-wt-link" data-task-open="${esc(t.id)}" data-task-box="${esc(t.box || '')}" data-task-open-tab="W1-report.md" title="Open task details for this worktree"><code>${esc(worktree)}</code></button>`
+        : `<code class="task-wt-path">${esc(worktree)}</code>`) +
+      `<button type="button" class="btn-chip" data-copy-text="${esc(worktree)}" data-copy-label="Worktree path copied.">Copy path</button>` +
+      '</div>'
+    : '';
   if (selectable) {
     const key = taskSelKey(t);
     const checked = TASK_SELECT.ids.has(key);
@@ -3631,17 +3653,20 @@ function taskHtml(t) {
       '<div class="task-row">' +
       `<input type="checkbox" class="task-check" data-task-select="${esc(key)}" aria-label="${esc(`Select ${t.title || t.id}`)}"${checked ? ' checked' : ''}>` +
       `<button type="button" class="task-open" data-task-open="${esc(t.id)}" data-task-box="${esc(t.box || '')}">${inner}</button>` +
-      '</div></li>'
+      '</div>' +
+      wtBar +
+      '</li>'
     );
   }
   if (canControl()) {
     return (
       `<li class="task${attention.length && !st.closed ? ' needs' : ''}">` +
       `<button type="button" class="task-open" data-task-open="${esc(t.id)}" data-task-box="${esc(t.box || '')}">${inner}</button>` +
+      wtBar +
       '</li>'
     );
   }
-  return `<li class="task${attention.length && !st.closed ? ' needs' : ''}">${inner}</li>`;
+  return `<li class="task${attention.length && !st.closed ? ' needs' : ''}">${inner}${wtBar}</li>`;
 }
 
 function canDispatchTask() {
@@ -4409,14 +4434,21 @@ function normalizeTaskResponse(data, reqId, reqBox) {
     {};
   const statusDoc = srcDocs['status.md'] ?? raw.statusRaw ?? raw.statusMd ?? raw.statusText ??
     (typeof raw.status === 'object' ? raw.status : raw.state !== undefined && typeof raw.status === 'string' ? raw.status : '');
+  const logMain = docTextOf(srcDocs['W1.log'] ?? raw.workerLog);
+  const logErr = docTextOf(srcDocs['W1.log.err'] ?? raw.workerLogErr);
+  const combinedLog = logMain && logErr && !logMain.includes(logErr)
+    ? `${logMain.trimEnd()}\n\n--- Errors (W1.log.err) ---\n${logErr}`
+    : (logMain || logErr);
   const docs = {
     'status.md': docTextOf(statusDoc),
     'questions.md': docTextOf(srcDocs['questions.md'] ?? raw.questionsRaw ?? raw.questionsMd ?? raw.questions),
     'handoff.md': docTextOf(srcDocs['handoff.md'] ?? raw.handoffRaw ?? raw.handoffMd ?? raw.handoff),
     'assignment.md': docTextOf(srcDocs['assignment.md'] ?? raw.assignmentRaw ?? raw.assignmentMd ?? raw.assignment),
     'W1-report.md': docTextOf(srcDocs['W1-report.md'] ?? raw.workerReport),
-    'W1.log': docTextOf(srcDocs['W1.log'] ?? raw.workerLog),
+    'W1.log': combinedLog,
   };
+  const workers = Array.isArray(raw.workers) ? raw.workers : Array.isArray(snapTask?.workers) ? snapTask.workers : [];
+  const firstWt = (workers.find((w) => w && typeof w.worktree === 'string' && w.worktree.trim())?.worktree || '').trim();
   const parsed = parseAssignmentFallback(docs['assignment.md']);
   const box = str(raw.box ?? data?.box ?? snapTask?.box ?? reqBox);
   const boxObj = box ? hqBoxes().find((b) => b.id === box) : null;
@@ -4435,13 +4467,15 @@ function normalizeTaskResponse(data, reqId, reqBox) {
     startState: str(raw.startState || snapTask?.startState),
     startError: str(raw.startError || snapTask?.startError),
     updatedAt: raw.updatedAt ?? snapTask?.updatedAt ?? null,
-    workers: Array.isArray(raw.workers) ? raw.workers : Array.isArray(snapTask?.workers) ? snapTask.workers : [],
+    workers,
     tool,
     priority: prioMatch ? prioMatch[1] : '3',
     workerType: str(raw.workerType ?? raw.worker ?? parsed.workerType).trim(),
     model: str(raw.model ?? parsed.model).trim(),
     effort: DISPATCH_EFFORT_SET.has(effortRaw) ? effortRaw : '',
     repoFolder: str(raw.repoFolder ?? raw.repo ?? raw.folder ?? parsed.repoFolder).trim(),
+    worktree: str(raw.worktree || firstWt).trim(),
+    branch: str(raw.branch).trim(),
     instructions: str(raw.instructions ?? parsed.instructions).trim() || docs['assignment.md'].trim(),
   };
   return { task, docs };
@@ -4528,7 +4562,9 @@ function taskModalHtml() {
     '</div>' +
     (t.startError ? `<p class="note bad">${esc(t.startError)}</p>` : '') +
     (workers.length ? `<div class="ti-workers">${workers.join('')}</div>` : '') +
-    (t.repoFolder ? `<p class="ti-meta-repo">Folder: <code>${esc(t.repoFolder)}</code></p>` : '');
+    (t.repoFolder ? `<p class="ti-meta-repo">Folder: <code>${esc(t.repoFolder)}</code></p>` : '') +
+    (t.worktree ? `<p class="ti-meta-repo">Worktree: <code>${esc(t.worktree)}</code> <button type="button" class="btn-chip" data-copy-text="${esc(t.worktree)}" data-copy-label="Worktree path copied.">Copy path</button></p>` : '') +
+    (t.branch ? `<p class="ti-meta-repo">Branch: <code>${esc(t.branch)}</code></p>` : '');
   const stateBar = m.demo
     ? '<p class="note">Tasks cannot be changed in the demo.</p>'
     : '<div class="ti-bar">' +
@@ -4624,7 +4660,7 @@ async function fetchTaskModalData() {
   paintTaskModal();
 }
 
-function openTaskModal(id, box = '', opener = null) {
+function openTaskModal(id, box = '', opener = null, tab = 'status.md') {
   const dlg = $('#task-dialog');
   if (!dlg || !id || !canControl()) return;
   if (dlg.open) dlg.close();
@@ -4638,7 +4674,7 @@ function openTaskModal(id, box = '', opener = null) {
     editing: false,
     saving: false,
     demo: false,
-    tab: 'status.md',
+    tab: tab || 'status.md',
     id,
     box: box || '',
     boxName: '',
@@ -7239,18 +7275,47 @@ function relayStatusHtml() {
     const pending = Number.isFinite(Number(rawPending)) && Number(rawPending) >= 0 ? Math.round(Number(rawPending)) : 0;
     const iconCls = spec.id === 'hq' ? 'mk-relay' : `mk-${spec.id}`;
     const iconSvg = svgIcon(ICONS[spec.id === 'hq' ? 'relay' : spec.id]);
+    const hqBadges = spec.id === 'hq' && item
+      ? `<span class="pill ${item.coordinator ? 'ok' : 'warn'}">${item.coordinator ? 'Coordinator ready' : 'Coordinator not enrolled'}</span>` +
+        `<span class="pill ${item.planner ? 'ok' : 'warn'}">${item.planner ? 'Planner ready' : 'Planner not enrolled'}</span>`
+      : '';
     return (
       `<li class="relay-item${status === 'halted' ? ' is-halted' : ''}">` +
       `<div class="relay-row"><span class="relay-name"><span class="mark small ${iconCls}" aria-hidden="true">${iconSvg}</span>${esc(spec.name)}</span>` +
-      `<span class="relay-meta"><span class="relay-pending">${esc(`${pending} pending`)}</span><span class="pill ${pillCls}">${esc(pillLabel)}</span></span></div>` +
+      `<span class="relay-meta">${hqBadges}<span class="relay-pending">${esc(`${pending} pending`)}</span><span class="pill ${pillCls}">${esc(pillLabel)}</span></span></div>` +
       `${boxHalt ? `<p class="relay-halt"><b>Halt reason:</b> ${esc(boxHalt)}</p>` : ''}</li>`
     );
   }).join('');
+  const hqItem = findRelayBox(rawBoxes, RELAY_BOXES[0]);
+  const hqNeedsEnroll = !hqItem || !hqItem.coordinator || !hqItem.planner;
   const demo = !!(d.demo || (S.snap && S.snap.demo === true));
   const unsupported = d.supported === false;
   const disabled = !canControl() || demo || unsupported || !!r.acting;
+  const checkDisabled = !canControl() || demo || !!r.acting;
   const btn = (act, label, primary, extraDisabled = false) =>
-    `<button type="button" class="btn${primary ? ' primary' : ''}" id="relay-${act === 'clearHalt' ? 'clear-halt' : act}" data-relay-act="${act}"${disabled || extraDisabled ? ' disabled' : ''}${r.acting === act ? ' aria-busy="true"' : ''}>${esc(label)}</button>`;
+    `<button type="button" class="btn${primary ? ' primary' : ''}" id="relay-${act === 'clearHalt' ? 'clear-halt' : act === 'checkTools' ? 'check-tools' : act}" data-relay-act="${act}"${disabled || extraDisabled ? ' disabled' : ''}${r.acting === act ? ' aria-busy="true"' : ''}>${esc(label)}</button>`;
+  const checkBtn =
+    `<button type="button" class="btn" id="relay-check-tools" data-relay-act="checkTools"${checkDisabled ? ' disabled' : ''}${r.acting === 'checkTools' ? ' aria-busy="true"' : ''}>${esc(r.acting === 'checkTools' ? 'Checking tools…' : 'Check AI tool CLIs')}</button>`;
+  const toolItems = d.tools && Array.isArray(d.tools.items) ? d.tools.items : null;
+  const toolsHtml = toolItems
+    ? '<ul class="relay-list relay-tools-list" aria-label="Subscription AI tools">' +
+      toolItems.map((tool) => {
+        const pillCls = !tool.installed ? 'bad' : tool.signedIn ? 'ok' : 'warn';
+        const pillLabel = !tool.installed ? 'Not installed' : tool.signedIn ? 'Signed in' : 'Not signed in';
+        const verTag = tool.version ? `<span class="wtag">${esc(`v${tool.version}`)}</span>` : '';
+        const cmds = !tool.signedIn || !tool.installed
+          ? `<p class="relay-tool-cmds">Sign in: <code>${esc(tool.loginCommand)}</code> <button type="button" class="btn-chip" data-copy-text="${esc(tool.loginCommand)}" data-copy-label="Sign-in command copied.">Copy</button> · Update: <code>${esc(tool.updateCommand)}</code> <button type="button" class="btn-chip" data-copy-text="${esc(tool.updateCommand)}" data-copy-label="Update command copied.">Copy</button></p>`
+          : `<p class="relay-tool-cmds">Update: <code>${esc(tool.updateCommand)}</code> <button type="button" class="btn-chip" data-copy-text="${esc(tool.updateCommand)}" data-copy-label="Update command copied.">Copy</button></p>`;
+        return (
+          `<li class="relay-item">` +
+          `<div class="relay-row"><span class="relay-name">${esc(tool.name)}${verTag}</span><span class="pill ${pillCls}">${esc(pillLabel)}</span></div>` +
+          `<p class="relay-tool-sum">${esc(tool.summary || '')}</p>` +
+          cmds +
+          `</li>`
+        );
+      }).join('') +
+      '</ul>'
+    : '<p class="note">Click <b>Check AI tool CLIs</b> to test whether Codex, Claude Code, Antigravity, and Grok are installed and signed in on this computer.</p>';
   const when = isTime(d.startedAt)
     ? `Started ${agoHtml(d.startedAt)}`
     : isTime(d.updatedAt)
@@ -7261,7 +7326,7 @@ function relayStatusHtml() {
   const topErr = typeof d.error === 'string' && d.error ? `<p class="note bad">${esc(d.error)}</p>` : '';
   const haltHelp = d.halted || overall === 'halted'
     ? '<p class="note">A halt means a mailbox paused itself after 3 errors in a row or an unexpected file change. Fix the problem above, then click <b>Clear halt</b> to unpause it.</p>'
-    : '<p class="note"><b>Clear halt</b> unpauses a mailbox if it ever stops itself after repeated errors.</p>';
+    : '<p class="note"><b>Enroll HQ workflow</b> creates HQ’s Codex planner and coordinator threads cleanly in their own folders so you can hand off a project feature list. <b>Clear halt</b> unpauses a mailbox if it ever stops itself after repeated errors.</p>';
   return (
     `<div class="relay-head"><span class="relay-overall"><b>Relay status:</b> <span class="pill ${overallCls}">${esc(overallLabel)}</span></span>` +
     `${when ? `<span class="quiet">${when}</span>` : ''}</div>` +
@@ -7270,8 +7335,12 @@ function relayStatusHtml() {
     (demo ? '<p class="note">The demo shows made-up relay status and does not run the relay.</p>' : '') +
     (unsupported ? '<p class="note">This computer does not run Windows, so the mailbox relay cannot start here.</p>' : '') +
     `<ul class="relay-list" aria-label="Workspace mailboxes">${rows}</ul>` +
-    `<div class="roll-btns">${btn('start', r.acting === 'start' ? 'Starting…' : 'Start relay', overall === 'stopped')}${btn('stop', r.acting === 'stop' ? 'Stopping…' : 'Stop relay', false)}${btn('clearHalt', r.acting === 'clearHalt' ? 'Clearing…' : 'Clear halt', overall === 'halted', !d.halted && overall !== 'halted')}</div>` +
+    `<div class="roll-btns">${btn('start', r.acting === 'start' ? 'Starting…' : 'Start relay', overall === 'stopped' && !hqNeedsEnroll)}${btn('stop', r.acting === 'stop' ? 'Stopping…' : 'Stop relay', false)}${btn('clearHalt', r.acting === 'clearHalt' ? 'Clearing…' : 'Clear halt', overall === 'halted', !d.halted && overall !== 'halted')}${btn('enroll', r.acting === 'enroll' ? 'Enrolling HQ…' : 'Enroll HQ workflow', hqNeedsEnroll)}${checkBtn}</div>` +
     haltHelp +
+    '<div class="relay-tools"><h4>Subscription AI tools</h4>' +
+    '<p class="note">Pleni uses each lab’s CLI tool signed in with your own subscription (and strips pay-per-use API keys before workers start). Make sure each tool is installed, updated, and signed in on this computer.</p>' +
+    toolsHtml +
+    '</div>' +
     msg +
     staleErr
   );
@@ -7367,11 +7436,13 @@ async function saveOrchestrator() {
 
 async function relayAction(action) {
   const r = S.relay;
-  if (!canControl() || r.acting || (S.snap && S.snap.demo === true) || (r.data && (r.data.demo || r.data.supported === false))) return;
+  if (!canControl() || r.acting || (S.snap && S.snap.demo === true) || (r.data && (r.data.demo || (action !== 'checkTools' && r.data.supported === false)))) return;
   const verbs = {
     start: ['Starting the relay…', 'Relay started.', 'Not started.'],
     stop: ['Stopping the relay…', 'Relay stopped.', 'Not stopped.'],
     clearHalt: ['Clearing halt…', 'Halt cleared.', 'Could not clear halt.'],
+    enroll: ['Enrolling HQ planner and coordinator…', 'HQ workflow enrolled and running.', 'Could not enroll HQ.'],
+    checkTools: ['Checking AI tool CLIs…', 'Checked AI tool CLIs.', 'Could not check AI tool CLIs.'],
   };
   const [busyText, okText, failText] = verbs[action] || ['Working…', 'Done.', 'Failed.'];
   r.acting = action;
@@ -7383,7 +7454,11 @@ async function relayAction(action) {
       if (res.relay && typeof res.relay === 'object') r.data = res.relay;
       else if (res.mailboxes || res.boxes || typeof res.running === 'boolean') r.data = res;
     }
-    if (action === 'start') {
+    if (action === 'checkTools') {
+      const items = r.data && r.data.tools && Array.isArray(r.data.tools.items) ? r.data.tools.items : [];
+      const ready = items.filter((t) => t && t.signedIn).length;
+      r.msg = { text: items.length ? `Checked AI tools: ${ready} of ${items.length} signed in.` : okText };
+    } else if (action === 'start' || action === 'enroll') {
       const boxList = r.data && Array.isArray(r.data.boxes) ? r.data.boxes : null;
       const runningCount = boxList ? boxList.filter((b) => b && b.running).length : (r.data && r.data.running ? 1 : 0);
       if (!r.data || !r.data.running || runningCount === 0) {
@@ -7740,6 +7815,20 @@ function devicesHtml() {
     );
   }
   return out.join('');
+}
+
+async function copyChipText(el) {
+  const text = el?.dataset?.copyText || '';
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    const prev = el.textContent;
+    el.textContent = 'Copied';
+    say(el.dataset.copyLabel || 'Copied.');
+    setTimeout(() => { if (el.isConnected) el.textContent = prev; }, 1400);
+  } catch {
+    say('Could not copy to clipboard.');
+  }
 }
 
 async function copyDevices(what, index) {
@@ -9117,8 +9206,9 @@ document.addEventListener('click', (ev) => {
   if (el.hasAttribute('data-close')) return popoutSession() ? closePopout() : closeDrawer();
   if (el.dataset.popout) return popOut(el.dataset.popout);
   if (el.hasAttribute('data-usage')) return openUsage(el);
+  if (el.hasAttribute('data-copy-text')) return void copyChipText(el);
   if (el.hasAttribute('data-dispatch-open')) return canDispatchTask() ? openDispatch(el, el.dataset.dispatchOpen || '') : undefined;
-  if (el.hasAttribute('data-task-open')) return canControl() ? openTaskModal(el.dataset.taskOpen, el.dataset.taskBox || '', el) : undefined;
+  if (el.hasAttribute('data-task-open')) return canControl() ? openTaskModal(el.dataset.taskOpen, el.dataset.taskBox || '', el, el.dataset.taskOpenTab || 'status.md') : undefined;
   if (el.id === 'theme-toggle') return toggleTheme();
   if (el.dataset.zoom) return zoomButton(el.dataset.zoom);
   if (el.dataset.mapMode) return setMapMode(el.dataset.mapMode);

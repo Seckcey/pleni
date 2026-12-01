@@ -368,16 +368,19 @@ function buildTask({ id, docs, workers }, events, hide, starts = null) {
 function deriveQueuedState(rawState, workers, startRec, hide) {
   if (rawState !== 'QUEUED') return { state: rawState, startError: null };
   const runs = workers.map((w) => w.run).filter(Boolean);
+  const failedNote = !hide
+    ? runs.map((r) => (/^(failed|error)\b/i.test(String(r.state || '')) ? r.note : '')).find(Boolean) || null
+    : null;
   const startMsg = !hide && typeof startRec?.message === 'string' && startRec.message.trim()
     ? shortText(startRec.message, MAX_NOTE)
-    : null;
+    : failedNote;
   if (runs.some((r) => /^(running|launching)$/i.test(String(r.state || ''))) || startRec?.state === 'launching') {
     return { state: 'IN_PROGRESS', startError: null };
   }
-  if (runs.some((r) => /^(failed|error)$/i.test(String(r.state || ''))) || startRec?.state === 'refused') {
+  if (runs.some((r) => /^(failed|error)\b/i.test(String(r.state || ''))) || startRec?.state === 'refused') {
     return { state: 'BLOCKED', startError: startMsg };
   }
-  if (runs.length > 0 && runs.every((r) => /^(completed|done|finished)$/i.test(String(r.state || '')))) {
+  if (runs.length > 0 && runs.every((r) => /^(completed|done|finished|succeeded)$/i.test(String(r.state || '')))) {
     return { state: 'IN_REVIEW', startError: null };
   }
   return { state: 'QUEUED', startError: null };
@@ -403,9 +406,9 @@ function attentionFor(state, docs, workers = []) {
   if (state === 'IN_REVIEW') {
     let handoff = latestEntry(docs['handoff.md']);
     for (const w of workers) {
-      if (/^(completed|done|finished)$/i.test(String(w.run?.state || '')) && !w.run?.finishedAt) {
+      if (/^(completed|done|finished|succeeded)$/i.test(String(w.run?.state || '')) && !w.run?.finishedAt) {
         handoff = later(handoff, w.run?.mtimeMs ?? null);
-      } else if (/^(completed|done|finished)$/i.test(String(w.run?.state || ''))) {
+      } else if (/^(completed|done|finished|succeeded)$/i.test(String(w.run?.state || ''))) {
         handoff = later(handoff, w.run?.finishedAt ?? w.run?.mtimeMs ?? null);
       }
       handoff = later(handoff, latestEntry(w.report));
@@ -625,6 +628,7 @@ function readRun(file, st) {
   return {
     mtimeMs: st.mtimeMs,
     state: shortText(run.state ?? run.status, 40),
+    note: shortText(run.note, MAX_NOTE),
     model: shortText(run.model ?? models, 80),
     startedAt: toMillis(run.startedAt ?? run.started_at ?? run.started),
     finishedAt: toMillis(run.finishedAt ?? run.finished_at ?? run.finished ?? run.endedAt ?? run.ended_at),

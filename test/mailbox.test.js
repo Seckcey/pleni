@@ -697,3 +697,23 @@ test('QUEUED tasks derive IN_PROGRESS, IN_REVIEW, and BLOCKED with startError fr
   assert.equal(masked3.state, 'BLOCKED');
   assert.equal(masked3.startError, undefined);
 });
+
+test('mailbox treats succeeded as IN_REVIEW and failed (not signed in) note as BLOCKED', (t) => {
+  const root = tempMailbox(t);
+  write(root, 'tasks/T-10/status.md', '**Current state:** QUEUED\n');
+  write(root, 'tasks/T-10/workers/W1.run.json', JSON.stringify({ state: 'succeeded', tool: 'grok', finished: '2026-10-12 10:00' }));
+  write(root, 'tasks/T-11/status.md', '**Current state:** QUEUED\n');
+  write(root, 'tasks/T-11/workers/W1.run.json', JSON.stringify({ state: 'failed (not signed in)', tool: 'grok', note: 'Not signed in. Run grok login.' }));
+
+  const snippetsPoll = createMailboxSource({ root, settings: { content: 'snippets' } }).poll();
+  const byId = Object.fromEntries(snippetsPoll.tasks.map((task) => [task.id, task]));
+  assert.equal(byId['T-10'].state, 'IN_REVIEW');
+  assert.ok(byId['T-10'].attention.includes('review'));
+  assert.equal(byId['T-11'].state, 'BLOCKED');
+  assert.equal(byId['T-11'].startError, 'Not signed in. Run grok login.');
+
+  const maskedPoll = createMailboxSource({ root, settings: { content: 'none' } }).poll();
+  const masked11 = maskedPoll.tasks.find((task) => task.id === 'T-11');
+  assert.equal(masked11.state, 'BLOCKED');
+  assert.equal(masked11.startError, undefined);
+});
