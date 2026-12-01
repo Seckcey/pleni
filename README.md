@@ -145,10 +145,21 @@ Control it in **Settings → Orchestrator**:
   how hard the model thinks before it answers.
 - **Subscription Relay:** see whether each mailbox's relay is running, stopped, or halted (paused
   because something went wrong), and why. Use **Start relay**, **Stop relay** and **Clear halt**.
+- **Enroll HQ workflow:** sets up HQ's two Codex threads, the planner and the coordinator. To
+  "enroll" means to sign a thread up with the relay so the relay knows to wake it. Pleni makes each
+  thread in a folder of its own, so one does not read the other's standing orders. The coordinator's
+  folder is `_coordinators/hq` inside your projects folder. Pleni then clears any halt and starts
+  HQ's relay. It needs Windows and a signed-in `codex`.
+- **Check AI tool CLIs:** a CLI is a tool you run by typing a command. This button tests whether
+  `codex`, `claude`, `agy` (Antigravity) and `grok` are installed and signed in on your plan. It
+  runs each tool's version command and its login check, with the API key settings taken out. Each
+  tool shows its version, so you can tell if it is old. Next to it are the commands to sign in and
+  to update, each with a **Copy** button. Pleni does not run those commands. You paste them in your
+  own terminal.
 
-Pleni starts the relay only when you click **Start relay**, and only on Windows. It runs Windows
-PowerShell by its full path, hidden, with the API key settings taken out. If you close Pleni, it
-also ends the relay programs it started.
+Pleni starts the relay only when you click **Start relay** (or **Enroll HQ workflow**), and only on
+Windows. It runs Windows PowerShell by its full path, hidden, with the API key settings taken out.
+If you close Pleni, it also ends the relay programs it started.
 
 > [!IMPORTANT]
 > Before you let workers run, read [relay/README.md](relay/README.md). It says what each AI tool
@@ -161,8 +172,18 @@ also ends the relay programs it started.
   A line glows while work moves along it: teal dots travel down when work is handed out, and
   purple dots travel up when a report comes back. Drag to move around. Use Ctrl + scroll, a pinch,
   or the `+` and `−` buttons to zoom.
-  - **Working / Everyone** shows only busy sessions, or all of them.
-  - **Detailed / Compact** picks the tile size. Compact tiles fit many more agents on the screen.
+  - **Lab colors.** Each AI lab has its own color, on its tool tile, its lab relay tile, its
+    sessions and their helpers: Claude Code is orange, OpenAI Codex is emerald green, Antigravity
+    Gemini is blue, and Grok Build is violet-magenta. The HQ relay is the Pleni relay, with a
+    purple dashed edge. So you can tell the labs apart at a glance.
+  - **Repo badges.** Each session and agent card shows which repository or project folder it works
+    in, and its branch when Pleni knows it. A card with none says so.
+  - **Working / Everyone** shows only busy sessions, or all of them. In **Working**, a session
+    that has done nothing for 5 minutes hides on its own. Its parent card then shows a small
+    **+N quiet** tag, such as **+3 quiet**, to say how many are hidden. Choose **Everyone** to see
+    them all.
+  - **Detailed / Compact** picks the card size. Detailed cards show the repo, branch and more.
+    Compact cards fit many more agents on the screen.
   - **AI tools** gives each AI tool a tile of its own, with its sessions under it.
   - **Full screen** (or press `F`) shows only the map. Esc leaves it.
 - **List** — the same sessions as a table, grouped by project, with filters. It works well with a
@@ -238,13 +259,25 @@ Pleni writes one new file, `tasks/<TASK-ID>/assignment.md`, in the mailbox you p
 looks like `T-YYYYMMDD-NN-slug`. Pleni writes the file safely (first to a temporary file, then it
 renames it), and leaves `status.md` for the coordinator to write.
 
-**Inspect a task.** Click any task to open the Task Inspector. It has a tab for each of the task's
-files (`assignment.md`, `status.md`, `questions.md`, `handoff.md`) and one for its worker runs.
-You can:
+**Find a task's worktree.** A worktree is a second working folder of a Git repository, so a worker
+can change files without touching yours. When a worker has one, its task tile shows a **Worktree**
+line. Click the path to open the Task Inspector on the worker's report, `W1-report.md`. Choose
+**Copy path** to copy the folder's path, so you can open it in your editor or terminal.
+
+**Inspect a task.** Click any task to open the Task Inspector. It shows the task's **Folder**,
+**Worktree** (with a **Copy path** button) and **Branch** when they are known. It has a tab for each
+of the task's files (`assignment.md`, `status.md`, `questions.md`, `handoff.md`), and for a worker's
+report, `W1-report.md`, and its log, `W1.log`. Those two tabs show once the worker has written
+them. If the worker also wrote an error log, `W1.log.err`, Pleni adds it to the end of the `W1.log`
+tab under an "Errors" line, so you see what went wrong in one place. You can:
 
 - change the task's fields, then choose **Save changes**;
 - choose **Mark Done**, **Cancel task** or **Reopen**;
 - choose **Delete task**, which removes the task's whole folder after you confirm.
+
+**Delete many tasks at once.** On the Tasks page, tick the box on each task you want gone. You can
+also choose **Select all** or **Select open**. Then choose **Delete selected**, and confirm with
+**Yes, delete**. Pleni removes each chosen task's whole folder.
 
 Every change stays inside that task's own folder, `tasks/<TASK-ID>/`. Tasks work from any
 signed-in device, but not in the demo.
@@ -407,7 +440,13 @@ Pleni finds the usual folders on its own. You can change them in **Settings → 
 | Codex sessions and helpers           | `~/.codex` (on Windows, `C:\Users\<you>\.codex`)                                                        | `CODEX_HOME`        |
 | Grok sessions                        | `~/.grok` (on Windows, `C:\Users\<you>\.grok`)                                                          | `GROK_HOME`         |
 | Antigravity CLI sessions and helpers | `~/.gemini/antigravity-cli` (on Windows, `C:\Users\<you>\.gemini\antigravity-cli`)                      | Settings            |
+| Antigravity desktop app sessions     | `~/.gemini/antigravity` (on Windows, `C:\Users\<you>\.gemini\antigravity`)                              | Found with the CLI  |
 | Your mailboxes                       | `./mailboxes/hq` in the clone, and the four lab boxes it lists                                          | `settings.json`     |
+
+Antigravity keeps its files in two folders: `~/.gemini/antigravity-cli` for the command-line tool
+(CLI), and `~/.gemini/antigravity` for the Antigravity desktop app. Pleni reads both. If you move
+one folder in Settings, Pleni looks for the other one right beside it. It reads them the same safe
+way, read-only, and never opens your login.
 
 Pleni shows sessions that were active in the last 24 hours. You can change that in
 **Settings → Basics**.
@@ -437,7 +476,9 @@ Pleni keeps its own settings in one file, `settings.json`:
   - **Save to Codex** or **Save to Claude Code** on the [Models](#models) page, after a copy.
   - **Connect** for [Answer questions](#answer-questions-from-pleni) adds Pleni's two hooks to
     Claude Code's settings, after a copy. **Disconnect** takes exactly those out.
-- **It starts programs only when you click.** **Start relay** runs the relay. **Open in
+- **It starts programs only when you click.** **Start relay** runs the relay. **Enroll HQ
+  workflow** runs `codex` to make HQ's two threads, then the relay. **Check AI tool CLIs** runs each
+  tool's version and login check. **Open in
   PowerShell** and **New agent** open a window that runs `claude` or `codex`. **Send** runs the
   session's program once, hidden, with your message. **Explorer…** opens a Windows folder window.
   It never stops one of your sessions.

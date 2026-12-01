@@ -6,161 +6,117 @@ All notable changes to Pleni are listed here, newest first. The format is based 
 
 ## Unreleased
 
+Pleni v2 turns Pleni into one workspace for the plans you already pay for. It watches four AI
+labs, sets up a mailbox for each one, and runs a relay (a small program that passes tasks between
+them) from its own folder.
+
 ### Added
 
+- **A four-lab subscription workspace.** Pleni now covers OpenAI Codex, Claude Code, Antigravity
+  Gemini and Grok Build. When you run Pleni from a clone, it keeps a `./mailboxes/` folder ready
+  with five mailboxes: `hq` (the planner) and one for each lab (`codex`, `claude`, `antigravity`
+  and `grok`). It copies the relay's files into each one and writes each relay's settings for you.
+  **Settings → Orchestrator** shows each relay's state (running, stopped, or halted) and has
+  **Start relay**, **Stop relay** and **Clear halt**. You pick the model and effort of HQ's
+  planner and coordinator there too. Workers use your own plans: Pleni takes the API key settings
+  out of their environment first, so they never run on a pay-per-use key.
+- **Enroll HQ workflow.** One click in **Settings → Orchestrator** (Windows only) makes HQ's
+  Codex planner thread and coordinator thread if they are missing, each in a folder of its own, so
+  the coordinator reads only its own orders. Then it signs both threads up with the relay, clears
+  any halt, and starts HQ's relay.
+- **Check AI tool CLIs.** A new button in **Settings → Orchestrator** checks `codex`, `claude`,
+  `agy` and `grok`. For each one it shows whether it is installed, its version, and whether you are
+  signed in on your plan, with the API key settings taken out first. It also shows the commands to
+  sign in and to update, each with a **Copy** button. Pleni does not run those commands.
+- **Antigravity: the desktop app and the CLI.** Pleni now reads both of Antigravity's folders:
+  `~/.gemini/antigravity-cli` for the command-line tool (CLI) and `~/.gemini/antigravity` for the
+  Antigravity desktop app. If you move one in Settings, Pleni looks for the other beside it. Both
+  follow the same safe rules: read-only, and never your login, settings or databases. If no file
+  names a session's folder, Pleni uses the folder in that session's tool calls.
+- **Lab colors.** Each lab has its own color on the map: Claude Code is orange, OpenAI Codex is
+  emerald green, Antigravity Gemini is blue and Grok Build is violet-magenta. The color shows on
+  AI tool tiles, lab relay tiles, sessions and helpers. HQ's relay, the Pleni relay, has a purple
+  dashed edge.
+- **Detailed and Compact map cards.** A **Detailed / Compact** switch picks the card size, and
+  Pleni remembers your choice. Compact cards fit many more agents on the screen. Each card shows a
+  repo badge: the repository or project folder that session works in, and its branch in Detailed.
+- **Working view hides quiet sessions after 5 minutes.** In **Working**, a session that has done
+  nothing for 5 minutes hides on its own, and its parent shows a small **+N quiet** tag. **Everyone**
+  shows them all.
+- **Task worktree links.** A task tile with a worktree (a second working folder of a Git
+  repository) shows a **Worktree** line. Click the path to open the Task Inspector on the worker's
+  report, `W1-report.md`. **Copy path** copies the folder's path.
+- **A fuller Task Inspector.** It now shows the task's **Folder**, **Worktree** and **Branch**, and
+  tabs for the worker's report (`W1-report.md`) and log (`W1.log`). If the worker also wrote an
+  error log, `W1.log.err`, Pleni adds it to the end of the `W1.log` tab under an "Errors" line, so
+  you see it in one place.
+- **Bulk delete for tasks.** Tick the tasks you want gone (or choose **Select all** or **Select
+  open**), then **Delete selected**, and confirm. Pleni removes each chosen task's folder.
+- **Dispatch task and the Task Inspector.** **Dispatch task** writes a new task, with the lab, the
+  worker type, model, effort, priority and project folder you pick, into the mailbox you choose.
+  The Task Inspector edits a task, marks it Done, cancels it, reopens it, or deletes it. Every
+  change stays inside that task's own `tasks/<TASK-ID>/` folder.
 - **A project can hold several folders and GitHub repositories.** On the Projects page, a project
-  now has a list of folders on your computer and a list of GitHub repositories, up to 20 of each,
-  so a product made of several apps that work together can be one project. Each folder and
-  repository can have a short name, such as the app's name. A session belongs to the project when
-  it works in any of its folders. The project's page lists every repository with its link, and
-  Live GitHub status covers all of them (now up to 30 repositories in all, at most 6 asked at a
-  time). Your old projects, with one folder and one repository, keep working: Pleni reads them as
-  lists of one and saves the new shape the next time you save settings. All projects together can
-  have up to 100 folders and 100 repositories, and a settings save may now be up to 256 KB.
-- **A coordinator in Codex or Gemini CLI.** The mailbox relay can now wake a Codex thread or a
-  Gemini CLI session as a project's coordinator, not only a Claude Code session. You pick the tool
-  when you sign the coordinator up (`-Enroll -Tool codex` or `-Enroll -Tool gemini`), and Pleni
-  shows it under that tool. It works in a folder of its own, with strict limits on what it may
-  write and run. Gemini CLI costs money for every turn, and it skips the relay's turn limit in a
-  mailbox folder, so also set `model.maxSessionTurns` in your own Gemini settings. See "A
-  coordinator in Codex or Gemini CLI" in the relay's README. To switch a mailbox from one tool to
-  another, stop the relay, sign up again with the other `-Tool`, and start the relay. Signing up
-  again clears the old coordinator's count of failed turns and its wait, as a rollover does. A halt
-  stays, and `-Enroll` says so. A Codex coordinator needs a folder with no `AGENTS.md` or
-  `AGENTS.override.md` above it, up to the top of its Git repository, because Codex reads every
-  `AGENTS.md` from there down. A Codex thread has one job, except that the planner and a mail agent
-  may share one, as before.
+  has a list of folders on your computer and a list of GitHub repositories, up to 20 of each, so a
+  product made of several apps can be one project. Each can have a short name. A session belongs to
+  the project when it works in any of its folders. Pick a folder with the built-in **Browse…**
+  window (or **Explorer…** on Windows), and a repository with **Pick repo…**, which lists your
+  GitHub repositories. Old projects with one folder and one repository keep working.
+- **Better Pull requests.** The **Pull requests** page now lists the repositories of your sessions
+  and of your projects, with **Project**, **Repository** and **Show** filters, a **GitHub** menu
+  (open the repository, its branches, its checks, or a new pull request), and chips for the agents
+  working on each pull request or branch. Closed and merged pull requests sit in a **Recent
+  merged & closed** list. When Live GitHub status is off, a signed-in device can turn it on from
+  the page.
+- **Antigravity CLI sessions.** Pleni shows your Antigravity CLI (`agy`) sessions and the helpers
+  they start, on the map, in the List and in each session's side panel. It reads only each
+  conversation's log and two small lists that say which folder it works in, and it never shows what
+  the model was thinking. When Antigravity has waited more than 15 seconds for you to allow a tool
+  or answer a question, the session shows under **Needs you**. Its files hold no token counts, so
+  its Usage card says so. Like Grok, it is watch-only in Pleni: no button sends it anything.
+- **A coordinator in Codex or Gemini CLI.** The mailbox relay can wake a Codex thread or a Gemini
+  CLI session as a project's coordinator, not only a Claude Code session. You pick the tool when
+  you sign the coordinator up (`-Enroll -Tool codex` or `-Enroll -Tool gemini`), and Pleni shows it
+  under that tool. It works in a folder of its own, with strict limits on what it may write and
+  run. Gemini CLI costs money for every turn, so also set `model.maxSessionTurns` in your own
+  Gemini settings. See "A coordinator in Codex or Gemini CLI" in the relay's README.
 - **Start requests.** A Codex or Gemini CLI coordinator cannot run the worker launcher itself. It
   writes a small file, `W<n>-start.md`, beside the worker's brief, and the relay checks it and
-  starts the worker. Each version of a request runs once, at most 12 workers start a day
-  (`relay_max_worker_starts_per_day`), and a refusal comes back to the coordinator as a note.
-  `New worktree: yes` lets the launcher make the worker's Git worktree (a second working folder of
-  a Git repository).
+  starts the worker. Each version of a request runs once, at most 12 workers start a day, and a
+  refusal comes back to the coordinator as a note.
 - **A guard on the relay's own files.** While a Codex or Gemini CLI coordinator is signed up, or
-  start requests are on, the relay halts and tells you in plain words when its scripts, its
-  settings, the coordinator's orders file or its own records change and it did not make the change.
-  To halt means to send no turn and start no worker until you look. Stop the relay before you
-  change a setting, and wait until no coordinator turn is running. A Claude Code coordinator with
-  start requests off is not guarded, as before.
-- **A relay coordinator shows under its own AI tool.** The coordinator of a mailbox relay may be a
-  session in Codex or Gemini CLI, not only in Claude Code. Its `.relay\coordinator.json` then
-  names the tool (`tool`: `claude`, `codex` or `gemini`). Pleni reads it and shows the coordinator
-  as that tool's session, under the relay. A file with no tool means Claude Code, as before. A tool
-  Pleni does not know is not shown as the coordinator.
-- **Relay workers in Codex, Gemini CLI or Antigravity CLI.** The mailbox relay's coordinator can
-  now start a worker in Codex, Gemini CLI or Antigravity CLI, not only in Claude Code. Each one
-  stays off until you add it to `worker_tools` in the mailbox's `bin\relay-settings.json`, and each
-  has a daily limit. A Gemini worker costs money for every run. Read the relay README's part on
-  Antigravity workers before you turn them on: Google's consumer terms may not allow running
-  Antigravity CLI from other programs, and your Google account could be suspended or closed. The
-  launcher commits a Codex or Antigravity worker's changes itself, with no Git hooks. To use them,
-  copy the new relay scripts into your mailbox (see "Update the relay in a mailbox" in the relay's
-  README) and give the coordinator the order "Choose the AI tool for each worker" from
-  `relay/COORDINATOR.md`.
-- **Each relay worker shows its AI tool.** A relay worker can run in another AI tool, such as
-  Codex or Gemini CLI, not only in Claude Code, and its run note says which. Pleni now reads that.
-  A worker whose session Pleni can see shows as that session, in the right tool, with the Worker
-  rank; the other workers show that tool's mark. Older run notes name no tool, so their workers
-  count as Claude Code, as before. A worker in a tool Pleni does not read shows the mailbox's
-  mark. A worker whose session was archived keeps its own tile. In the demo, the Field app has a
-  Codex worker.
-- **HQ and project mailboxes.** When your mailbox folder is an HQ (one planner, the orchestrator,
-  for several projects; see "Run several projects (HQ)" in the relay's README), Pleni reads the
-  project mailboxes it lists too, at most 20. The map shows you, then the orchestrator, then HQ's
-  relay and a tile for each project, with that project's relay, coordinator and workers under it.
-  The orchestrator is the Codex thread HQ's relay wakes, and the line between them lights when the
-  relay wakes it. A project tile takes the name of the project on the Projects page with the same
-  name, or whose name matches the project's id, so grouping by project puts that project's other
-  sessions under it too. The Tasks page groups tasks by project, HQ first, and each relay notice
-  says which project it is about. A project mailbox Pleni cannot find shows as that project's
-  problem; the others go on. A lone mailbox looks and works as before, with the same keys, so your
-  saved choices keep working. A project's relay can be watched and moved like any relay. Pleni only
-  reads these folders and never sends their paths to the page. The demo is now an HQ with two
-  projects.
-- **Antigravity CLI.** Pleni now shows your Antigravity CLI (`agy`) sessions too, and the helpers
-  they start: on the map, in the List and in each session's side panel. With the AI tools button
-  on, Antigravity CLI gets a tile of its own. Pleni reads only each conversation's log in
-  `~/.gemini/antigravity-cli/brain` (the uncut `transcript_full.jsonl` when it is there), two small
-  lists in its `cache` folder and `history.jsonl`, which say which folder each conversation works
-  in. It never opens your login, your settings or the conversation databases, and it never shows
-  what the model was thinking. When Antigravity CLI has waited more than 15 seconds for you to
-  allow a tool, or to answer a question it asked you, the conversation shows under **Needs you**
-  (how it marks that wait in its files is Pleni's best guess so far). The files Pleni reads hold
-  no token counts or limits, so the Usage card and the Antigravity CLI tile say to type `/usage`
-  in Antigravity CLI, which shows how much of each model's limit is left. Like Grok, Kimi Code and
-  Gemini CLI, Antigravity CLI is watch-only in Pleni: no button sends it anything.
-- **Gemini CLI.** Pleni now shows your Gemini CLI sessions too, and the helpers they start: on the
-  map, in the List, in each session's side panel, and on the Usage page, where its tokens are
-  counted. With the AI tools button on, Gemini CLI gets a tile of its own. Pleni reads only Gemini
-  CLI's chat logs in `~/.gemini/tmp` (or in the `.gemini` folder inside `GEMINI_CLI_HOME`) and its
-  list of your project folders. It never opens your Gemini login or settings files, and it never
-  shows what the model was thinking. Like Grok and Kimi Code, Gemini CLI is watch-only in Pleni:
-  no button sends it anything. Google turned off sign-in with a personal Google account for
-  Gemini CLI on June 18, 2026. Gemini CLI still works with a paid API key, Vertex AI or a work
-  license, and Pleni shows whatever Gemini CLI sessions are on your computer either way.
-- **AI tool tiles.** A new **AI tools** button on the Map gives each AI tool you use (Claude Code,
-  Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI) a tile of its own, with its sessions under it. A tool's tile shows
-  even when none of its sessions is running, and the relay's tile stays on the map too. Click the
-  button again to hide them. The same switch is in **Settings → You and the map**. It works from
-  any signed-in device, since it only changes the map.
-- **Claude Code cloud sessions on the Cloud page.** The Cloud page now has a button that opens your
-  Claude cloud sessions on claude.ai/code, and, with Live GitHub status on, the pull requests they
-  opened (branches named `claude/...`). Claude Code has no official way for other programs to list
-  cloud sessions, and Pleni never reads your Claude login. The Cloud link now always shows. Live
-  GitHub status also looks at the GitHub repositories of your projects.
-- **Clearer "only on this computer" notes.** When a button is missing because the page was opened
-  by another address (such as the Tailscale name) Pleni now says to open the `localhost` address
-  on the computer that runs it.
-- **Full screen for the map.** A new button under the zoom buttons (or the `F` key) shows only the
-  map, with its legend and buttons. Esc or the button leaves it. On a phone without full screen, the
-  map fills the browser window.
-- **Pop out.** The Map and the List each have a **Pop out** button, and a session's side panel has
-  one in its header. Each opens in a window of its own that stays live, for a second screen. A
-  session's window is that session's page; its close button closes the window. A link to another
-  page of Pleni opens in the main window, and "Cannot reach Pleni" still shows in a pop-out.
-- **Projects.** A new **Projects** page groups your sessions by folder. A project is a name, a
-  folder on your computer, and (if you like) a GitHub repository. Each project shows which sessions
-  work in its folder, or in a folder inside it, and how many are working, need you, or are idle.
-  Click a project to see its sessions. A Codex or `_worktrees` copy of a project counts as part of
-  it. Add, change and delete projects on the computer that runs Pleni; another device can only look.
-- **Usage.** A **Usage** button in the Map and List headers (and in their pop-out windows) opens a
-  window with one card for each AI tool: Claude Code, Codex, Grok, Kimi Code, Gemini CLI and Antigravity CLI. Each card shows
-  the tokens used today and in the last 7 days, read from the session files on this computer
-  (the Antigravity CLI files Pleni reads hold no token counts, so its card says so).
-  Pleni uses no login key and never asks the AI companies. It keeps the window up to date while
-  it is open.
-- **Plan limits in Usage.** Codex saves its 5-hour and weekly limits in its own session files, so
-  Pleni shows them with the time they were saved. For Claude Code, an opt-in **Plan limits from
-  Claude Code** part in **Settings → Buttons** adds a small Pleni status line to Claude Code's
-  settings file (a copy of the file goes to Pleni's backups folder first, your own status line
-  keeps showing, and Disconnect puts it back). Claude Code then hands Pleni its limits after each
-  reply, for Pro, Max and Ultra plans. Grok, Kimi Code and Gemini CLI save no limits, and Pleni
-  reads none for Antigravity CLI, so their cards say where to look: type `/usage` in the tool
-  (`/stats` in Gemini CLI).
-- **A Cloud page for your Codex cloud tasks.** Off until you tick **Show my Codex cloud tasks** in
-  **Settings → Sources**, on the computer that runs Pleni. It lists your tasks, newest first, with
-  the title, a status (Working, Ready, Applied or Error), the environment, when it changed, the
-  files and lines changed, and a link to open the task on chatgpt.com. Pleni runs `codex cloud
-  list` about once a minute while the page is open. Codex, not Pleni, asks OpenAI, with your own
-  Codex sign-in (`codex login`; an API key does not work). Pleni shows titles and status, never
-  messages. Codex leaves a small `error.log`, with your account id in it, in the `codex-cloud`
-  folder next to Pleni's settings.
+  start requests are on, the relay halts and tells you in plain words when its scripts, settings or
+  records change and it did not make the change. Stop the relay before you change a setting.
+- **Relay workers in Codex, Gemini CLI or Antigravity CLI.** The coordinator can start a worker in
+  one of those tools, not only in Claude Code. Each stays off until you add it to `worker_tools` in
+  the mailbox's `bin\relay-settings.json`, and each has a daily limit. Read the relay README's part
+  on Antigravity workers first: Google's consumer terms may not allow running Antigravity CLI from
+  other programs. A worker's run note names its tool, and Pleni shows the worker under that tool.
+- **HQ and project mailboxes.** When a mailbox is an HQ (one planner for several projects), Pleni
+  also reads the project mailboxes it lists, at most 20. The map shows you, then the orchestrator,
+  then HQ's relay and a tile for each project with its relay, coordinator and workers under it. The
+  Tasks page groups tasks by project, HQ first.
 
 ### Changed
 
+- **Pleni now watches four AI tools.** OpenAI Codex, Claude Code, Antigravity and Grok Build. The
+  README, the docs and the page's description now say so.
 - **Relay workers in Codex skip your own Codex settings and rules, and have no web search.** A
   Codex worker, and a Codex coordinator, now start Codex without your `config.toml` and your
   command rules. So your extra folders, MCP servers (add-on tools), hooks (commands Codex runs by
-  itself at set moments) and command rules do not apply. Every other `config.toml` setting stops
-  applying too, profiles included: a model or effort in a `[profiles.<name>]` part, or chosen with
-  `profile = "<name>"`, does not count. The relay still passes on your model, your sign-in store
-  (where Codex keeps your sign-in) and your Windows sandbox (a locked box that limits what a
-  program may touch), read from the top of `config.toml`. A Codex coordinator also gets its effort:
-  the one you signed it up with, else the one in `config.toml`. A Codex worker's effort is
-  `-Effort`, or `xhigh` when none is given, as before; it is never the one in `config.toml`.
-  Codex's own web search is off. This needs a Codex command
-  line from April 2026 or newer: an older one stops with an "update Codex" message. Set up Codex's
-  Windows sandbox first.
+  itself at set moments) and command rules do not apply. The relay still passes on your model, your
+  sign-in store and your Windows sandbox (a locked box that limits what a program may touch). A
+  Codex worker's effort is `-Effort`, or `xhigh` when none is given. Codex's own web search is off.
+  This needs a Codex command line from April 2026 or newer. Set up Codex's Windows sandbox first.
+- **The relay keeps running on Windows.** Pleni starts each relay in a hidden Windows PowerShell
+  window that stays open, waits up to 8 seconds for the relay's files, and says so in Settings if a
+  relay does not stay running. Worker folders with spaces or commas in their paths now work.
+
+### Removed
+
+- **Kimi Code and Gemini CLI sessions, and the Cloud page.** Pleni no longer reads Kimi Code or
+  Gemini CLI sessions, and no longer has the Cloud page for Codex cloud tasks. Pleni now follows
+  the four labs above. The relay can still use Gemini CLI as a coordinator, agent or worker.
 
 ## 0.3.0 (2026-11-02)
 

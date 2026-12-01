@@ -22,7 +22,8 @@ Made by 8 West Ventures, LLC.
   reads).
 - Pleni **starts** nothing unless you click a button from a signed-in browser: **Start relay**,
   **Stop relay**, and **Clear halt** in **Settings → Orchestrator** (Windows only, with API billing
-  keys stripped from the environment), **Open in PowerShell** and **New agent** (Windows only),
+  keys stripped from the environment), **Enroll HQ workflow** (Windows only) and **Check AI tool
+  CLIs** in the same place, **Open in PowerShell** and **New agent** (Windows only),
   **Send** in a session's **Chat** tab (Windows only), and **Explorer…** on the **Projects** page
   (Windows only, on the computer running Pleni).
 - Pleni makes **no network calls** of its own. It has no telemetry (usage tracking), no ads, and no
@@ -55,7 +56,7 @@ after squeezing old history into a summary.
 | Claude desktop app folder | From each `local_*.json` notes file, only: `cliSessionId`, `title`, `titleSource`, `model`, `effort`, `cwd`, `isArchived`, `lastActivityAt`, and whether `postTurnSummary` marks the turn `blocked` (plus its `needs_action` line when snippets are on) |
 | Codex folder (usually `~/.codex`) | Session files in `sessions/` and `archived_sessions/`, session names in `session_index.jsonl`, and `external_agent_session_imports.json` (only `imported_thread_id`, so imported copies of other tools' sessions are skipped) |
 | Grok folder (usually `~/.grok`) | In `sessions/<folder>/<session id>/`: `summary.json`, `events.jsonl`, `updates.jsonl`, `subagents/<id>/meta.json` (drops the helper's prompt), and `usage.json` (numbers only, for the Usage window) |
-| Antigravity CLI folder (usually `~/.gemini/antigravity-cli`) | Only `brain/<conversation>/.system_generated/logs/` (`transcript_full.jsonl`, or `transcript.jsonl`), `cache/conversation_metadata.json` (folder and title), `cache/last_conversations.json`, and `history.jsonl` (folder and first prompt). Never login tokens, `settings.json`, or `.db` / `-wal` conversation databases. Thinking blocks are only marked, never shown |
+| Antigravity CLI folder (usually `~/.gemini/antigravity-cli`) and Antigravity desktop app folder (usually `~/.gemini/antigravity`) | Only `brain/<conversation>/.system_generated/logs/` (`transcript_full.jsonl`, or `transcript.jsonl`), `cache/conversation_metadata.json` (folder and title), `cache/last_conversations.json`, and `history.jsonl` (folder and first prompt). Both folders follow the same read-only rules. Only when none of those files names a session's folder does Pleni use the folder in that session's tool-call paths instead. Never login tokens, `settings.json`, or `.db` / `-wal` conversation databases. Thinking blocks are only marked, never shown |
 | Codex folder, when reading models | From `config.toml`, only `model`, `model_reasoning_effort`, and `default_subagent_model` and `default_subagent_reasoning_effort` under `[agents]`. From `agents/`, each worker type's name, description, model, and effort. From `models_cache.json`, each model's name and supported effort levels |
 | Claude Code folder, when reading models | From `settings.json`, only `model`, `modelSettings.<model>.effortLevel`, and from `env` only `CLAUDE_CODE_SUBAGENT_MODEL`, `ANTHROPIC_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL`, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`. From `agents/`, each agent file's name, description, model, and effort. Those environment names are also checked in Pleni's own environment |
 | Codex coordinator list, if present | `coordinators/registry.sqlite3` (opened read-only) and `coordinators/superintendent.json`, only to learn which coordinator started which worker |
@@ -144,7 +145,10 @@ uses no push service.
   `antigravity`, and `grok`) ready by copying `relay/` scripts and templates, creating empty
   `CODEX-QUEUE.md` and `STATUS.md` if missing, writing `bin/relay-settings.json` only while that
   mailbox's relay is not running, and updating only `model` and `effort` in existing
-  `.relay/coordinator.json` and `.relay/codex.json` when you save **Settings → Orchestrator**. Every
+  `.relay/coordinator.json` and `.relay/codex.json` when you save **Settings → Orchestrator**. It
+  also keeps one copy of the coordinator's orders at `<projectsDir>/_coordinators/hq/AGENTS.md`
+  (your projects folder is the one just above Pleni). That is the one file Pleni writes outside its
+  own folders when it sets up the workspace, and only if the projects folder exists. Every
   file write goes through a temporary file and rename.
 - **Turned-away Tailscale devices.** When Pleni turns away a visit through Tailscale, it keeps that
   device's Tailscale host name and login in memory only (the last 5, never written to a file) so
@@ -159,6 +163,24 @@ uses no push service.
     `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `XAI_API_KEY`, `GROK_API_KEY`, `GEMINI_API_KEY`,
     and `GOOGLE_API_KEY`) from the child environment so workers use your own subscriptions and never
     pay-per-use API keys. Stopping Pleni also closes the relay processes it started.
+  - **Enroll HQ workflow** (**Settings → Orchestrator**, Windows only, any signed-in control
+    session): makes HQ's Codex planner and coordinator threads if they are missing. The
+    coordinator's orders live in `<projectsDir>/_coordinators/hq/AGENTS.md`, where `<projectsDir>` is
+    your projects folder, the one just above Pleni. The coordinator gets a folder of its own, so it
+    reads no other `AGENTS.md`. Pleni runs
+    `codex exec` once for each missing thread, in `./mailboxes/hq` for the planner and in
+    `_coordinators/hq` for the coordinator, with a fixed one-line prompt (`Reply with READY only`)
+    and the model and effort you chose (if Codex turns that model down, Pleni asks again with
+    Codex's own default model). Then it runs `bridge-relay.ps1` with `-EnrollCodex` (planner)
+    and `-Enroll` (coordinator), then `-ClearHalt`, then starts HQ's relay. API billing keys are
+    stripped from the environment, and Codex runs on your own sign-in. It stops HQ's relay first if
+    it was running. Codex saves each new thread in its own folder, as it does for any session.
+  - **Check AI tool CLIs** (**Settings → Orchestrator**, any signed-in control session): for each of
+    `codex`, `claude`, `agy` and `grok`, Pleni looks for the program by its usual places, runs it
+    once for its version (`--version`), and once for its sign-in state (`codex login status`,
+    `claude auth status`, `agy models` or `grok models`), with API billing keys stripped from the
+    environment. It never reads a login file or token. It shows the version, whether you are signed
+    in, and the sign-in and update commands to copy. It runs none of those commands itself.
   - **Open in PowerShell** (Windows only, any signed-in control session): opens one PowerShell
     window on the computer running Pleni (`claude --resume` or `codex resume`) for you to type into,
     and refuses if the session is already open in another window, app, or editor.
