@@ -12,6 +12,12 @@ Description (under 350 characters):
 Local-first command center for your OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build sessions. See every agent and hand-off live, dispatch tasks, and steer them from your browser. Subscription-only: no API keys. Zero dependencies. Plenipo's browser edition, by 8 West Ventures, LLC.
 ```
 
+Name the same four labs, in this order, everywhere Pleni describes itself: OpenAI Codex, Claude
+Code, Antigravity Gemini and Grok Build. That means this description, the `description` in
+`package.json`, the README's first lines, and the page's `<meta name="description">` in
+`public/index.html`. Do not name tools Pleni no longer reads, such as Kimi Code or Gemini CLI
+sessions.
+
 Website: <https://getplenipo.com>
 
 Topics (20, GitHub's limit). They match the `keywords` in `package.json`:
@@ -67,6 +73,8 @@ GitHub shows this picture when someone shares a link to the repository. Upload i
 Pleni preview: a 1280 × 640 PNG under 1 MB with a solid dark background, the Plenipo logo
 unchanged, the name "Pleni" and "Plenipo Browser", one plain line that says what Pleni does, and
 a strip of the map captured from demo mode (`node bin/pleni.js --demo`), never real session data.
+If the strip shows lab colors, they are the map's own: Claude Code orange, OpenAI Codex emerald
+green, Antigravity Gemini blue and Grok Build violet-magenta.
 
 Never use the Plenipo desktop app's social preview here. Its words describe the desktop app (a
 Windows app that runs its own workers), not Pleni, so it is not kept in this repository.

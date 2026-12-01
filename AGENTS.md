@@ -19,7 +19,10 @@ code, and follow its names, shapes, and file paths.
     files into each one, writes `bin/relay-settings.json` only while that mailbox's relay is not
     running, and changes only the `model` and `effort` values in an existing
     `.relay/coordinator.json` and `.relay/codex.json` when the person saves Settings, then
-    Orchestrator. Every write goes through a temp file and `rename`.
+    Orchestrator. It also keeps one copy of the coordinator's orders at
+    `<projectsDir>/_coordinators/hq/AGENTS.md` (`projectsDir` is the projects folder, the one just
+    above Pleni), only if that folder exists. That is the one file it writes outside Pleni's own
+    folders. Every write goes through a temp file and `rename`.
   - **The Models page** (`src/models.js`) changes the model and effort values in Codex's
     `config.toml` and Claude Code's `settings.json`, and the worker type files in their `agents`
     folders, only after the person chooses Save.
@@ -50,6 +53,16 @@ code, and follow its names, shapes, and file paths.
     Orchestrator. Pleni first removes API billing keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
     `XAI_API_KEY`, `GEMINI_API_KEY` and the others in `stripApiKeys`) from what the relay gets, so its
     workers use the person's own subscriptions, never pay-per-use API keys.
+  - Two more Settings, then Orchestrator, buttons use the same stripped environment, and both are
+    opt-in clicks (`src/workspace.js`). **Enroll HQ workflow** (Windows only) makes HQ's Codex
+    planner and coordinator threads if they are missing, in isolated folders: `codex exec` runs in
+    `mailboxes/hq` for the planner and in `<projectsDir>/_coordinators/hq` (which holds that
+    `AGENTS.md`) for the coordinator. Then it runs `bridge-relay.ps1` with `-EnrollCodex` and
+    `-Enroll`, then `-ClearHalt`, then starts HQ's relay. **Check AI tool CLIs** runs `codex`,
+    `claude`, `agy` and `grok` once each for their version (`--version`) and once for their login
+    state (`codex login status`, `claude auth status`, `agy models`, `grok models`). It never reads
+    a login file, and it runs none of the sign-in or update commands it shows for the person to
+    copy.
   - The folder picker (`src/folders.js`, Windows only, this computer only): a hidden Windows
     PowerShell with a fixed script that opens the Windows folder window
     (`FolderBrowserDialog`). The starting folder goes only in the `PLENI_INITIAL_DIR` environment
@@ -81,7 +94,13 @@ code, and follow its names, shapes, and file paths.
 - **Private by default.** No telemetry, and nothing loaded from the internet. Pleni makes no
   network calls of its own: only the GitHub CLI reaches GitHub, through `gh` and the person's own gh
   login. Pleni reads no login key. Show session text only when `content` is `snippets`, and never
-  show thinking text.
+  show thinking text. Antigravity has two folders, and Pleni only reads both
+  (`src/sources/antigravity.js`): the CLI's `~/.gemini/antigravity-cli` and the Antigravity desktop
+  app's `~/.gemini/antigravity`. They follow the same rules: only the
+  `brain/<conversation>/.system_generated/logs/` transcripts, `cache/conversation_metadata.json`,
+  `cache/last_conversations.json` and `history.jsonl`; never a login, `settings.json`, or a `.db`
+  or `-wal` file. If none of those files names a session's folder, the folder in that session's
+  tool-call paths is used instead. If one folder is moved, Pleni looks for the other beside it.
 - **Who may open it.** Pleni listens on `127.0.0.1`. Only when Wi-Fi access is turned on
   (`remote.lan`), and only while a password is set, does it also listen on the home-network
   addresses of this computer that the person chose (`src/lan.js`: 10.x, 172.16-31.x and
@@ -90,7 +109,8 @@ code, and follow its names, shapes, and file paths.
   the password and the passes, and slows down and then stops wrong tries. All buttons and API routes
   that change something (Send, Answer questions, New agent, Open in PowerShell, Merge, Save models,
   Reports to and drag on the map, New/Edit/Delete projects, Dispatch Task, the Task Inspector's
-  Edit, state and Delete, the relay's Start, Stop and Clear halt, the Orchestrator models, and
+  Edit, state and Delete, bulk task delete, the relay's Start, Stop, Clear halt, Enroll HQ workflow
+  and Check AI tool CLIs, the Orchestrator models, and
   Device/Password/Wi-Fi management) work from any properly signed-in `controlSession`, and so do
   the lists they read (task details, folders, GitHub repositories, relay status):
   `localhost` (`127.0.0.1` / `::1`) with a valid key or device cookie, a verified Tailscale request
@@ -105,8 +125,8 @@ code, and follow its names, shapes, and file paths.
 - **Public repo privacy.** Never put personal names, e-mail addresses, user names, computer names,
   session ids, absolute paths from your computer, or real session content in any file, test,
   commit message, or screenshot. Use made-up examples such as `/home/ada/project` or
-  `C:\Users\ada\project`. You may look at real `~/.claude` or `~/.codex` folders only to learn
-  field names and value types; never copy what is in them.
+  `C:\Users\ada\project`. You may look at real `~/.claude`, `~/.codex` or `~/.gemini` folders only
+  to learn field names and value types; never copy what is in them.
 - **Tests make their own data.** Use `node:test` and `node:assert/strict`. Build fixtures in a fresh
   folder from `fs.mkdtempSync(path.join(os.tmpdir(), ...))` and remove it afterwards. No network.
   Screenshots come from demo mode (`node bin/pleni.js --demo`).
