@@ -503,6 +503,76 @@ test('titles come from session_index.jsonl, the last line per id wins', (t) => {
   assert.equal(session(MAIN).title, 'Third name');
 });
 
+test('titles fall back to the first non-injected prompt, ignoring enrollment probes and content "none"', (t) => {
+  const root = codexHome(t);
+  rollout(root, idAt(1), {
+    records: [
+      ask(T0 - 5 * MINUTE, '<environment_context>\n  <cwd>/home/ada/project</cwd>\n</environment_context>'),
+      ask(T0 - 5 * MINUTE, '# AGENTS.md instructions for /home/ada/project\n\n<INSTRUCTIONS>\nShort replies.\n</INSTRUCTIONS>'),
+      ask(T0 - 4 * MINUTE, '## - Fix the   billing webhook\nMore detail on line two'),
+      ask(T0 - 3 * MINUTE, 'Second prompt should not replace the first'),
+    ],
+  });
+  rollout(root, idAt(2), { records: [ask(T0 - 4 * MINUTE, 'Reply with READY only.')] });
+  rollout(root, idAt(3), {
+    records: [
+      ask(T0 - 5 * MINUTE, 'From the head of the file'),
+      exec(T0 - 4 * MINUTE, 'cat big.log', 'c1'),
+      output(T0 - 4 * MINUTE, 'c1', 'y'.repeat(5 * MiB), 'custom_tool_call_output'),
+      started(T0 - MINUTE),
+    ],
+  });
+  rollout(root, idAt(4), {
+    records: [ask(T0 - 2 * MINUTE, `${'Long '.repeat(35)}end`)],
+  });
+  fs.writeFileSync(path.join(root, 'session_index.jsonl'), line({ id: idAt(4), thread_name: 'Indexed wins', updated_at: iso(T0) }));
+
+  const { session } = open(root);
+  assert.equal(session(idAt(1)).title, 'Fix the billing webhook');
+  assert.equal(session(idAt(1)).titleSource, 'first-prompt');
+  assert.equal(session(idAt(2)).title, null);
+  assert.equal(session(idAt(2)).titleSource, null);
+  assert.equal(session(idAt(3)).title, 'From the head of the file');
+  assert.equal(session(idAt(3)).titleSource, 'first-prompt');
+  assert.equal(session(idAt(4)).title, 'Indexed wins');
+  assert.equal(session(idAt(4)).titleSource, 'session_index');
+
+  const quiet = open(root, { content: 'none' }).session(idAt(1));
+  assert.equal(quiet.title, null);
+  assert.equal(quiet.titleSource, null);
+});
+
+test('worker-brief and CHANGES NEEDED prompts produce readable Astra or Worker titles', (t) => {
+  const root = codexHome(t);
+  rollout(root, idAt(1), {
+    meta: { cwd: '/home/ada/_worktrees/coastmark-feed', git: { branch: 'feat/bank-feed' } },
+    records: [
+      context(T0 - 4 * MINUTE, 'gpt-6.2-astra', 'max'),
+      ask(T0 - 4 * MINUTE, 'You are a build worker for a Codex lead.\n\n# Context\nIgnore.\n\n## Coastmark Bank Feed Sync\nDetails here.'),
+    ],
+  });
+  rollout(root, idAt(2), {
+    meta: { cwd: '/home/ada/_worktrees/claude/T-20261201-01-fix-oauth/widget', git: { branch: 'main' } },
+    records: [
+      context(T0 - 3 * MINUTE, 'gpt-6.2-astra', 'xhigh'),
+      ask(T0 - 3 * MINUTE, 'CHANGES NEEDED\n\nPlease fix the failing test.'),
+    ],
+  });
+  rollout(root, idAt(3), {
+    meta: { cwd: '/home/ada/code/billing', git: { branch: 'fix/refund-race' } },
+    records: [
+      context(T0 - 2 * MINUTE, 'gpt-6.1-sol', 'medium'),
+      ask(T0 - 2 * MINUTE, 'You are Codex worker W1 (implementation). Follow the brief.'),
+    ],
+  });
+
+  const { session } = open(root);
+  assert.equal(session(idAt(1)).title, 'Astra · Coastmark Bank Feed Sync');
+  assert.equal(session(idAt(1)).titleSource, 'first-prompt');
+  assert.equal(session(idAt(2)).title, 'Astra · fix-oauth');
+  assert.equal(session(idAt(3)).title, 'Worker · fix/refund-race');
+});
+
 // ---- links ----
 
 test('links: spawns and messages go down, completed reports come up', (t) => {
@@ -683,6 +753,24 @@ test('received messages survive reading a fast-growing file again from near its 
   for (let n = 0; n < 20; n++) append(file, output(T0 - 10 * MINUTE, `f${n}`, 'y'.repeat(MiB)));
   append(file, received(T0 - MINUTE, delegation(MAIN, 'after the pause')));
   assert.deepEqual(session(MAIN).links.map((link) => link.label), ['before the pause', 'after the pause']);
+});
+
+test('records CLI workers started or resumed via exec or shell tool calls', (t) => {
+  const root = codexHome(t);
+  const CLAUDE_W = '0199a000-0000-7000-8000-0000000000d1';
+  const WT = '/home/ada/_worktrees/auth-fix';
+  rollout(root, MAIN, {
+    records: [
+      started(T0 - 4 * MINUTE),
+      exec(T0 - 4 * MINUTE, `cd ${WT} && codex exec --json - < brief.md`, 'c1'),
+      output(T0 - 3 * MINUTE, 'c1', 'ok', 'custom_tool_call_output'),
+      call(T0 - 2 * MINUTE, 'exec_command', { cmd: `claude -p --resume ${CLAUDE_W}` }, 'c2'),
+    ],
+  });
+  assert.deepEqual(open(root).session(MAIN).shellSpawns, [
+    { tool: 'codex', targetId: null, cwd: WT, at: T0 - 4 * MINUTE, endAt: T0 - 3 * MINUTE },
+    { tool: 'claude', targetId: CLAUDE_W, cwd: '/home/ada/project', at: T0 - 2 * MINUTE, endAt: null },
+  ]);
 });
 
 // ---- detail ----
@@ -906,4 +994,34 @@ test('reads how full the context is from token counts, and counts squeezes', (t)
   append(file, rec('event_msg', T0 - 8 * MINUTE, { type: 'token_count', info: null }));
   setMtime(file, T0 + 1000);
   assert.equal(src.session(MAIN).context.used, 30000);
+});
+
+test('promptTitle formats Read and follow brief-file prompts into slice and round titles', (t) => {
+  const root = codexHome(t);
+  const ctx = (ms, model) => rec('turn_context', ms, { model, effort: 'high' });
+  rollout(root, idAt(1), {
+    meta: { cwd: 'C:\\Users\\ada\\_worktrees\\codex\\agent-install-s6', git: { branch: 'codex/agent-install-s6' } },
+    records: [
+      ctx(T0 - 5 * MINUTE, 'gpt-6.2-astra'),
+      ask(T0 - 5 * MINUTE, 'Read and follow C:/Users/ada/_worktrees/codex/agent-install-s6-brief.md exactly. Return summary when done.'),
+    ],
+  });
+  rollout(root, idAt(2), {
+    meta: { cwd: 'C:\\Users\\ada\\_worktrees\\codex\\agent-install-s6', git: { branch: 'codex/agent-install-s6' } },
+    records: [
+      ctx(T0 - 4 * MINUTE, 'gpt-6.2-astra'),
+      ask(T0 - 4 * MINUTE, 'Read and follow "C:/Users/ada/_worktrees/codex/agent-install-s6-brief-3.md" and fix review items.'),
+    ],
+  });
+  rollout(root, idAt(3), {
+    meta: { cwd: '/home/ada/_worktrees/codex/billing-s2', git: null },
+    records: [
+      ctx(T0 - 3 * MINUTE, 'gpt-6.2-astra'),
+      ask(T0 - 3 * MINUTE, 'Read and follow /home/ada/_worktrees/codex/W1-brief.md carefully.'),
+    ],
+  });
+  const { session } = open(root);
+  assert.equal(session(idAt(1)).title, 'Astra · agent-install-s6');
+  assert.equal(session(idAt(2)).title, 'Astra · agent-install-s6 #3');
+  assert.equal(session(idAt(3)).title, 'Astra · billing-s2');
 });

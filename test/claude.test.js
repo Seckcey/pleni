@@ -1024,3 +1024,135 @@ test('reads how full the context is, and counts squeezes from the running total 
   assert.equal(c.size, 780000);
   assert.equal(c.used, 9000);
 });
+
+test('records CLI workers started or resumed via Bash tool calls', (t) => {
+  const env = setup(t);
+  const CODEX_ID = '0199a000-0000-7000-8000-0000000000c1';
+  const CLAUDE_W = '0199a000-0000-7000-8000-0000000000c2';
+  const WT = '/home/ada/_worktrees/feed-sync';
+  const t1 = env.ago(10 * MIN);
+  const t2 = env.ago(8 * MIN);
+  const t3 = env.ago(5 * MIN);
+  const t4 = env.ago(3 * MIN);
+  write(sessionPath(env.root), [
+    user(t1, 'Run workers'),
+    assistant(t1, [
+      toolUse('b1', 'Bash', { command: `cd ${WT} && codex exec -m gpt-6.2-astra --json - < /tmp/brief.md` }),
+      toolUse('b2', 'Bash', { command: `WT="${WT}"; cd "$WT" && codex exec -C "${WT}" -m gpt-6.2-astra` }),
+    ], { stop: 'tool_use' }),
+    resultRecord(t2, 'b1', 'done'),
+    assistant(t3, [
+      toolUse('b3', 'Bash', { command: `cd ${WT} && codex exec resume ${CODEX_ID} -m gpt-6.2-astra` }),
+      toolUse('b4', 'Bash', { command: `claude -p --resume ${CLAUDE_W} "follow up"` }),
+    ], { stop: 'tool_use' }),
+    resultRecord(t4, 'b4', 'ok'),
+  ]);
+  const s = env.get(keyOf(SID));
+  assert.deepEqual(s.shellSpawns, [
+    { tool: 'codex', targetId: null, cwd: WT, at: t1, endAt: t2 },
+    { tool: 'codex', targetId: null, cwd: WT, at: t1, endAt: null },
+    { tool: 'codex', targetId: CODEX_ID, cwd: WT, at: t3, endAt: null },
+    { tool: 'claude', targetId: CLAUDE_W, cwd: CWD, at: t3, endAt: t4 },
+  ]);
+});
+
+test('reads Claude-Data desktop sessions, links spawned side-sessions, and tracks session messages', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pleni-claude-data-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'claude');
+  const desktopRoot = path.join(dir, 'roaming-claude');
+  const localAppData = path.join(dir, 'local-appdata');
+  fs.mkdirSync(path.join(root, 'projects', ENC), { recursive: true });
+  const SID4 = '44444444-4444-4444-8444-444444444444';
+  let time = Date.now();
+  const ago = (ms) => time - ms;
+
+  const storeDir = path.join(localAppData, 'Claude-Data', 'claude_abc123', 'claude-code-sessions', 'u1', 'u2');
+  fs.mkdirSync(storeDir, { recursive: true });
+  const putDesk = (localId, data) => fs.writeFileSync(path.join(storeDir, `${localId}.json`), JSON.stringify({ sessionId: localId, ...data }));
+
+  putDesk('local_coord', { cliSessionId: SID, title: 'Release coordinator', lastActivityAt: ago(15 * MIN) });
+  putDesk('local_lead', {
+    cliSessionId: SID2,
+    title: 'Lead: Slice 2',
+    spawnedFrom: { sessionId: 'local_coord', sideSession: true },
+    lastActivityAt: ago(MIN),
+  });
+  putDesk('local_detached', {
+    cliSessionId: SID3,
+    title: 'Detached lead',
+    spawnedFrom: { sessionId: 'local_coord', sideSession: true },
+    lineageDetached: true,
+    lastActivityAt: ago(2 * MIN),
+  });
+  putDesk('local_archived', {
+    cliSessionId: SID4,
+    title: 'Old archived child',
+    spawnedFrom: { sessionId: 'local_coord', sideSession: true },
+    isArchived: true,
+    lastActivityAt: ago(30_000),
+  });
+
+  // Coordinator finished its own turn 15 minutes ago (would be idle on its own), and sent a side-session message.
+  write(sessionPath(root, SID), [
+    user(ago(20 * MIN), 'Coordinate release'),
+    assistant(ago(16 * MIN), [toolUse('m1', 'mcp__ccd_session_mgmt__send_message', { session_id: 'local_lead', message: 'Ship slice 2\nwith tests' })], { stop: 'tool_use' }),
+    resultRecord(ago(16 * MIN), 'm1', 'delivered'),
+    assistant(ago(15 * MIN), [text('Waiting on slice 2.')]),
+  ]);
+  // Spawned side-session is actively working right now.
+  write(sessionPath(root, SID2), [
+    user(ago(18 * MIN), 'Review slice 2'),
+    assistant(ago(30_000), [toolUse('b1', 'Bash', { command: 'npm test' })], { stop: 'tool_use' }),
+  ]);
+  // Detached side-session is ready on its own.
+  write(sessionPath(root, SID3), [
+    user(ago(5 * MIN), 'Independent work'),
+    assistant(ago(4 * MIN), [text('All set.')]),
+  ]);
+  // Archived side-session has an open tool call, which must not lift an idle parent once child2 finishes.
+  write(sessionPath(root, SID4), [
+    user(ago(2 * MIN), 'Archived work'),
+    assistant(ago(20_000), [toolUse('b2', 'Bash', { command: 'npm test' })], { stop: 'tool_use' }),
+  ]);
+
+  const source = createClaudeSource({ root, desktopRoot, localAppData, settings: DEFAULTS, now: () => time });
+  const res = source.poll();
+  const get = (sid) => res.sessions.find((s) => s.id === sid);
+
+  assert.equal(get(SID).title, 'Release coordinator');
+  assert.equal(get(SID).status, 'working', 'working spawned side-session lifts idle coordinator');
+  assert.equal(get(SID2).parentKey, keyOf(SID));
+  assert.equal(get(SID2).kind, 'session', 'keeps main session kind for Lead rank and memory');
+  assert.equal(get(SID2).spawned, true);
+  assert.equal(get(SID3).parentKey, null, 'lineageDetached leaves side-session detached');
+  assert.equal(get(SID3).spawned, false);
+  assert.equal(get(SID4).archived, true);
+
+  assert.deepEqual(get(SID).links, [
+    { at: ago(18 * MIN), dir: 'down', other: keyOf(SID2), label: 'Lead: Slice 2' },
+    { at: ago(16 * MIN), dir: 'down', other: keyOf(SID2), label: 'Ship slice 2' },
+  ]);
+
+  // When SID2 finishes its turn, SID drops back to idle (archived SID4 does not keep SID working),
+  // and SID records the report up from SID2.
+  const replyAt = ago(5_000);
+  append(sessionPath(root, SID2), [
+    resultRecord(ago(10_000), 'b1', 'pass'),
+    assistant(replyAt, [text('Slice 2 verified and merged.')]),
+  ]);
+  time += 11 * MIN;
+  const after = source.poll();
+  const coordAfter = after.sessions.find((s) => s.id === SID);
+  assert.equal(coordAfter.status, 'idle');
+  assert.deepEqual(coordAfter.links.at(-1), {
+    at: replyAt,
+    dir: 'up',
+    other: keyOf(SID2),
+    label: 'Slice 2 verified and merged.',
+  });
+
+  // With content = 'none', cross-session link labels are hidden.
+  const quiet = createClaudeSource({ root, desktopRoot, localAppData, settings: NONE, now: () => time }).poll();
+  assert.ok(quiet.sessions.find((s) => s.id === SID).links.every((l) => l.label === null));
+});

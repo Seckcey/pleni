@@ -1635,9 +1635,52 @@ function compactCountsText(c) {
   return c.total ? plural(c.total, 'session', 'sessions') : 'No sessions';
 }
 
+function isFeatureBranch(branch) {
+  if (typeof branch !== 'string' || !branch) return false;
+  const lower = branch.toLowerCase();
+  return !MAIN_BRANCHES.has(branch) && !MAIN_BRANCHES.has(lower) && lower !== 'head' && lower !== 'dev';
+}
+
+function bareBranch(branch) {
+  return isFeatureBranch(branch)
+    ? branch.toLowerCase().replace(/^(?:claude|codex|grok|antigravity|feat|fix|chore|release)\//, '')
+    : '';
+}
+
+function titleMatchesSlice(title, slice) {
+  if (!title || !slice || slice.length < 4) return false;
+  const words = slice.replace(/[-_/]+/g, ' ').trim();
+  if (!words) return false;
+  const normTitle = ` ${String(title).toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+  return normTitle.includes(` ${words} `);
+}
+
+function matchBoss(n, b, projects) {
+  if (!isSession(n) || !b || b.key === n.key) return null;
+  if (b.kind === 'project') {
+    if (b.project && n.project && b.project.toLowerCase() === n.project.toLowerCase()) return 'project';
+    if (Array.isArray(projects) && Array.isArray(n.projectIds) && projects.some((p) => p.name === b.project && n.projectIds.includes(p.id))) {
+      return 'project';
+    }
+    return null;
+  }
+  if (!isSession(b)) return null;
+  const sameRepo = Boolean(
+    (n.github && b.github && n.github.toLowerCase() === b.github.toLowerCase()) ||
+    (Array.isArray(n.projectIds) && n.projectIds.length > 0 && Array.isArray(b.projectIds) && b.projectIds.some((id) => n.projectIds.includes(id))) ||
+    (n.project && b.project && n.project !== 'Other' && n.project.toLowerCase() === b.project.toLowerCase()),
+  );
+  if (!sameRepo) return null;
+  const nBranch = bareBranch(n.subtitle);
+  const bBranch = bareBranch(b.subtitle);
+  if (nBranch && (nBranch === bBranch || titleMatchesSlice(b.title, nBranch))) return 'branch';
+  if (bBranch && titleMatchesSlice(n.title, bBranch)) return 'branch';
+  return 'project';
+}
+
 function sessionRepoInfo(n) {
   if (!isSession(n)) return null;
-  const branch = typeof n.subtitle === 'string' && !MAIN_BRANCHES.has(n.subtitle) ? n.subtitle : '';
+  const branch = isFeatureBranch(n.subtitle) ? n.subtitle : '';
   if (typeof n.github === 'string' && GITHUB_PATH.test(n.github)) {
     const short = n.github.split('/')[1];
     return {
@@ -1681,7 +1724,7 @@ function tileHtml(p, L, ix, i) {
       const words = STATUS_WORDS[status] || 'Unknown';
       const repoTip = repo ? (repo.branch ? `${repo.full} (${repo.branch})` : repo.full) : '';
       const repoHtml = repo
-        ? `<span class="tile-repo" title="${esc(repoTip)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span></span>`
+        ? `<span class="tile-repo" title="${esc(repoTip)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span>${repo.branch ? `<span class="tile-repo-branch">· ${esc(repo.branch)}</span>` : ''}</span>`
         : '<span class="tile-repo empty">No repo</span>';
       body =
         repoHtml +
@@ -2098,6 +2141,16 @@ function panBy(dx, dy) {
     for (const t of $$('#map-nodes .tile')) {
       if (t === tile) t.classList.add('lifted');
       else if (!bossOk(t.dataset.node)) t.classList.add('no-drop');
+      else {
+        const match = matchBoss(n, ix.byKey.get(t.dataset.node), S.snap && S.snap.projects);
+        if (match === 'branch') {
+          t.classList.add('drop-match', 'drop-match-branch');
+          t.dataset.match = 'Same branch';
+        } else if (match === 'project') {
+          t.classList.add('drop-match');
+          t.dataset.match = 'Same project';
+        }
+      }
     }
     cv.classList.add('moving');
     try {
@@ -2162,7 +2215,10 @@ function panBy(dx, dy) {
     edgeFrame = 0;
     if (tileMove.ghost) tileMove.ghost.remove();
     tileMove.ghost = null;
-    for (const t of $$('#map-nodes .lifted, #map-nodes .no-drop, #map-nodes .drop-ok')) t.classList.remove('lifted', 'no-drop', 'drop-ok');
+    for (const t of $$('#map-nodes .tile.lifted, #map-nodes .tile.no-drop, #map-nodes .tile.drop-ok, #map-nodes .tile.drop-match')) {
+      t.classList.remove('lifted', 'no-drop', 'drop-ok', 'drop-match', 'drop-match-branch');
+      delete t.dataset.match;
+    }
     cv.classList.remove('moving');
     if (drop && over && over.isConnected) moveNode(key, over.dataset.node, 'drag');
   };
@@ -5665,32 +5721,56 @@ function paintPlace(n, d) {
   setText($('#d-boss-how'), PLACEMENT_WORDS[n.placement] || PLACEMENT_WORDS.auto);
 }
 
-// Automatic, You / General, then every project tile, session and relay that this tile could report to.
+// Automatic, You / General, suggested same-branch/project bosses, then every other project tile, session and relay.
 function bossOptionsHtml(n) {
   const ix = S.index;
+  const projectsList = S.snap && S.snap.projects;
   const below = belowKeys(ix, n.key);
   const choice = currentChoice(n);
   const projects = ix.nodes.filter((b) => b.kind === 'project' && b.key !== n.key && !below.has(b.key)).sort(byTitle);
   const bosses = ix.nodes.filter((b) => canMove(b) && b.key !== n.key && !below.has(b.key));
+  const matches = new Map();
+  for (const b of bosses) {
+    const m = matchBoss(n, b, projectsList);
+    if (m) matches.set(b.key, m);
+  }
   const count = new Map();
   for (const b of bosses) count.set(titleOf(b), (count.get(titleOf(b)) || 0) + 1);
-  // A name that does not say which session it is also says where the session runs.
+  // Show tool, repo and branch when a name repeats, is unnamed, or matched as a suggested boss.
   const label = (b) => {
     const title = titleOf(b);
-    if (b.named !== false && count.get(title) === 1) return title;
-    const where = [PLATFORM_WORDS[b.platform], b.project ? projectLabel(b.project) : ''].filter(Boolean).join(', ');
-    return where ? `${title} (${where})` : title;
+    const match = matches.get(b.key);
+    if (!match && b.named !== false && count.get(title) === 1) return title;
+    const place = [PLATFORM_WORDS[b.platform], b.project ? projectLabel(b.project) : ''].filter(Boolean).join(', ');
+    const branch = isFeatureBranch(b.subtitle) ? b.subtitle : '';
+    const extra = [place, branch].filter(Boolean).join(' · ');
+    const tag = match === 'branch' && !branch ? 'same branch' : '';
+    const detail = [extra, tag].filter(Boolean).join(' · ');
+    return detail ? `${title} (${detail})` : title;
   };
   const opt = (value, text) => `<option value="${esc(value)}"${value === choice ? ' selected' : ''}>${esc(text)}</option>`;
   const list = (items) => items.sort(byTitle).map((b) => opt(b.key, label(b))).join('');
-  const named = bosses.filter((b) => b.named !== false);
-  const unnamed = bosses.filter((b) => b.named === false);
-  const sessionOpts = list(named) + list(unnamed);
+  const suggested = bosses
+    .filter((b) => matches.has(b.key))
+    .sort((a, b) =>
+      (matches.get(a.key) === 'branch' ? 0 : 1) - (matches.get(b.key) === 'branch' ? 0 : 1) ||
+      (a.kind === 'session' ? 0 : 1) - (b.kind === 'session' ? 0 : 1) ||
+      byTitle(a, b))
+    .map((b) => opt(b.key, label(b)))
+    .join('');
+  const remaining = bosses.filter((b) => !matches.has(b.key));
+  const named = remaining.filter((b) => b.named !== false);
+  const unnamed = remaining.filter((b) => b.named === false);
+  const otherOpts = list(named) + list(unnamed);
+  const projGroup = projects.length
+    ? `<optgroup label="Projects">${projects.map((b) => opt(b.key, matchBoss(n, b, projectsList) ? `${titleOf(b)} (same project)` : titleOf(b))).join('')}</optgroup>`
+    : '';
   return (
     opt('', 'Automatic') +
     opt('you', 'You / General') +
-    (projects.length ? `<optgroup label="Projects">${projects.map((b) => opt(b.key, titleOf(b))).join('')}</optgroup>` : '') +
-    (sessionOpts ? `<optgroup label="Sessions">${sessionOpts}</optgroup>` : '')
+    (suggested ? `<optgroup label="Suggested (same branch or project)">${suggested}</optgroup>` : '') +
+    projGroup +
+    (otherOpts ? `<optgroup label="${suggested ? 'Other sessions' : 'Sessions'}">${otherOpts}</optgroup>` : '')
   );
 }
 

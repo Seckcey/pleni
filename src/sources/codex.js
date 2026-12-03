@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { JsonlTail, readHeadLine, readJsonFile, scanHead } from '../jsonl.js';
+import { addShellSpawn, closeShellSpawn, publicShellSpawns } from '../spawn.js';
 
 // node:sqlite reads the coordinator registry. It is missing on some Node.js builds; then workers
 // simply show without their coordinator.
@@ -39,6 +40,12 @@ const DELEGATION_OPEN = '<codex_delegation>';
 const DELEGATION_CLOSE = '</codex_delegation>';
 const DELEGATION_INPUT = /<input>([\s\S]*)<\/input>/;
 const DELEGATION_SOURCE = /<source_thread_id>([^<]*)<\/source_thread_id>/;
+const WORKER_BRIEF = /^(?:You are (?:a build worker|[A-Za-z0-9-]+ worker)\b|CHANGES NEEDED\b)/i;
+const BRIEF_FILE_PROMPT = /^read\s+and\s+follow\s+["'`]?([^\s"'`]+?\.md)\b/i;
+const GENERIC_HEADING = /^(?:agents\.md|instructions|context|findings|disputes|rules|notes|summary|status|overview)$/i;
+const PROBE_PROMPT = /^reply with ready only[.!]?$/i;
+const DEFAULT_BRANCHES = new Set(['main', 'master', 'head']);
+const LAB_DIRS = new Set(['claude', 'codex', 'grok', 'antigravity']);
 const WINDOW = { activeMinutes: 10, recentHours: 24, staleMinutes: 30 };
 
 export function createCodexSource({ root, settings, now = Date.now } = {}) {
@@ -148,7 +155,7 @@ export function createCodexSource({ root, settings, now = Date.now } = {}) {
     const boss = registry.workers.get(thread.id);
     const parentId = ownParent ?? (boss && boss !== thread.id ? boss : null);
     const status = statusOf(s, ownParent ? ctx.done.get(thread.id) : undefined, t, windowOf(settings));
-    const title = titleOf(thread);
+    const title = titleOf(thread, snippets);
     const startedAt = time(meta.timestamp) ?? s.firstAt;
     const call = [...s.pending.values()].pop();
     return {
@@ -176,18 +183,23 @@ export function createCodexSource({ root, settings, now = Date.now } = {}) {
       lastText: snippets ? s.lastText : null,
       needs: needsOf(s),
       links: linksOf(thread, ctx, snippets),
+      shellSpawns: publicShellSpawns(s.shellSpawns),
       archived: thread.archived || registry.imported.has(thread.id),
       // A file read from its middle may hold squeezes before the part Pleni read.
       context: { used: s.used, size: s.size, squeezes: s.squeezes, squeezesAtLeast: thread.partial, squeezedAt: s.squeezedAt },
     };
   }
 
-  function titleOf(thread) {
+  function titleOf(thread, snippets) {
     const indexed = titles.get(thread.id);
     if (indexed) return { text: indexed, source: 'session_index' };
     const meta = thread.meta;
     const nickname = flat(meta.agent_nickname ?? meta.source?.subagent?.thread_spawn?.agent_nickname, 120);
     if (nickname) return { text: nickname, source: 'agent_nickname' };
+    if (snippets && thread.state.firstPrompt) {
+      const prompt = promptTitle(thread.state.firstPrompt, meta, thread.state);
+      if (prompt) return { text: prompt, source: 'first-prompt' };
+    }
     return { text: null, source: null };
   }
 
@@ -246,6 +258,74 @@ function scan(root, previous, cutoff, keep = new Set()) {
   return next;
 }
 
+// Turns the first user prompt into a short map tile title: skips enrollment probes, summarizes
+// worker briefs and review rounds cleanly using a real heading or the branch/worktree slice.
+function promptTitle(raw, meta, state) {
+  const collapsed = flat(raw, 2000);
+  if (!collapsed || PROBE_PROMPT.test(collapsed)) return null;
+  const prefix = /astra/i.test(state.model || '') ? 'Astra' : 'Worker';
+  const fileMatch = BRIEF_FILE_PROMPT.exec(collapsed);
+  if (fileMatch) {
+    const title = briefFileTitle(fileMatch[1], prefix, meta, state);
+    if (title) return title;
+  }
+  if (WORKER_BRIEF.test(collapsed)) {
+    for (const line of raw.split('\n')) {
+      const m = /^\s*#{1,3}\s+(.+)$/.exec(line);
+      if (!m) continue;
+      const heading = flat(m[1].replace(/^\s*(?:[-*+]\s+)+/, ''), 100);
+      if (heading && !GENERIC_HEADING.test(heading)) return clip(`${prefix} · ${heading}`, 120);
+    }
+    const slice = briefSlice(meta, state);
+    if (slice) return clip(`${prefix} · ${slice}`, 120);
+  }
+  for (const line of raw.split('\n')) {
+    const clean = flat(line.replace(/^\s*#{1,6}\s*/, '').replace(/^\s*(?:[-*+]\s+)+/, ''), 120);
+    if (clean) return clean;
+  }
+  return null;
+}
+
+function briefFileTitle(filePath, prefix, meta, state) {
+  const stem = (filePath.split(/[\\/]+/).pop() || '').replace(/\.md$/i, '');
+  if (!stem) return null;
+  const workerBrief = /^w\d+-brief(?:-(\d+))?$/i.exec(stem);
+  if (workerBrief) {
+    const slice = briefSlice(meta, state) || stem.replace(/-brief.*$/i, '');
+    return clip(workerBrief[1] ? `${prefix} · ${slice} #${workerBrief[1]}` : `${prefix} · ${slice}`, 120);
+  }
+  const sliceBrief = /^(.+?)-brief(?:-(\d+))?$/i.exec(stem);
+  if (sliceBrief) {
+    return clip(sliceBrief[2] ? `${prefix} · ${sliceBrief[1]} #${sliceBrief[2]}` : `${prefix} · ${sliceBrief[1]}`, 120);
+  }
+  if (stem.toLowerCase() === 'brief') {
+    const slice = briefSlice(meta, state);
+    return clip(`${prefix} · ${slice || 'brief'}`, 120);
+  }
+  return clip(`${prefix} · ${stem}`, 120);
+}
+
+function briefSlice(meta, state) {
+  const branch = str(meta.git?.branch);
+  if (branch && !DEFAULT_BRANCHES.has(branch.toLowerCase())) {
+    return branch.replace(/^(?:claude|codex|grok|antigravity)\//i, '');
+  }
+  const cwd = normalizePath(str(meta.cwd) ?? state.cwd);
+  if (!cwd) return null;
+  const parts = cwd.split(/[\\/]+/).filter(Boolean);
+  const lower = parts.map((p) => p.toLowerCase());
+  for (let i = 0; i < lower.length; i++) {
+    if (lower[i] === '.claude' && lower[i + 1] === 'worktrees' && parts[i + 2]) return parts[i + 2];
+    if (lower[i] === '_worktrees' && parts[i + 1]) {
+      const sub = LAB_DIRS.has(lower[i + 1]) ? parts[i + 2] : parts[i + 1];
+      if (!sub) return null;
+      const task = /^t-\d{8}-(?:\d+-)?(.+)$/i.exec(sub);
+      return task ? task[1] : sub;
+    }
+  }
+  return baseName(cwd);
+}
+
 // A rollout stays in the day folder it was created in, so every day folder is walked.
 function collect(dir, archived, depth, cutoff, found, keep) {
   let entries;
@@ -296,6 +376,7 @@ function newState() {
     model: null,
     effort: null,
     cwd: null,
+    firstPrompt: null,
     turnOpen: false,
     turnId: null,
     turnStartedAt: null,
@@ -309,6 +390,7 @@ function newState() {
     paths: new Map(), // agent path -> thread id, from SubAgentActivity items
     completed: new Map(), // child thread id -> time its completion was recorded here
     received: [], // { at, from, label } for messages other threads sent here, oldest first
+    shellSpawns: [], // CLI worker launches seen in exec/shell commands
     used: null, // tokens in the context (memory) after the newest model call
     size: null, // how many tokens the model's context holds
     squeezes: 0, // "compacted" records Pleni has read; a long file is read from its end, so maybe more
@@ -335,7 +417,7 @@ function refresh(thread, snippets) {
       thread.partial = out.size > TAIL_BYTES;
     }
     for (const rec of out.records) apply(thread, rec, snippets);
-    if (fresh && thread.partial && !thread.state.model) guessModel(thread);
+    if (fresh && thread.partial && (!thread.state.model || thread.state.firstPrompt === null)) scanHeadFacts(thread);
     thread.size = st.size;
     thread.mtimeMs = st.mtimeMs;
   } catch {
@@ -354,10 +436,12 @@ function restart(thread) {
     model: old.model,
     effort: old.effort,
     cwd: old.cwd,
+    firstPrompt: old.firstPrompt,
     links: old.links,
     paths: old.paths,
     completed: old.completed,
     received: old.received,
+    shellSpawns: old.shellSpawns,
     used: old.used,
     size: old.size,
     squeezes: old.squeezes,
@@ -414,15 +498,31 @@ function pickMeta(p) {
   };
 }
 
-// In a big file the latest turn_context can lie before the tail we read; the newest one near
-// the start is the best guess we have.
-function guessModel(thread) {
-  const isOwnContext = (rec) => rec.type === 'turn_context' && !isInherited(thread.meta, rec);
-  const found = scanHead(thread.file, HEAD_SCAN_BYTES, isOwnContext);
-  const last = found.findLast((rec) => str(rec.payload?.model));
-  if (!last) return;
-  thread.state.model = last.payload.model;
-  thread.state.effort = str(last.payload.effort);
+// In a big file the latest turn_context or the first user prompt can lie before the tail we read;
+// scan the head once for missing model and first-prompt facts.
+function scanHeadFacts(thread) {
+  const s = thread.state;
+  const needModel = !s.model;
+  const needPrompt = s.firstPrompt === null;
+  if (!needModel && !needPrompt) return;
+  let promptDone = !needPrompt;
+  let lastCtx = null;
+  scanHead(thread.file, HEAD_SCAN_BYTES, (rec) => {
+    if (isInherited(thread.meta, rec)) return false;
+    if (needModel && rec.type === 'turn_context' && str(rec.payload?.model)) lastCtx = rec;
+    if (!promptDone && rec.type === 'response_item' && rec.payload?.type === 'message' && rec.payload?.role === 'user') {
+      const raw = messageText(rec.payload.content).trim();
+      if (raw && !INJECTED.test(raw)) {
+        s.firstPrompt = clip(raw, 2000);
+        promptDone = true;
+      }
+    }
+    return false;
+  });
+  if (lastCtx) {
+    s.model = lastCtx.payload.model;
+    s.effort = str(lastCtx.payload.effort);
+  }
 }
 
 function apply(thread, rec, snippets) {
@@ -508,11 +608,16 @@ function onItem(thread, p, at, snippets) {
   if (thread.partial && !s.sawTurn && !s.turnOpen && (CALLS.has(p.type) || p.type === 'message')) s.turnOpen = true;
   if (CALLS.has(p.type)) onCall(thread, p, at);
   else if (OUTPUTS.has(p.type)) {
-    onOutput(s, p);
+    onOutput(s, p, at);
     if (p.type === 'function_call_output' && p.name === RECEIVED_TOOL) onReceived(thread, p, at, snippets);
-  } else if (p.type === 'message' && p.role === 'assistant') {
-    const text = flat(messageText(p.content), 280);
-    if (text) s.lastText = text;
+  } else if (p.type === 'message') {
+    const raw = messageText(p.content).trim();
+    if (p.role === 'assistant') {
+      const text = flat(raw, 280);
+      if (text) s.lastText = text;
+    } else if (p.role === 'user' && raw && !INJECTED.test(raw) && s.firstPrompt === null) {
+      s.firstPrompt = clip(raw, 2000);
+    }
   }
 }
 
@@ -530,16 +635,20 @@ function onCall(thread, p, at) {
     const task = str(args?.task_name);
     const link = addLink(s, { at, dir: 'down', id: null, path: task ? fullAgentPath(own, task) : null, label: task ? clip(task, 140) : null });
     if (callId) s.spawns.set(callId, link);
+  } else if (name === 'exec' || name === 'exec_command' || name === 'shell') {
+    const cmd = commandText(args?.cmd ?? args?.command) ?? (typeof p.input === 'string' ? p.input : null);
+    if (cmd) addShellSpawn(s.shellSpawns, callId, cmd, s.cwd ?? normalizePath(str(thread.meta?.cwd)), at);
   } else if (MESSAGE_TOOLS.has(name)) {
     const target = str(args?.target);
     if (target) addLink(s, messageLink(own, parentIdOf(thread.meta), target, at));
   }
 }
 
-function onOutput(s, p) {
+function onOutput(s, p, at) {
   const callId = str(p.call_id);
   if (!callId) return;
   s.pending.delete(callId);
+  closeShellSpawn(s.shellSpawns, callId, at);
   const link = s.spawns.get(callId);
   if (!link) return;
   s.spawns.delete(callId);

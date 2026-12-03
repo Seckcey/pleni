@@ -53,6 +53,7 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
   ctx.linkedTiles = linkedTiles(ctx.boxes);
   const workers = boxWorkers(ctx.boxes, ctx, all);
   for (const worker of workers) all.set(worker.key, worker);
+  linkShellWorkers(all, ctx.boxes);
   const tree = buildTree(all, ctx);
   const links = linkParts(tree, all, ctx);
   const runs = workerRuns(workers, tree, links.pairs, ctx);
@@ -157,23 +158,55 @@ function worktreeRepo(parts, prefix) {
     if (lower[i] === '.codex' && lower[i + 1] === 'worktrees' && parts[i + 3]) return parts[i + 3];
     // <repo>/.claude/worktrees/<name>
     if (lower[i] === '.claude' && lower[i + 1] === 'worktrees' && i > 0) return parts[i - 1];
-    // <anywhere>/_worktrees/<name> or <anywhere>/_worktrees/claude/<taskId>/<repoName>.
+    // <anywhere>/_worktrees/<slice>, _worktrees/<tool>/<slice>, or _worktrees/<tool>/<taskId>/<repoName>.
     if (lower[i] === '_worktrees' && parts[i + 1]) {
-      if (lower[i + 1] === 'claude' && /^t-\d{8}-/i.test(parts[i + 2] || '') && parts[i + 3]) {
-        return gitRepoName(parts.slice(0, i + 4), prefix) || parts[i + 3];
-      }
-      return gitRepoName(parts.slice(0, i + 2), prefix) || parts[i + 1];
+      const wt = underWorktrees(parts, lower, i, prefix, true);
+      return wt.info?.name || wt.fallback;
     }
   }
   return null;
 }
 
-// A worktree has a `.git` file that points into `<repo>/.git/worktrees/<name>`.
-// Only local absolute folders are read: a network share could stall every snapshot.
-function gitRepoName(dirParts, prefix) {
-  return gitInfo(dirParts, prefix).name;
+// The worktree slice or task id of `cwd` when Git branch metadata is absent (e.g. 'oauth-fix').
+function worktreeSlice(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return null;
+  const { parts } = pathParts(cwd);
+  const lower = parts.map((part) => part.toLowerCase());
+  for (let i = 0; i < parts.length; i++) {
+    if (lower[i] === '.claude' && lower[i + 1] === 'worktrees' && parts[i + 2]) return text(parts[i + 2], MAX_TITLE);
+    if (lower[i] === '_worktrees' && parts[i + 1]) {
+      const wt = underWorktrees(parts, lower, i, '', false);
+      return wt.slice ? text(wt.slice, MAX_TITLE) : null;
+    }
+  }
+  return null;
 }
 
+function underWorktrees(parts, lower, i, prefix = '', readGit = true) {
+  if (!TOOLS.includes(lower[i + 1])) {
+    const dirParts = parts.slice(0, i + 2);
+    return { dirParts, info: readGit ? gitInfo(dirParts, prefix) : null, fallback: parts[i + 1], slice: parts[i + 1] };
+  }
+  if (!parts[i + 2]) {
+    const dirParts = parts.slice(0, i + 2);
+    return { dirParts, info: readGit ? gitInfo(dirParts, prefix) : null, fallback: parts[i + 1], slice: null };
+  }
+  const slice = parts[i + 2];
+  if (/^t-\d{8}-/i.test(slice) && parts[i + 3]) {
+    const deep = parts.slice(0, i + 4);
+    const deepInfo = readGit ? gitInfo(deep, prefix) : null;
+    if (deepInfo?.name) return { dirParts: deep, info: deepInfo, fallback: parts[i + 3], slice };
+    const shallow = parts.slice(0, i + 3);
+    const shallowInfo = readGit ? gitInfo(shallow, prefix) : null;
+    if (shallowInfo?.name) return { dirParts: shallow, info: shallowInfo, fallback: parts[i + 3], slice };
+    return { dirParts: deep, info: deepInfo, fallback: parts[i + 3], slice };
+  }
+  const dirParts = parts.slice(0, i + 3);
+  return { dirParts, info: readGit ? gitInfo(dirParts, prefix) : null, fallback: slice, slice };
+}
+
+// A worktree has a `.git` file that points into `<repo>/.git/worktrees/<name>`.
+// Only local absolute folders are read: a network share could stall every snapshot.
 // { name, folder } of the repository a worktree belongs to, or nulls. Never throws.
 function gitInfo(dirParts, prefix) {
   const none = { name: null, folder: null };
@@ -251,16 +284,14 @@ function within(cwd, folder, nocase) {
 
 // A Codex or _worktrees folder is not inside its repository. This is the folder to read the
 // worktree's .git file in, and the repository name to fall back on; null for any other folder.
-function worktreeSpot(parts) {
+function worktreeSpot(parts, prefix) {
   const lower = parts.map((part) => part.toLowerCase());
   for (let i = 0; i < parts.length; i++) {
     if (lower[i] === '.codex' && lower[i + 1] === 'worktrees' && parts[i + 3]) return { dirParts: parts.slice(0, i + 4), name: parts[i + 3] };
     if (lower[i] === '.claude' && lower[i + 1] === 'worktrees' && i > 0) return null;
     if (lower[i] === '_worktrees' && parts[i + 1]) {
-      if (lower[i + 1] === 'claude' && /^t-\d{8}-/i.test(parts[i + 2] || '') && parts[i + 3]) {
-        return { dirParts: parts.slice(0, i + 4), name: parts[i + 3] };
-      }
-      return { dirParts: parts.slice(0, i + 2), name: null };
+      const wt = underWorktrees(parts, lower, i, prefix, true);
+      return { dirParts: wt.dirParts, name: wt.info?.name || null };
     }
   }
   return null;
@@ -276,13 +307,13 @@ function projectIdsFor(cwd, ctx) {
   const platform = process.platform;
   const here = tidyFolder(cwd);
   const { prefix, parts } = pathParts(cwd);
-  const spot = worktreeSpot(parts);
+  const spot = worktreeSpot(parts, prefix);
   let home = null;
   let name = null;
   if (spot) {
     const info = gitInfo(spot.dirParts, prefix);
     home = info.folder ? tidyFolder(info.folder) : null;
-    name = info.name || projectName(cwd);
+    name = info.name || spot.name || projectName(cwd);
   }
   const ids = [];
   for (const project of ctx.projectFolders) {
@@ -472,9 +503,26 @@ function cleanSession(raw) {
     lastText: snippet(raw.lastText, MAX_TEXT),
     needs: cleanNeeds(raw.needs),
     links: Array.isArray(raw.links) ? raw.links : [],
+    shellSpawns: cleanShellSpawns(raw.shellSpawns),
     archived: raw.archived === true,
     context: cleanContext(raw.context),
   };
+}
+
+function cleanShellSpawns(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const s of raw) {
+    if (!isObject(s) || !TOOLS.includes(s.tool)) continue;
+    const at = time(s.at);
+    if (at === null) continue;
+    const targetId = typeof s.targetId === 'string' && s.targetId.trim() ? s.targetId.trim().toLowerCase() : null;
+    const cwd = typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : null;
+    const slice = text(s.slice, MAX_TITLE);
+    if (!targetId && !cwd && !slice) continue;
+    out.push({ tool: s.tool, targetId, cwd, slice, at, endAt: time(s.endAt) });
+  }
+  return out;
 }
 
 // Whether the session that started a sub-agent chose its model and its effort; null when unknown.
@@ -593,6 +641,7 @@ function buildTree(all, ctx) {
     node.parent = parentOf.get(key);
   }
   boxKeys(ctx.boxes, nodes);
+  applyMailboxRoles(ctx.boxes, nodes, all, settings);
   applyPlacement(nodes, parentOf, homes, ctx.boxes, settings);
   breakCycles(nodes, parentOf, homes);
 
@@ -673,6 +722,130 @@ function bareName(text) {
   return text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
 }
 
+// Links top-level CLI workers started via shell commands (`codex exec`, `claude -p`) under the lead
+// session that spawned or resumed them, adds down/up hand-offs, and rolls up working state.
+function linkShellWorkers(all, boxes) {
+  const protectedKeys = new Set();
+  for (const box of boxes) {
+    if (box.plannerKey) protectedKeys.add(box.plannerKey);
+    if (box.state?.relay?.coordinatorKey) protectedKeys.add(box.state.relay.coordinatorKey);
+    for (const w of box.workers ?? []) protectedKeys.add(w.key);
+  }
+  const candidates = [...all.values()].filter((s) => !s.parentKey && !s.archived && !s.role && !protectedKeys.has(s.key));
+  if (candidates.length === 0) return;
+
+  const hasWinDrive = [...all.values()].some((s) => typeof s.cwd === 'string' && /^[a-z]:/i.test(s.cwd));
+  const normCwd = (cwd) => {
+    if (typeof cwd !== 'string') return null;
+    const raw = (process.platform === 'win32' || hasWinDrive)
+      ? cwd.trim().replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:')
+      : cwd;
+    const clean = tidyFolder(raw);
+    if (!clean || pathParts(clean).parts.length < 2) return null;
+    return caseless(process.platform, clean) ? clean.toLowerCase() : clean;
+  };
+  const matched = matchShellSpawns(all, candidates, normCwd);
+  applyShellMatches(all, matched);
+}
+
+function matchShellSpawns(all, candidates, normCwd) {
+  const leads = [...all.values()].sort((a, b) => cmp(a.key, b.key));
+  const sessionId = (s) => s.key.slice(s.key.indexOf(':') + 1).toLowerCase();
+  const matched = new Map();
+  const used = new Set();
+  const byTarget = new Map();
+
+  for (const lead of leads) {
+    for (const sp of lead.shellSpawns ?? []) {
+      if (!sp.targetId) continue;
+      const k = `${sp.tool}:${sp.targetId}`;
+      if (!byTarget.has(k)) byTarget.set(k, []);
+      byTarget.get(k).push({ lead, sp });
+    }
+  }
+  for (const w of candidates) {
+    const hits = (byTarget.get(`${w.platform}:${sessionId(w)}`) ?? []).filter((h) => h.lead.key !== w.key);
+    if (!hits.length) continue;
+    hits.sort((a, b) => a.sp.at - b.sp.at || cmp(a.lead.key, b.lead.key));
+    const lead = hits[hits.length - 1].lead;
+    const spawns = hits.filter((h) => h.lead.key === lead.key).map((h) => h.sp);
+    for (const sp of spawns) used.add(sp);
+    matched.set(w.key, { lead, spawns });
+  }
+
+  const untargeted = [];
+  for (const lead of leads) {
+    for (const sp of lead.shellSpawns ?? []) {
+      if (sp.targetId) continue;
+      const cwd = sp.cwd ? normCwd(sp.cwd) : null;
+      const slice = sp.slice ? sp.slice.toLowerCase() : null;
+      if (cwd || slice) untargeted.push({ lead, sp, cwd, slice });
+    }
+  }
+  untargeted.sort((a, b) => a.sp.at - b.sp.at || cmp(a.lead.key, b.lead.key));
+  for (const { lead, sp, cwd, slice } of untargeted) {
+    if (used.has(sp)) continue;
+    let best = null;
+    let bestDiff = Infinity;
+    for (const w of candidates) {
+      if (matched.has(w.key) || w.platform !== sp.tool || w.key === lead.key || w.startedAt === null) continue;
+      if (!matchesUntargeted(w, sp, cwd, slice, normCwd)) continue;
+      const diff = Math.abs(w.startedAt - sp.at);
+      if (diff < bestDiff || (diff === bestDiff && cmp(w.key, best.key) < 0)) {
+        best = w;
+        bestDiff = diff;
+      }
+    }
+    if (best) {
+      used.add(sp);
+      matched.set(best.key, { lead, spawns: [sp] });
+    }
+  }
+  return matched;
+}
+
+function matchesUntargeted(w, sp, cwd, slice, normCwd) {
+  if (w.startedAt < sp.at - 15_000 || w.startedAt > sp.at + 120_000) return false;
+  if (slice) {
+    const wSlice = worktreeSlice(w.cwd)?.toLowerCase() ?? null;
+    const branch = w.branch?.toLowerCase() ?? null;
+    if (wSlice === slice || branch === slice || branch === `${sp.tool}/${slice}`) return true;
+  }
+  return Boolean(cwd && normCwd(w.cwd) === cwd);
+}
+
+function applyShellMatches(all, matched) {
+  const working = [];
+  for (const [wKey, { lead, spawns }] of matched) {
+    const w = all.get(wKey);
+    if (!w) continue;
+    w.parentKey = lead.key;
+    w.kind = 'agent';
+    w.spawned = true;
+    lead.links = [...lead.links];
+    w.links = [...w.links];
+    let closedAt = null;
+    let latestAt = -Infinity;
+    for (const sp of spawns) {
+      lead.links.push({ at: sp.at, dir: 'down', other: w.key, label: w.title });
+      if (sp.at > latestAt) latestAt = sp.at;
+      if (sp.endAt !== null && (closedAt === null || sp.endAt > closedAt)) closedAt = sp.endAt;
+    }
+    if (closedAt === null && (w.status === 'ready' || w.status === 'done') && w.lastAt !== null && w.lastAt >= latestAt) {
+      closedAt = w.lastAt;
+    }
+    if (closedAt !== null) w.links.push({ at: closedAt, dir: 'up', other: lead.key, label: w.lastText });
+    if (w.status === 'working') working.push(w);
+  }
+  for (const w of working) {
+    const seen = new Set([w.key]);
+    for (let p = all.get(w.parentKey ?? ''); p && !seen.has(p.key) && (p.status === 'ready' || p.status === 'idle'); p = all.get(p.parentKey ?? '')) {
+      seen.add(p.key);
+      p.status = 'working';
+    }
+  }
+}
+
 // Each box's planner, coordinator and worker runs (box.keys). In an HQ, the planner is the
 // orchestrator: the Codex thread HQ's relay wakes (.relay/codex.json), and it is every project
 // mailbox's planner too. Each mailbox's coordinator is the one its relay names. A session
@@ -697,6 +870,31 @@ function boxKeys(boxes, nodes) {
     }
     if (coordinator) taken.add(coordinator);
     box.keys = { planner, coordinator, workers: new Set(box.workers.map((worker) => worker.key)) };
+  }
+}
+
+// Gives enrolled HQ planners and mailbox coordinators clear names and ranks when unnamed.
+function applyMailboxRoles(boxes, nodes, all, settings) {
+  const applyRole = (key, role, defaultTitle) => {
+    const node = key ? nodes.get(key) : null;
+    if (!node) return;
+    const rawRole = all.get(key)?.role ?? null;
+    const chosenRole = entry(settings.people, key)?.role ?? null;
+    if (!chosenRole && !rawRole) {
+      node.role = role;
+      node.rank = rankOf(settings.titles, role, node.kind, node.tier);
+    }
+    if (!node.named && defaultTitle) {
+      node.title = defaultTitle;
+      node.named = true;
+    }
+  };
+  for (const box of boxes) {
+    if (!box.prefix && box.keys.planner) applyRole(box.keys.planner, 'superintendent', 'HQ orchestrator');
+    if (box.keys.coordinator) {
+      const title = box.name ? `${box.name} coordinator` : 'Coordinator';
+      applyRole(box.keys.coordinator, 'coordinator', title);
+    }
   }
 }
 
@@ -821,7 +1019,7 @@ function sessionNode(session, project, ctx) {
     platform: session.platform,
     kind: session.kind,
     title: person?.label || session.title || fallbackTitle(session),
-    subtitle: session.branch,
+    subtitle: session.branch || worktreeSlice(session.cwd),
     rank: rankOf(settings.titles, role, session.kind, tier),
     role,
     tier,
