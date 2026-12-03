@@ -84,6 +84,7 @@ src/sources/codex.js    Codex threads and sub-agents
 src/sources/grok.js     Grok sessions and sub-agents
 src/sources/antigravity.js  Antigravity CLI sessions and sub-agents
 src/sources/mailbox.js  coordination mailbox (task folders of Markdown files), or HQ and its project mailboxes
+src/spawn.js            parses CLI worker launches (`codex exec`, `claude -p`) from shell tool commands
 src/model.js            builds the snapshot the page draws (Strict Pleni Projects, nodes, edges, events)
 src/repos.js            the GitHub repository of a session's folder, from its git settings (remote address only)
 src/store.js            owns the sources, polls them, caches the snapshot
@@ -278,6 +279,7 @@ Session = {
   activity: { tool: string | null, detail: string | null, at: number } | null,
   lastText: string | null,  // last assistant text, whitespace collapsed, ≤280 chars; null when content = 'none'
   links: Link[],            // hand-offs this session took part in, newest last, max 50
+  shellSpawns?: ShellSpawn[], // CLI workers (`codex exec`, `claude -p`, `runcodex*.sh <slice>`) launched or resumed via shell tools (`{ tool, targetId, cwd, slice?, at, endAt }`); used by buildSnapshot and never copied onto Node
   archived: boolean,
   context: Context | null,  // main Claude Code sessions and Codex threads; null elsewhere
 }
@@ -307,7 +309,7 @@ writes a step again when it changes and the whole transcript again when it squee
 ### Claude Code (`src/sources/claude.js`)
 
 ```js
-export function createClaudeSource({ root, desktopRoot, settings, now = Date.now })
+export function createClaudeSource({ root, desktopRoot, localAppData = null, settings, now = Date.now })
 // -> { poll(): { ok, error, root, sessions: Session[] }, detail(key, since) }
 ```
 
@@ -335,9 +337,16 @@ export function createClaudeSource({ root, desktopRoot, settings, now = Date.now
   session title, else (sub-agents) the meta `description` or workflow label. `ai-title` can appear
   only near the start of a long file: if the tail has no title, `scanHead` the first 2 MB once.
 - The Claude desktop app keeps per-session metadata in
-  `<desktopRoot>/claude-code-sessions/<uuid>/<uuid>/local_<uuid>.json`. Read only `cliSessionId`,
-  `title`, `titleSource`, `model`, `effort`, `cwd`, `isArchived`, `lastActivityAt`; cache by mtime;
-  refresh the listing every 30 s; ignore every error. Archived sessions get `archived: true`.
+  `<desktopRoot>/claude-code-sessions/<uuid>/<uuid>/local_<uuid>.json`, and on Windows also under
+  `%LOCALAPPDATA%\Claude-Data\claude_*\claude-code-sessions` and Microsoft Store `Packages\Claude_*`.
+  Read only `sessionId`, `spawnedFrom.sessionId` (ignored when `lineageDetached` is true),
+  `cliSessionId`, `title`, `titleSource`, `model`, `effort`, `cwd`, `isArchived`, `lastActivityAt`,
+  and `postTurnSummary` when `status_category === 'blocked'`; cache by mtime; refresh the listing
+  every 30 s; ignore every error. Archived sessions get `archived: true`. Non-detached desktop
+  side-sessions (`spawnedFrom`) get `parentKey: 'claude:<parentCliSessionId>'` and `spawned: true`
+  while keeping `kind: 'session'` (so spawned slice leads keep Lead rank and memory, and lift an
+  idle/ready parent coordinator while working). `mcp__ccd_session_mgmt__send_message` tool calls add
+  **down** links to the target side-session.
 - One API message can be split across several `assistant` lines (same `message.id`); treat them as
   one. Synthetic error turns have `message.model` `"<synthetic>"` and `isApiErrorMessage`.
 - Context (main sessions only): `used` is the newest assistant message's `message.usage`
@@ -363,7 +372,10 @@ export function createClaudeSource({ root, desktopRoot, settings, now = Date.now
 - Links: an assistant `tool_use` named `Agent` (or legacy `Task`) is a **down** link from the session
   to the sub-agent whose meta `toolUseId` equals the `tool_use.id` (label: its `description`). The
   matching `tool_result`, or for background agents the sub-agent's final assistant text, is the
-  **up** link. `SendMessage` tool uses to a known sub-agent are **down** links too.
+  **up** link. `SendMessage` tool uses to a known sub-agent are **down** links too. `Bash` tool
+  calls launching `codex exec`, `claude -p`, or `runcodex*.sh <slice>` (including `resume <id>`,
+  resolved `cd`/`-C` folders, and Git-Bash `/d/...` drive paths) are recorded in `shellSpawns` with
+  `endAt` set when the `tool_result` arrives.
 
 ### Codex (`src/sources/codex.js`)
 
@@ -412,14 +424,21 @@ export function createCodexSource({ root, settings, now = Date.now })
 - Imported threads: threads listed in `<root>/external_agent_session_imports.json` (`records[]`
   `imported_thread_id`) are copies of another tool's sessions and get `archived: true`.
 - Titles: `<root>/session_index.jsonl` `{ id, thread_name, updated_at }`, last line per id wins.
-  Sub-agents are not in the index: use `agent_nickname`.
+  Sub-agents are not in the index: use `agent_nickname`. When neither is set and `content` is
+  `"snippets"`, fall back (`titleSource: 'first-prompt'`) to the first non-injected user message
+  (skipping `<environment_context>`, `# AGENTS.md instructions`, and `Reply with READY only`
+  enrollment probes; `Read and follow <path>/<slice>-brief[-N].md` prompts are shortened to
+  `<Astra|Worker> · <slice> [#N]`, and worker-brief / `CHANGES NEEDED` prompts to `<Astra|Worker> ·
+  <heading or branch/worktree slice>`). In partial files (`> 4 MiB`), `scanHeadFacts` recovers the
+  first prompt from the head once.
 - Context: an `event_msg` of type `token_count` holds `info.last_token_usage.total_tokens` (`used`)
   and `info.model_context_window` (`size`); a `compacted` record is a squeeze. A file read from its
   middle may hold squeezes before that part, so `squeezesAtLeast` is true for it.
 - Links: `function_call` `spawn_agent` is a **down** link (label: `task_name` when snippets);
   `send_message`/`followup_task` are **down** links to the named agent; an `item_completed` item of
   type `SubAgentActivity` with `kind: 'completed'` (`agent_thread_id`) is an **up** link from that
-  child. Use `other: 'codex:<threadId>'` when the thread id is known, else `path:<agent_path>`.
+  child; `exec` / `exec_command` / `shell` calls running `codex exec` or `claude -p` are recorded in
+  `shellSpawns`. Use `other: 'codex:<threadId>'` when the thread id is known, else `path:<agent_path>`.
 - Paths: strip a leading `\\?\`; compare paths case-insensitively on Windows.
 
 ### Grok (`src/sources/grok.js`)
@@ -830,21 +849,35 @@ Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'wake' | 'error
   page can count them and Settings can name them.
 - **Who reports to whom (`applyPlacement`), strongest first:**
   1. The person's own choice (`people[key].reportsTo`, set by the **Reports to** menu or by dragging
-     a tile onto another tile, a `project:<name>` tile on the map, or `you`).
+     a tile onto another tile, a `project:<name>` tile on the map, or `you`). While dragging a
+     session on the map or opening **Reports to**, Pleni highlights and suggests targets sharing
+     the same non-default Git branch/worktree slice (`Same branch`) or the same repository/project
+     (`Same project`).
   2. The mailbox (orchestrator/planner → linked project tile → relay → coordinator → its workers:
      fixed links). The relay carries the coordinator's work to and from the boss the relay reports
-     to, so a coordinator put right under that same boss goes under the relay instead.
-  3. The parent session recorded in the session files (`parentKey`), or else `homeOf`.
+     to, so a coordinator put right under that same boss goes under the relay instead. When the HQ
+     planner or a mailbox coordinator has no saved title, `applyMailboxRoles` names it
+     `HQ orchestrator` or `<Mailbox name> coordinator` (else `Coordinator`) and gives it the
+     `superintendent` or `coordinator` rank unless explicitly overridden.
+  3. The parent session recorded in the session files (`parentKey`), or a lead session that launched
+     or resumed the worker as a CLI command via `shellSpawns` (exact resumed thread/session id, or
+     matching `runcodex*.sh` slice / tidied working folder started within `[-15s, +120s]` of the
+     shell command; adds down/up hand-offs and lifts idle/ready leads while the worker is working),
+     or else `homeOf`.
+  `Node.subtitle` holds the Git branch when known, falling back to the worktree slice
+  (`/.claude/worktrees/<slug>`, `/_worktrees/<tool>/<taskId>/<repo>`, `/_worktrees/<tool>/<slug>`,
+  `/_worktrees/<slug>`).
   Every non-project node gets `placement`: `'manual'` or `'auto'`, and `named` (it has a real name).
   `project:` tiles cannot be manually reparented. Hand-off directions follow the map as drawn, so a
   report to a boss a session was moved under lights that line upward. A message between tiles not
   joined by a tree line gets a `message` edge of its own while it is active.
 - **Project name:** the last segment of `cwd`, except inside a worktrees folder (`/_worktrees/`,
   `/.codex/worktrees/<id>/`, `/.claude/worktrees/`) where it is the repository folder name. For
-  `/_worktrees/<name>`, Pleni reads that worktree's `.git` pointer file (only on a local drive, only
-  when it is a file of at most 4 KB; cached) and takes the repository name from its `gitdir:` line.
-  `projects[name].label` renames and `projects[name].hidden` hides a matching configured project tile
-  or session.
+  `/_worktrees/<name>`, `/_worktrees/<tool>/<slice>`, or `/_worktrees/<tool>/<taskId>/<repo>`, Pleni
+  reads that worktree's `.git` pointer file (only on a local drive, only when it is a file of at
+  most 4 KB; cached) and takes the repository name from its `gitdir:` line (falling back to `<repo>`
+  or `<slice>`, never the `<tool>` folder name). `projects[name].label` renames and
+  `projects[name].hidden` hides a matching configured project tile or session.
 - **Project membership (`projectIds`):** `inFolder(cwd, folder, platform = process.platform)` is true
   when `cwd` is the folder or inside it. Both paths are tidied first: trimmed, a `\\?\` or
   `\\?\UNC\` prefix dropped like `projectName` does, backslashes turned into `/`, repeated `/`

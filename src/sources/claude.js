@@ -2,9 +2,11 @@
 // It only reads. Known files are tailed a few new bytes at a time; folder listings refresh on
 // slower timers, driven by poll() and the injected clock so there is nothing to shut down.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DEFAULTS } from '../config.js';
 import { JsonlTail, readJsonFile, scanHead, stripBom } from '../jsonl.js';
+import { addShellSpawn, closeShellSpawn, publicShellSpawns } from '../spawn.js';
 
 const MiB = 1024 * 1024;
 const MINUTE = 60 * 1000;
@@ -28,6 +30,7 @@ const AGENT_ID = /^[0-9a-z_-]{1,64}$/;
 // The model a fork's meta file names: it runs on its parent's.
 const FORK_MODEL = 'inherit';
 const DESKTOP_FILE = /^local_[\w-]+\.json$/;
+const LOCAL_SESSION_ID = /^local_[\w-]{1,80}$/;
 const CONVERSATION = new Set(['user', 'assistant', 'attachment', 'system']);
 const TITLE_TYPES = new Set(['custom-title', 'agent-name', 'ai-title']);
 const TURN_ENDS = new Set(['end_turn', 'stop_sequence']);
@@ -41,11 +44,12 @@ const SYNTHETIC = '<synthetic>';
 // The permission modes Claude Code writes on each turn (permissionMode), for Roll over to keep.
 const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions', 'dontAsk']);
 
-export function createClaudeSource({ root, desktopRoot = null, settings = DEFAULTS, now = Date.now } = {}) {
+export function createClaudeSource({ root, desktopRoot = null, localAppData = null, settings = DEFAULTS, now = Date.now } = {}) {
   const files = new Map();        // transcript path -> FileState
   const journals = new Map();     // workflow journal path -> JournalState
   const desktopFiles = new Map(); // desktop metadata path -> { mtimeMs, info }
   let desktop = new Map();        // session id -> desktop info
+  let desktopByLocal = new Map(); // local session id -> cliSessionId
   let listedAt = null;
   let desktopAt = null;
   let found = true;
@@ -193,7 +197,7 @@ export function createClaudeSource({ root, desktopRoot = null, settings = DEFAUL
   function refreshDesktop() {
     try {
       const seen = new Set();
-      for (const base of desktopBases(desktopRoot)) {
+      for (const base of desktopBases(desktopRoot, localAppData)) {
         for (const a of readDir(base)) {
           if (!a.isDirectory()) continue;
           for (const b of readDir(path.join(base, a.name))) {
@@ -210,12 +214,17 @@ export function createClaudeSource({ root, desktopRoot = null, settings = DEFAUL
       }
       for (const file of desktopFiles.keys()) if (!seen.has(file)) desktopFiles.delete(file);
       const next = new Map();
+      const nextLocal = new Map();
       for (const { info } of desktopFiles.values()) {
         if (!info) continue;
         const prev = next.get(info.cliSessionId);
         if (!prev || (info.lastActivityAt ?? 0) >= (prev.lastActivityAt ?? 0)) next.set(info.cliSessionId, info);
       }
+      for (const info of next.values()) {
+        if (info.localId) nextLocal.set(info.localId, info.cliSessionId);
+      }
       desktop = next;
+      desktopByLocal = nextLocal;
     } catch {
       // The desktop app's files are a bonus; never let them break the source.
     }
@@ -250,12 +259,12 @@ export function createClaudeSource({ root, desktopRoot = null, settings = DEFAUL
     const out = [];
     for (const [sessionId, g] of groups) {
       const ctx = { sessionId, g, desk: desktop.get(sessionId) ?? null, journalIndex, snippets };
-      const group = [];
       for (const view of linkGroup(ctx)) {
-        if (view.s.lastAt !== null) group.push(toSession(view, ctx.desk, t, win, snippets));
+        if (view.s.lastAt !== null) out.push(toSession(view, ctx.desk, t, win, snippets));
       }
-      out.push(...rollUpWorking(group));
     }
+    linkDesktopSessions(out, groups, desktop, desktopByLocal, snippets);
+    rollUpWorking(out);
     return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   }
 
@@ -307,6 +316,8 @@ function freshParse() {
     calls: new Map(),    // Agent/Task tool_use id -> { at, description, background }
     results: new Map(),  // Agent/Task tool_use id -> { at, agentId, async, text }
     sends: [],           // SendMessage uses: { at, to, label }
+    ccdSends: [],        // Claude Desktop side-session messages: { at, localId, label }
+    shellSpawns: [],     // CLI worker launches seen in Bash commands
     used: null,          // tokens the newest answer read: how full the context (memory) is
     ceiling: null,       // tokens at the newest automatic squeeze: where the next one comes
     squeezes: 0,         // squeezes (compactions) in the whole history, from the newest record's totals
@@ -375,6 +386,8 @@ function restart(s) {
     calls: s.calls,
     results: s.results,
     sends: s.sends,
+    ccdSends: s.ccdSends,
+    shellSpawns: s.shellSpawns,
     used: s.used,
     ceiling: s.ceiling,
     squeezes: s.squeezes,
@@ -492,11 +505,18 @@ function addToolUse(s, block, at) {
   remember(s.open, block.id, { name, detail: toolDetail(input), at });
   if (AGENT_TOOLS.has(name)) {
     remember(s.calls, block.id, { at, description: textOrNull(input.description), background: input.run_in_background === true });
+  } else if (name === 'Bash' && isText(input.command)) {
+    addShellSpawn(s.shellSpawns, block.id, input.command, s.cwd, at);
   } else if (name === 'SendMessage') {
     const to = textOrNull(input.to) ?? textOrNull(input.recipient);
     const label = textOrNull(input.summary) ?? firstLine(input.message) ?? firstLine(input.content);
     if (to) s.sends.push({ at, to, label: label && clip(collapse(label), 140) });
     if (s.sends.length > MAX_KEPT) s.sends.shift();
+  } else if (name === 'mcp__ccd_session_mgmt__send_message') {
+    const localId = isText(input.session_id) && LOCAL_SESSION_ID.test(input.session_id) ? input.session_id : null;
+    const label = textOrNull(input.summary) ?? firstLine(input.message) ?? firstLine(input.content);
+    if (localId) s.ccdSends.push({ at, localId, label: label && clip(collapse(label), 140) });
+    if (s.ccdSends.length > MAX_KEPT) s.ccdSends.shift();
   }
 }
 
@@ -540,6 +560,7 @@ function closeToolUse(s, block, r, at) {
   if (!isText(id)) return null;
   const name = s.open.get(id)?.name ?? null;
   s.open.delete(id);
+  closeShellSpawn(s.shellSpawns, id, at);
   const res = isObject(r.toolUseResult) ? r.toolUseResult : null;
   const agentId = res && isText(res.agentId) && AGENT_ID.test(res.agentId) ? res.agentId : null;
   if (!s.calls.has(id) && !(agentId && isText(res.status))) return name;
@@ -656,6 +677,7 @@ function toSession(view, desk, t, win, snippets) {
     lastText: snippets ? s.text : null,
     needs: agent ? null : needsOf(s, desk, snippets),
     links: view.links.sort((a, b) => a.at - b.at).slice(-MAX_LINKS),
+    shellSpawns: publicShellSpawns(s.shellSpawns),
     archived: desk?.isArchived === true,
     context: agent ? null : { used: s.used, size: s.ceiling, squeezes: s.squeezes, squeezesAtLeast: s.partial && !s.squeezeTotal, squeezedAt: s.squeezedAt },
   };
@@ -719,10 +741,48 @@ function endedTurn(s) {
 // ended or went quiet: it writes nothing to its own file while a long Agent or Workflow call runs,
 // or while background helpers it launched do the work. Only "ready" and "idle" are lifted, so an
 // error or a finished helper still shows as it is. Each working helper lifts every parent above it.
+function linkDesktopSessions(sessions, groups, desktop, desktopByLocal, snippets) {
+  const byKey = new Map(sessions.map((s) => [s.key, s]));
+  const touched = new Set();
+  const push = (owner, at, dir, other, rawLabel) => {
+    if (!Number.isFinite(at)) return;
+    owner.links.push({ at, dir, other, label: snippets && isText(rawLabel) ? clip(collapse(rawLabel), 140) : null });
+    touched.add(owner);
+  };
+  for (const s of sessions) {
+    if (s.kind !== 'session' || s.parentKey) continue;
+    const desk = desktop.get(s.id);
+    const parentCliId = desk?.spawnedFrom ? desktopByLocal.get(desk.spawnedFrom) : null;
+    if (!parentCliId || parentCliId === s.id || desktop.get(parentCliId)?.isArchived === true) continue;
+    s.parentKey = `claude:${parentCliId}`;
+    s.spawned = true;
+    const parent = byKey.get(s.parentKey);
+    const main = groups.get(s.id)?.main ?? null;
+    if (!parent || s.archived) continue;
+    push(parent, s.startedAt, 'down', s.key, s.title);
+    if (main && endedTurn(main)) push(parent, main.assistantAt ?? s.lastAt, 'up', s.key, main.text);
+  }
+  for (const g of groups.values()) {
+    for (const state of [g.main, ...g.agents.values()]) {
+      const sender = state ? byKey.get(state.key) : null;
+      if (!sender || sender.archived) continue;
+      for (const send of state.ccdSends) {
+        const targetCliId = desktopByLocal.get(send.localId);
+        const target = targetCliId ? byKey.get(`claude:${targetCliId}`) : null;
+        if (target && target.key !== sender.key && !target.archived) push(sender, send.at, 'down', target.key, send.label);
+      }
+    }
+  }
+  for (const owner of touched) {
+    owner.links.sort((a, b) => a.at - b.at);
+    if (owner.links.length > MAX_LINKS) owner.links = owner.links.slice(-MAX_LINKS);
+  }
+}
+
 function rollUpWorking(sessions) {
   const byKey = new Map(sessions.map((x) => [x.key, x]));
   for (const x of sessions) {
-    if (x.status !== 'working') continue;
+    if (x.status !== 'working' || x.archived) continue;
     const seen = new Set([x.key]);
     let parent = x.parentKey ? byKey.get(x.parentKey) : null;
     while (parent && !seen.has(parent.key) && (parent.status === 'ready' || parent.status === 'idle')) {
@@ -817,20 +877,55 @@ function addEvents(r, names, snippets, out) {
 
 // ---- small helpers ----
 
-// The Claude desktop app from the Microsoft Store keeps its files in its package folder, which only
-// the app itself sees as %APPDATA%\Claude. Other programs, Pleni included, must look there directly.
-function desktopBases(desktopRoot) {
+// Claude Desktop keeps its session files in `<desktopRoot>/claude-code-sessions`, or on Windows
+// under `%LOCALAPPDATA%\Claude-Data\claude_*` (newer desktop releases) or its Microsoft Store package.
+function desktopBases(desktopRoot, localAppData) {
   if (!isText(desktopRoot)) return [];
+  const out = [];
+  const add = (dir) => {
+    if (isDir(dir) && !out.includes(dir)) out.push(dir);
+  };
   const base = path.join(desktopRoot, 'claude-code-sessions');
-  if (process.platform !== 'win32' || isDir(base)) return [base];
-  const local = process.env.LOCALAPPDATA;
-  if (!isText(local)) return [base];
-  const packages = path.join(local, 'Packages');
-  const found = readDir(packages)
-    .filter((d) => d.isDirectory() && /^Claude_[a-z0-9]+$/i.test(d.name))
-    .map((d) => path.join(packages, d.name, 'LocalCache', 'Roaming', 'Claude', 'claude-code-sessions'))
-    .filter(isDir);
-  return found.length ? found : [base];
+  add(base);
+  for (const d of readDir(desktopRoot)) {
+    if (d.isDirectory() && /^claude_[a-z0-9_-]+$/i.test(d.name)) add(path.join(desktopRoot, d.name, 'claude-code-sessions'));
+  }
+  const local = isText(localAppData)
+    ? localAppData
+    : (process.platform === 'win32' && isDefaultDesktopRoot(desktopRoot) ? defaultLocalAppData() : null);
+  if (isText(local)) {
+    const dataDir = path.join(local, 'Claude-Data');
+    for (const d of readDir(dataDir)) {
+      if (d.isDirectory() && /^claude_[a-z0-9_-]+$/i.test(d.name)) add(path.join(dataDir, d.name, 'claude-code-sessions'));
+    }
+    const packages = path.join(local, 'Packages');
+    for (const d of readDir(packages)) {
+      if (d.isDirectory() && /^Claude_[a-z0-9]+$/i.test(d.name)) {
+        add(path.join(packages, d.name, 'LocalCache', 'Roaming', 'Claude', 'claude-code-sessions'));
+      }
+    }
+  }
+  return out.length ? out : [base];
+}
+
+function isDefaultDesktopRoot(desktopRoot) {
+  const target = path.resolve(desktopRoot).toLowerCase();
+  if (isText(process.env.APPDATA) && target === path.resolve(process.env.APPDATA, 'Claude').toLowerCase()) return true;
+  try {
+    const home = os.homedir();
+    if (isText(home) && target === path.resolve(home, 'AppData', 'Roaming', 'Claude').toLowerCase()) return true;
+  } catch {}
+  return false;
+}
+
+function defaultLocalAppData() {
+  if (isText(process.env.LOCALAPPDATA)) return process.env.LOCALAPPDATA;
+  try {
+    const home = os.homedir();
+    return isText(home) ? path.join(home, 'AppData', 'Local') : null;
+  } catch {
+    return null;
+  }
 }
 
 function isDir(dir) {
@@ -851,8 +946,14 @@ function desktopNeeds(raw) {
 
 function pickDesktop(raw) {
   if (!raw || !isText(raw.cliSessionId) || !SESSION_ID.test(raw.cliSessionId)) return null;
+  const localId = isText(raw.sessionId) && LOCAL_SESSION_ID.test(raw.sessionId) ? raw.sessionId : null;
+  const fromId = !raw.lineageDetached && isObject(raw.spawnedFrom) && isText(raw.spawnedFrom.sessionId) && LOCAL_SESSION_ID.test(raw.spawnedFrom.sessionId)
+    ? raw.spawnedFrom.sessionId
+    : null;
   return {
     needs: desktopNeeds(raw),
+    localId,
+    spawnedFrom: fromId && fromId !== localId ? fromId : null,
     cliSessionId: raw.cliSessionId,
     title: textOrNull(raw.title),
     titleSource: textOrNull(raw.titleSource),

@@ -604,3 +604,18 @@ test('the store reads an HQ folder end to end, and a project relay keeps no sess
   assert.deepEqual(store.detail('mailbox:notes:T-1/W1', 0), { events: [], next: null });
   assert.equal(store.detail('relay:hq', 0), null, 'HQ\'s own relay is "relay"');
 });
+
+test('unnamed HQ orchestrator and child coordinators take clear default role names', () => {
+  const sessions = {
+    codex: [session(ORCH, { title: null, cwd: '/home/ada/hq' })],
+    claude: [
+      session(HQ_LEAD, { title: null, cwd: '/home/ada/hq' }),
+      session(NOTES_LEAD, { title: null, cwd: '/home/ada/hq/projects/notes' }),
+    ],
+  };
+  const s = snap({ sessions, settings: { projectList: HQ_PROJECTS } });
+  assert.equal(node(s, ORCH).title, 'HQ orchestrator');
+  assert.equal(node(s, ORCH).role, 'superintendent');
+  assert.equal(node(s, HQ_LEAD).title, 'HQ coordinator');
+  assert.equal(node(s, NOTES_LEAD).title, 'Notes coordinator');
+});

@@ -1738,3 +1738,194 @@ test('helper sub-agent without cwd inherits github from parent session', () => {
   });
   assert.equal(node(s, HELPER).github, 'ada/widget');
 });
+
+test('cross-tool CLI workers launched via shell hang under their lead, light edges, and lift working state', () => {
+  const WT = '/home/ada/code/alpha/.claude/worktrees/bank-feed';
+  const W1_ID = 'bbbbbbbb-0000-4000-8000-0000000000c1';
+  const W2_ID = 'bbbbbbbb-0000-4000-8000-0000000000c2';
+  const W1 = `codex:${W1_ID}`;
+  const W2 = `codex:${W2_ID}`;
+  const tSpawn = NOW - MIN;
+  const tResume = NOW - 3 * MIN;
+  const claude = [
+    session(LEAD, {
+      title: 'Lead · Coastmark',
+      status: 'ready',
+      lastAt: NOW - 4 * MIN,
+      shellSpawns: [
+        { tool: 'codex', targetId: null, cwd: WT, at: tSpawn, endAt: null },
+        { tool: 'codex', targetId: W2_ID, cwd: WT, at: tResume, endAt: NOW - 10000 },
+      ],
+    }),
+  ];
+  const codex = [
+    session(W1, { title: 'Astra · Bank Feed', cwd: WT, startedAt: tSpawn + 5000, lastAt: NOW - 5000, status: 'working', lastText: 'Writing tests.' }),
+    session(W2, { title: 'Astra · Fix Retry', cwd: '/home/ada/elsewhere', startedAt: NOW - 40 * MIN, lastAt: NOW - 10000, status: 'ready', lastText: 'Fixed retry.' }),
+    session(PLANNER, { title: 'Unrelated codex session', cwd: WT, startedAt: NOW - 20 * MIN, status: 'ready' }),
+  ];
+  const s = snap({ claude, codex, settings: { groupBy: 'none' } });
+  const w1 = node(s, W1);
+  const w2 = node(s, W2);
+  assert.equal(w1.parent, LEAD, 'round 1 codex exec links by cwd and start window');
+  assert.equal(w1.kind, 'agent');
+  assert.equal(w2.parent, LEAD, 'round 2+ codex exec resume links by exact thread id');
+  assert.equal(w2.kind, 'agent');
+  assert.equal(node(s, PLANNER).parent, 'you', 'outside start window stays loose');
+  assert.equal(node(s, LEAD).status, 'working', 'working shell worker lifts idle/ready lead');
+  assert.equal(edgeTo(s, W1).active, 'down');
+  assert.equal(edgeTo(s, W2).active, 'up');
+
+  // Manual placement overrides auto-linking, and Node keys stay unchanged.
+  const manual = snap({
+    claude,
+    codex,
+    settings: { groupBy: 'none', people: { [W1]: { reportsTo: 'you' } } },
+  });
+  assert.equal(node(manual, W1).parent, 'you');
+  assert.equal(node(manual, W1).placement, 'manual');
+  assert.equal('shellSpawns' in node(s, LEAD), false);
+});
+
+test('unnamed HQ orchestrator and mailbox coordinators get readable role names and ranks automatically', () => {
+  const ORCH_KEY = 'codex:dddddddd-0000-4000-8000-000000000091';
+  const HQ_COORD = 'claude:dddddddd-0000-4000-8000-000000000092';
+  const BOX_COORD = 'claude:dddddddd-0000-4000-8000-000000000093';
+  const box = {
+    ok: true,
+    error: null,
+    root: '/home/ada/mailboxes/hq',
+    name: 'hq',
+    tasks: [],
+    events: [],
+    notes: [],
+    relay: { running: true, paused: false, halted: false, coordinatorKey: HQ_COORD, plannerKey: ORCH_KEY, lastAt: NOW - 5000, pausedAt: null, haltReason: null, alerts: null },
+    hq: {
+      projects: [
+        {
+          id: 'claude',
+          name: 'Claude Code',
+          mailbox: {
+            ok: true,
+            error: null,
+            root: '/home/ada/mailboxes/claude',
+            name: 'claude',
+            tasks: [],
+            events: [],
+            notes: [],
+            relay: { running: true, paused: false, halted: false, coordinatorKey: BOX_COORD, lastAt: NOW - 5000, pausedAt: null, haltReason: null, alerts: null },
+          },
+        },
+      ],
+      skipped: [],
+    },
+  };
+  const s = snap({
+    codex: [session(ORCH_KEY, { title: null })],
+    claude: [session(HQ_COORD, { title: null }), session(BOX_COORD, { title: null })],
+    mailbox: box,
+    settings: { groupBy: 'none', titles: 'military' },
+  });
+  assert.equal(node(s, ORCH_KEY).title, 'HQ orchestrator');
+  assert.equal(node(s, ORCH_KEY).named, true);
+  assert.equal(node(s, ORCH_KEY).role, 'superintendent');
+  assert.equal(node(s, ORCH_KEY).rank, 'Colonel');
+  assert.equal(node(s, HQ_COORD).title, 'HQ coordinator');
+  assert.equal(node(s, HQ_COORD).named, true);
+  assert.equal(node(s, HQ_COORD).role, 'coordinator');
+  assert.equal(node(s, HQ_COORD).rank, 'Sergeant');
+  assert.equal(node(s, BOX_COORD).title, 'Claude Code coordinator');
+  assert.equal(node(s, BOX_COORD).role, 'coordinator');
+
+  // Explicit People labels keep winning.
+  const custom = snap({
+    codex: [session(ORCH_KEY, { title: null })],
+    claude: [session(HQ_COORD, { title: 'My HQ lead' }), session(BOX_COORD, { title: null })],
+    mailbox: box,
+    settings: { groupBy: 'none', people: { [ORCH_KEY]: { label: 'Main planner' } } },
+  });
+  assert.equal(node(custom, ORCH_KEY).title, 'Main planner');
+  assert.equal(node(custom, HQ_COORD).title, 'My HQ lead');
+});
+
+test('worktree folder slice fills subtitle when Git branch is missing', () => {
+  const s = snap({
+    settings: { groupBy: 'none' },
+    claude: [
+      session(LEAD, { branch: null, cwd: '/home/ada/code/app/.claude/worktrees/oauth-fix' }),
+      session(OTHER, { branch: null, cwd: '/home/ada/_worktrees/claude/T-20261201-01-bank-feed/coastmark' }),
+      session(PLANNER, { branch: null, cwd: '/home/ada/_worktrees/billing-v2' }),
+      session(GROK, { branch: null, cwd: '/home/ada/code/app' }),
+    ],
+  });
+  assert.equal(node(s, LEAD).subtitle, 'oauth-fix');
+  assert.equal(node(s, OTHER).subtitle, 'T-20261201-01-bank-feed');
+  assert.equal(node(s, PLANNER).subtitle, 'billing-v2');
+  assert.equal(node(s, GROK).subtitle, null);
+});
+
+test('_worktrees/<lab>/<slice> resolves repository, project tile, and slice instead of the lab folder name', (t) => {
+  const dir = tempDir(t);
+  const repoDir = path.join(dir, 'milepost');
+  const repoGitWt = path.join(repoDir, '.git', 'worktrees', 'agent-install-s6');
+  fs.mkdirSync(repoGitWt, { recursive: true });
+  const wtDir = path.join(dir, '_worktrees', 'codex', 'agent-install-s6');
+  fs.mkdirSync(path.join(wtDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${repoGitWt}\n`);
+
+  const claudeWt = path.join(dir, '_worktrees', 'claude', 'uiux-slice');
+  fs.mkdirSync(path.join(repoDir, '.git', 'worktrees', 'uiux-slice'), { recursive: true });
+  fs.mkdirSync(path.join(claudeWt, 'release'), { recursive: true });
+  fs.writeFileSync(path.join(claudeWt, '.git'), `gitdir: ${path.join(repoDir, '.git', 'worktrees', 'uiux-slice')}\n`);
+
+  assert.equal(projectName(wtDir), 'milepost');
+  assert.equal(projectName(path.join(wtDir, 'src')), 'milepost');
+  assert.equal(projectName(path.join(claudeWt, 'release')), 'milepost');
+  // Removed worktree under a lab folder falls back to the slice name, never 'codex'.
+  assert.equal(projectName(path.join(dir, '_worktrees', 'codex', 'gone-slice', 'src')), 'gone-slice');
+
+  const MILEPOST_PROJ = { id: 'projmile01', name: 'Milepost', folders: [{ path: repoDir, label: null }], repos: [] };
+  const s = snap({
+    settings: { projectList: [MILEPOST_PROJ] },
+    codex: [session(PLANNER, { cwd: wtDir, branch: null, status: 'working' })],
+    claude: [session(LEAD, { cwd: path.join(claudeWt, 'release'), branch: null, status: 'working' })],
+  });
+  assert.equal(node(s, PLANNER).project, 'milepost');
+  assert.deepEqual(node(s, PLANNER).projectIds, ['projmile01']);
+  assert.equal(node(s, PLANNER).parent, 'project:Milepost');
+  assert.equal(node(s, PLANNER).subtitle, 'agent-install-s6');
+  assert.equal(node(s, LEAD).project, 'milepost');
+  assert.deepEqual(node(s, LEAD).projectIds, ['projmile01']);
+  assert.equal(node(s, LEAD).parent, 'project:Milepost');
+  assert.equal(node(s, LEAD).subtitle, 'uiux-slice');
+});
+
+test('runcodex.sh slice spawns and Git-Bash drive paths attach multi-round Astra workers under their lead', () => {
+  const W1 = 'codex:eeeeeeee-0000-4000-8000-000000000081';
+  const W2 = 'codex:eeeeeeee-0000-4000-8000-000000000082';
+  const W3 = 'codex:eeeeeeee-0000-4000-8000-000000000083';
+  const t1 = NOW - 15 * MIN;
+  const t2 = NOW - 4 * MIN;
+  const t3 = NOW - MIN;
+  const claude = [
+    session(LEAD, {
+      title: 'Lead: Agent Install S6',
+      cwd: 'C:\\Users\\ada\\_worktrees\\claude\\uiux-rel',
+      status: 'ready',
+      shellSpawns: [
+        { tool: 'codex', targetId: null, cwd: 'C:\\Users\\ada\\_worktrees\\claude\\uiux-rel', slice: 'agent-install-s6', at: t1, endAt: t1 + 5 * MIN },
+        { tool: 'codex', targetId: null, cwd: 'C:\\Users\\ada\\_worktrees\\claude\\uiux-rel', slice: 'agent-install-s6', at: t2, endAt: null },
+        { tool: 'codex', targetId: null, cwd: '/c/Users/ada/_worktrees/codex/s4', at: t3, endAt: null },
+      ],
+    }),
+  ];
+  const codex = [
+    session(W1, { title: 'Astra · agent-install-s6', cwd: 'C:\\Users\\ada\\_worktrees\\codex\\agent-install-s6', branch: 'codex/agent-install-s6', startedAt: t1 + 4000, lastAt: t1 + 5 * MIN, status: 'ready' }),
+    session(W2, { title: 'Astra · agent-install-s6 #2', cwd: 'C:\\Users\\ada\\_worktrees\\codex\\agent-install-s6', branch: 'codex/agent-install-s6', startedAt: t2 + 105_000, lastAt: NOW - 5000, status: 'working' }),
+    session(W3, { title: 'Astra · s4', cwd: 'C:\\Users\\ada\\_worktrees\\codex\\s4', branch: 'codex/s4', startedAt: t3 + 2000, lastAt: NOW - 2000, status: 'working' }),
+  ];
+  const s = snap({ claude, codex, settings: { groupBy: 'none' } });
+  assert.equal(node(s, W1).parent, LEAD, 'round 1 runcodex.sh matches by slice across lab worktree');
+  assert.equal(node(s, W2).parent, LEAD, 'round 2 runcodex.sh matches within 120s window');
+  assert.equal(node(s, W3).parent, LEAD, 'Git-Bash /c/... path matches C:\\... worker cwd');
+  assert.equal(node(s, LEAD).status, 'working');
+});

@@ -53,7 +53,7 @@ after squeezing old history into a summary.
 | Where | What Pleni reads |
 | --- | --- |
 | Claude Code folder (usually `~/.claude`) | Session files in `projects/` (`<id>.jsonl`), helper logs in `subagents/`, and workflow journal files next to them |
-| Claude desktop app folder | From each `local_*.json` notes file, only: `cliSessionId`, `title`, `titleSource`, `model`, `effort`, `cwd`, `isArchived`, `lastActivityAt`, and whether `postTurnSummary` marks the turn `blocked` (plus its `needs_action` line when snippets are on) |
+| Claude desktop app folder (including `%LOCALAPPDATA%\Claude-Data\claude_*` on Windows) | From each `local_*.json` notes file, only: `sessionId`, `spawnedFrom.sessionId` and `lineageDetached` (to connect spawned side-sessions), `cliSessionId`, `title`, `titleSource`, `model`, `effort`, `cwd`, `isArchived`, `lastActivityAt`, and whether `postTurnSummary` marks the turn `blocked` (plus its `needs_action` line when snippets are on) |
 | Codex folder (usually `~/.codex`) | Session files in `sessions/` and `archived_sessions/`, session names in `session_index.jsonl`, and `external_agent_session_imports.json` (only `imported_thread_id`, so imported copies of other tools' sessions are skipped) |
 | Grok folder (usually `~/.grok`) | In `sessions/<folder>/<session id>/`: `summary.json`, `events.jsonl`, `updates.jsonl`, `subagents/<id>/meta.json` (drops the helper's prompt), and `usage.json` (numbers only, for the Usage window) |
 | Antigravity CLI folder (usually `~/.gemini/antigravity-cli`) and Antigravity desktop app folder (usually `~/.gemini/antigravity`) | Only `brain/<conversation>/.system_generated/logs/` (`transcript_full.jsonl`, or `transcript.jsonl`), `cache/conversation_metadata.json` (folder and title), `cache/last_conversations.json`, and `history.jsonl` (folder and first prompt). Both folders follow the same read-only rules. Only when none of those files names a session's folder does Pleni use the folder in that session's tool-call paths instead. Never login tokens, `settings.json`, or `.db` / `-wal` conversation databases. Thinking blocks are only marked, never shown |
@@ -77,7 +77,7 @@ input (see below), the assistant's text, which session started which helper, and
 
 Pleni also reads a few settings from your environment: `PLENI_PORT`, `PLENI_HOME`,
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `SystemRoot` (to find Windows PowerShell by full
-path), `APPDATA` (Windows), `XDG_CONFIG_HOME` (Linux), and `PATH` (to find `gh`, `claude`, or
+path), `APPDATA` and `LOCALAPPDATA` (Windows), `XDG_CONFIG_HOME` (Linux), and `PATH` (to find `gh`, `claude`, or
 `codex` when Live GitHub status, the repo picker, or Send is used).
 
 The [README](../README.md#where-it-looks) lists the usual folders for each system.

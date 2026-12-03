@@ -596,7 +596,23 @@ main:focus { outline: none; }
 .map-canvas.moving, .map-canvas.moving .tile { cursor: grabbing; }
 .tile.lifted { opacity: 0.5; border-style: dashed; border-color: var(--ui-accent); }
 .tile.no-drop { opacity: 0.45; }
-.tile.drop-ok {
+.tile.drop-match, .tile[class*="pf-"].drop-match, .tile[class*="pf-"].drop-match:is(.st-needs, .st-error) {
+  border-color: var(--pl-down);
+  border-left-color: var(--tile-brand, var(--pl-down));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pl-down) 38%, transparent), var(--ui-elevation-1);
+}
+.tile.drop-match-branch {
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pl-down) 60%, transparent), var(--ui-elevation-2);
+}
+.tile.drop-match::after {
+  content: attr(data-match);
+  position: absolute; left: 10px; top: -10px; padding: 0 var(--ui-space-4);
+  border: 1px solid var(--pl-down); border-radius: var(--ui-radius-pill);
+  background: var(--ui-map-canvas); color: var(--pl-down); font-size: var(--ui-font-xs); font-weight: var(--ui-weight-semibold);
+  line-height: 18px; white-space: nowrap; pointer-events: none;
+}
+.tile.compact.drop-match::after { left: 8px; top: -8px; padding: 0 5px; font-size: 10px; line-height: 14px; }
+.tile.drop-ok, .tile[class*="pf-"].drop-ok {
   border-color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-map-node));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 45%, transparent), var(--ui-elevation-2);
 }
