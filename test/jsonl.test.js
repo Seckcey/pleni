@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { JsonlTail, readHeadLine, readJsonFile, scanHead, stripBom } from '../src/jsonl.js';
+import { JsonlTail, readHeadLine, readJsonFile, scanHead, scanLines, stripBom } from '../src/jsonl.js';
 
 function tempFile(t, name = 'session.jsonl') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pleni-jsonl-'));
@@ -286,4 +286,31 @@ test('scanHead returns matching complete lines from the start of a file', (t) =>
   assert.deepEqual(partial.map((r) => r.aiTitle), ['First']);
 
   assert.deepEqual(scanHead(`${file}.missing`, 1024, () => true), []);
+});
+
+test('scanLines reads a bounded byte range, finishes a boundary-crossing line, and runs prefilter', (t) => {
+  const file = tempFile(t);
+  let text = '';
+  for (let n = 10; n < 30; n++) text += fixedLine(n);
+  fs.writeFileSync(file, text); // 400 bytes, 20 bytes per line
+
+  // Split at byte 210 (midway through n=20): JsonlTail reads 21..29, scanLines(0..210) reads 10..20.
+  const tail = new JsonlTail(file, { maxInitialBytes: 190 });
+  const tailNums = tail.read().records.map((r) => r.n);
+  assert.deepEqual(tailNums, [21, 22, 23, 24, 25, 26, 27, 28, 29]);
+
+  const seen = [];
+  scanLines(file, { start: 0, end: 210 }, (r) => seen.push(r.n));
+  assert.deepEqual(seen, [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+
+  // Mid-file start skips the partial first line, and prefilter skips non-matching lines.
+  const filtered = [];
+  const needle = Buffer.from('"n":15');
+  scanLines(file, { start: 50, end: 200, prefilter: (buf) => buf.includes(needle) }, (r) => filtered.push(r.n));
+  assert.deepEqual(filtered, [15]);
+
+  // Missing file is a no-op.
+  const none = [];
+  scanLines(`${file}.missing`, { start: 0, end: 100 }, (r) => none.push(r));
+  assert.deepEqual(none, []);
 });

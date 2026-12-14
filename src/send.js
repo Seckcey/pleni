@@ -65,6 +65,7 @@ export const SEND_MESSAGES = {
   tooMany: 'That is a lot of messages. Wait a minute, then try again.',
   desktopApp: 'This session belongs to the Claude desktop app. Send your message there, so its messages stay in one place.',
   vscode: 'This session belongs to VS Code. Send your message there, so its messages stay in one place.',
+  readOnlyRoot: 'This session ran in an extra Claude Code folder (such as Console API credits). Pleni only reads that folder and never sends messages there.',
   elsewhere: 'This session is open in a window right now. Type your message in that window, or close the window first. If you just closed it, wait a few seconds and try again.',
   codexElsewhere: 'Another Codex program has this thread open right now, most likely the Codex app. Send your message there, or quit the app fully first.',
   busy: 'This session is working right now. Send your message when it finishes, so it does not land in the middle of a turn.',
@@ -132,6 +133,7 @@ export function createSender({
     const message = cleanMessage(text);
     const bad = messageProblem(message);
     if (bad) return refuse(400, bad);
+    if (session.readOnly === true) return refuse(409, SEND_MESSAGES.readOnlyRoot);
     if (running.has(key)) return refuse(409, SEND_MESSAGES.running);
     if (running.size >= MAX_RUNNING) return refuse(429, SEND_MESSAGES.full);
     const folder = folderProblem(session.cwd, platform);
@@ -227,6 +229,7 @@ export function sendHead(key, settings, store, platform) {
 
 // What the page can tell without looking at running programs.
 function quickProblem(tool, session) {
+  if (session.readOnly === true) return SEND_MESSAGES.readOnlyRoot;
   if (tool === 'claude' && session.entrypoint === 'claude-desktop') return SEND_MESSAGES.desktopApp;
   if (tool === 'claude' && session.entrypoint === 'claude-vscode') return SEND_MESSAGES.vscode;
   return session.status === 'working' ? SEND_MESSAGES.busy : null;
@@ -237,6 +240,7 @@ function quickProblem(tool, session) {
 // background session, not a script. The desktop app and VS Code may hold a session open without a
 // process file Pleni can see.
 export function claudeSendProblem(session, processes) {
+  if (session.readOnly === true) return SEND_MESSAGES.readOnlyRoot;
   if (session.entrypoint === 'claude-desktop') return SEND_MESSAGES.desktopApp;
   if (session.entrypoint === 'claude-vscode') return SEND_MESSAGES.vscode;
   if (processes.some((proc) => proc.entrypoint === 'cli' && proc.kind !== 'background')) return SEND_MESSAGES.elsewhere;

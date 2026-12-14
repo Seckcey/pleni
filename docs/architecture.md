@@ -130,11 +130,12 @@ export const DEFAULTS = {
   groupBy: 'project',                 // 'project' | 'none' (Pleni Project tiles from projectList)
   mapDensity: 'detailed',             // 'detailed' | 'compact' (Map card size)
   toolTiles: false,                   // the Map's AI tools button: a tile for each AI tool, its sessions under it
+  watchOnly: false,                   // watch-only mode: hides Tasks, Dispatch, Chat, Open in PowerShell, New agent, Answer questions, and Merge controls
   window: { activeMinutes: 10, recentHours: 24, staleMinutes: 30 },
   showReviewers: false,               // Codex automatic-review sub-agents
   modelTiers: { senior: ['opus', 'fable', 'astra'], junior: ['sonnet', 'haiku', 'sol', 'luna', 'mini'] },
   sources: {
-    claude: { enabled: true, root: null },            // null = $CLAUDE_CONFIG_DIR or ~/.claude
+    claude: { enabled: true, root: null, roots: null }, // root: null = $CLAUDE_CONFIG_DIR or ~/.claude ("Ultra plan"); roots: null = automatic [~/.claude-api] ("Console (API credits)", billing 'api'), or custom [{ path, label, billing }]
     claudeDesktop: { enabled: true, root: null },     // null = platform default (see below)
     codex: { enabled: true, root: null },             // null = $CODEX_HOME or ~/.codex
     grok: { enabled: true, root: null },              // null = $GROK_HOME or ~/.grok
@@ -169,7 +170,8 @@ Exports:
   replaced by defaults, strings trimmed and clipped, numbers clamped (`port` 1024–65535,
   `activeMinutes` 1–240, `recentHours` 1–720, `staleMinutes` 5–1440, `stoppedMinutes` 1–1440), arrays
   de-duplicated, node keys validated with `isNodeKey`, roots must be absolute paths or `null`.
-  `groupBy` keeps `'project'` or `'none'`; `mapDensity` keeps `'detailed'` or `'compact'`.
+  `groupBy` keeps `'project'` or `'none'`; `mapDensity` keeps `'detailed'` or `'compact'`;
+  `watchOnly` is kept only when boolean (`false` by default).
   `people[key].watch` and `people[key].answer` are kept only when exactly `true`, and so are
   `actions.answers`, `github.live`, `github.merge`, and `models.edit`. `send.mode` is `'edit'` only
   when it is exactly that, else `'read'`. `answers.waitMinutes` is clamped to 1–60.
@@ -199,9 +201,13 @@ Exports:
 - `renameWithRetry(from, to)` renames, trying again up to 5 times when Windows answers `EPERM`,
   `EACCES` or `EBUSY` (a virus scanner or sync tool holding the file). The key file and workspace
   writes use it too.
-- `resolveRoots(settings, env, home, platform, defaultMailbox)` returns `{ claude, claudeDesktop,
-  codex, grok, antigravity, mailbox }` absolute paths or `null`. Defaults: `claude` =
-  `$CLAUDE_CONFIG_DIR` or `~/.claude`; `codex` = `$CODEX_HOME` or `~/.codex`; `grok` =
+- `resolveRoots(settings, env, home, platform, defaultMailbox)` returns `{ claude, claudeExtra,
+  claudeDesktop, codex, grok, antigravity, mailbox }` (`claudeExtra` is `[{ path, label, billing }]`,
+  the others absolute paths or `null`). Defaults: `claude` = `$CLAUDE_CONFIG_DIR` or `~/.claude`;
+  `claudeExtra` = `sources.claude.roots` when set as an array (up to 10 unique absolute paths via
+  `cleanClaudeRoots`), else `PLENI_CLAUDE_ROOTS` (path-delimiter separated), else
+  `[{ path: '<home>/.claude-api', label: 'Console (API credits)', billing: 'api' }]` (omitting any
+  entry matching `claude`); `codex` = `$CODEX_HOME` or `~/.codex`; `grok` =
   `$GROK_HOME` or `~/.grok`; `antigravity` = `~/.gemini/antigravity-cli` (no environment variable
   moves it); `claudeDesktop` = `%APPDATA%\Claude` on Windows,
   `~/Library/Application Support/Claude` on macOS, `~/.config/Claude` elsewhere; `mailbox` =
@@ -270,6 +276,11 @@ Session = {
   workerType: string | null,  // claude sub-agents: the meta agentType ('general-purpose', 'Explore', a type from an agents folder); else null
   chosen: { model: boolean, effort: boolean } | null,  // claude sub-agents: whether the session that started it chose
                             // its model and its effort; null when the meta file does not say, and elsewhere
+  accountLabel?: string | null, // claude: 'Ultra plan' for primary root, 'Console (API credits)' (or custom label) for extra roots
+  billing?: 'plan' | 'api' | null, // claude: 'plan' for Ultra subscription, 'api' for pay-per-token Console roots
+  readOnly?: boolean,       // true for extra Claude roots (such as .claude-api); blocks Open, Send, and Answer questions
+  tokens?: { input: number, output: number, cacheRead: number, cacheWrite: number, total: number } | null,
+  costUsd?: number | null,  // claude 'api' sessions: cumulative USD cost from cost-state; else null
   mode: string | null,      // claude main sessions: the newest turn's permissionMode
                             // (default, acceptEdits, plan, auto, bypassPermissions, dontAsk); else null
   startedAt: number | null,
@@ -279,7 +290,7 @@ Session = {
   activity: { tool: string | null, detail: string | null, at: number } | null,
   lastText: string | null,  // last assistant text, whitespace collapsed, ≤280 chars; null when content = 'none'
   links: Link[],            // hand-offs this session took part in, newest last, max 50
-  shellSpawns?: ShellSpawn[], // CLI workers (`codex exec`, `claude -p`, `runcodex*.sh <slice>`) launched or resumed via shell tools (`{ tool, targetId, cwd, slice?, at, endAt }`); used by buildSnapshot and never copied onto Node
+  shellSpawns?: ShellSpawn[], // CLI workers (`codex exec`/`review`, `claude -p`, `agy -p`, `grok -p`, `runcodex*.sh <slice>`) launched or resumed via shell tools (`{ tool, targetId, cwd, slice?, model?, effort?, ephemeral?, label?, at, endAt, exitCode?, failed? }`); used by buildSnapshot and never copied onto Node
   archived: boolean,
   context: Context | null,  // main Claude Code sessions and Codex threads; null elsewhere
 }
@@ -309,13 +320,18 @@ writes a step again when it changes and the whole transcript again when it squee
 ### Claude Code (`src/sources/claude.js`)
 
 ```js
-export function createClaudeSource({ root, desktopRoot, localAppData = null, settings, now = Date.now })
+export function createClaudeSource({ root, extraRoots = [], desktopRoot, localAppData = null, settings, now = Date.now })
 // -> { poll(): { ok, error, root, sessions: Session[] }, detail(key, since) }
 ```
 
-- Transcripts: `<root>/projects/<encoded cwd>/<sessionId>.jsonl`. The folder name is a lossy
-  encoding of `cwd`; always read `cwd` from the records. Refresh the folder listing every 15 s and
-  track files modified within `recentHours`.
+- Transcripts: `<root>/projects/<encoded cwd>/<sessionId>.jsonl` across the primary `<root>`
+  (`accountLabel: 'Ultra plan'`, `billing: 'plan'`, `readOnly: false`) and each configured entry in
+  `extraRoots` (by default `~/.claude-api`, `accountLabel: 'Console (API credits)'`,
+  `billing: 'api'`, `readOnly: true`). Extra roots are strictly read-only: Pleni reads only
+  `<extraRoot>/projects/**.jsonl` and never opens `.credentials.json`, `settings.json`,
+  `history.jsonl`, or `sessions/*.json` there. The folder name is a lossy
+  encoding of `cwd`; always read `cwd` from the records. Refresh the folder listing every 15 s on
+  all roots and track files modified within `recentHours`.
 - Sub-agents: `<root>/projects/<enc>/<sessionId>/subagents/agent-<agentId>.jsonl` with
   `agent-<agentId>.meta.json` (`agentType`, `description`, `toolUseId`, `spawnDepth`,
   `parentAgentId`, `model`, `effort`, `launchedWithDefaults`). Claude Code writes `model` and
@@ -334,8 +350,13 @@ export function createClaudeSource({ root, desktopRoot, localAppData = null, set
   `agent-name`, `ai-title`, `last-prompt`, `cost-state`, `queue-operation`, …) have no timestamp and
   are re-appended often; the last one wins. Never use file mtime as `lastAt`.
 - Titles: last `custom-title`/`agent-name`, else last `ai-title`, else the Claude desktop app's
-  session title, else (sub-agents) the meta `description` or workflow label. `ai-title` can appear
-  only near the start of a long file: if the tail has no title, `scanHead` the first 2 MB once.
+  session title, else (sub-agents) the meta `description` or workflow label, else (with snippets, for
+  headless `sdk-cli` runs and extra roots such as `.claude-api`) a readable title derived from the
+  first user prompt and project/worktree folder (`titleSource: 'first-prompt'`). `ai-title` and the
+  first prompt can appear only near the start of a long file: if the tail lacks them, `scanHead` the
+  first 2 MB once. `api-request` records (`params.model`, `params.output_config.effort`) and
+  `perTurnEffort` provide model and effort fallbacks on headless runs, and `assistant.message.usage`
+  plus `cost-state` (`totalCostUSD`, `modelUsage`) populate `tokens` and `costUsd`.
 - The Claude desktop app keeps per-session metadata in
   `<desktopRoot>/claude-code-sessions/<uuid>/<uuid>/local_<uuid>.json`, and on Windows also under
   `%LOCALAPPDATA%\Claude-Data\claude_*\claude-code-sessions` and Microsoft Store `Packages\Claude_*`.
@@ -373,9 +394,14 @@ export function createClaudeSource({ root, desktopRoot, localAppData = null, set
   to the sub-agent whose meta `toolUseId` equals the `tool_use.id` (label: its `description`). The
   matching `tool_result`, or for background agents the sub-agent's final assistant text, is the
   **up** link. `SendMessage` tool uses to a known sub-agent are **down** links too. `Bash` tool
-  calls launching `codex exec`, `claude -p`, or `runcodex*.sh <slice>` (including `resume <id>`,
-  resolved `cd`/`-C` folders, and Git-Bash `/d/...` drive paths) are recorded in `shellSpawns` with
-  `endAt` set when the `tool_result` arrives.
+  calls launching `codex exec`/`review`, `claude -p`, `agy -p`, `grok -p`, or `runcodex*.sh <slice>`
+  (including `resume <id>`, resolved `cd`/`-C` folders, PowerShell variable commands and piped
+  prompts, Git-Bash `/d/...` drive paths, and the call's `description` as a label hint) are recorded
+  in `shellSpawns` (up to 120 kept per session). `endAt` is set when the `tool_result` arrives,
+  except when the command runs in the background (`toolUseResult.backgroundTaskId`), where it stays
+  open until the matching `<task-notification>` record arrives. In long files (`> 4 MiB`),
+  `scanSpawnsBeforeTail` also scans up to 32 MiB before the tail with `scanLines` (in `src/jsonl.js`)
+  and a raw-byte prefilter so earlier `Bash` worker launches stay linked even after a long session.
 
 ### Codex (`src/sources/codex.js`)
 
@@ -437,8 +463,16 @@ export function createCodexSource({ root, settings, now = Date.now })
 - Links: `function_call` `spawn_agent` is a **down** link (label: `task_name` when snippets);
   `send_message`/`followup_task` are **down** links to the named agent; an `item_completed` item of
   type `SubAgentActivity` with `kind: 'completed'` (`agent_thread_id`) is an **up** link from that
-  child; `exec` / `exec_command` / `shell` calls running `codex exec` or `claude -p` are recorded in
-  `shellSpawns`. Use `other: 'codex:<threadId>'` when the thread id is known, else `path:<agent_path>`.
+  child; `exec` / `exec_command` / `shell` calls (including code-mode `exec_command({cmd})` and
+  `store`/`load` helper scripts, PowerShell `@array` splatting, and here-strings, while ignoring
+  0-turn `/model` probes) running CLI workers (`codex exec`/`review`, `claude -p`, `agy -p`,
+  `grok -p`, `runcodex*.sh`) are recorded in `shellSpawns` (up to 120 kept per thread; long rollouts
+  over 4 MiB scan up to 32 MiB before the tail once via `scanLines` with a raw-byte prefilter).
+  Background PTY sessions (`Process
+  running with session ID <sid>` or code-mode `"session_id": <sid>`, including yielded `exec` cells
+  resolved via `wait`) stay open until `write_stdin`, `CommandExecution` `item_completed`, or
+  `world_state` `command_sessions` reports exit. Use `other: 'codex:<threadId>'` when the
+  thread id is known, else `path:<agent_path>`.
 - Paths: strip a leading `\\?\`; compare paths case-insensitively on Windows.
 
 ### Grok (`src/sources/grok.js`)
@@ -540,12 +574,15 @@ read the files, so every field is read as optional.
   with none at all, `cwd` is null.
 - **Keys:** `antigravity:<conversation id>` (a lower-case UUID), for a conversation and a helper
   alike: a helper is a conversation of its own.
-- **Helpers:** the result of an `INVOKE_SUBAGENT` step names the conversations it started: each
+- **Helpers:** the result of an `INVOKE_SUBAGENT` step (or a newer `GENERIC` step answering
+  `invoke_subagent` whose output starts with `Created the following subagent:`) names the
+  conversations it started: each
   conversation id where the result labels it (a `conversationId`, `conversation_id` or
   `ConversationId` field of JSON, or the text right after a `conversationId` or `conversation_id`
   label), or, only when it labels none, each conversation id in it. So an id that the helper's task
   only mentions makes no helper. Each takes its role when the result is JSON that gives one, else
-  the role that the call the step answers gave the helper in the same place (`Subagents[].Role`):
+  the role that the call the step answers gave the helper in the same place (`Subagents[].Role`, or
+  top-level `Role` / `TypeName`):
   the n-th `invoke_subagent` call of the reply before the step, where n counts the `INVOKE_SUBAGENT`
   steps in between (each step once, in the place of its first copy, even when that copy came before
   the part that is read; a reply written again keeps its place and gives its newer calls), or, for
@@ -578,7 +615,10 @@ read the files, so every field is read as optional.
   stopped (`CANCELED`) ends it.
 - **Status:** **working** while a turn is going and `lastAt` is within `staleMinutes`, or while a
   `RUNNING` (or `PENDING` or `WAITING`) step started within `staleMinutes`, since a command can run
-  on after its turn ended; a turn that went quiet for longer is **idle**. **error** when the turn
+  on after its turn ended (a backgrounded `run_command` step whose output reports `Tool is running
+  as a background task with task id: <id>` counts as finished once a `SYSTEM_MESSAGE` reports `Task
+  id "<id>" finished with result:` or a `manage_task` step reports a finished status for `<id>`); a
+  turn that went quiet for longer is **idle**. **error** when the turn
   ended with an error; for a helper, **done** when its turn ended; **ready** when the turn ended
   within `activeMinutes`; else **idle**. A conversation whose helper is working is working too, all
   the way up, since a helper can start helpers of its own: ready, idle and done are lifted, and an
@@ -614,6 +654,10 @@ read the files, so every field is read as optional.
   first of an `ask_question` call's `questions` (or `Questions`).
 - **Links:** a helper's start is a **down** link on the conversation that started it (label: the
   helper's title), and its end an **up** link (label: its last reply); labels only with snippets.
+  `run_command` calls launching CLI workers (`codex exec`/`review`, `claude -p`, `agy -p`,
+  `grok -p`, `runcodex*.sh`, including PowerShell variable commands and piped prompts, with
+  `toolSummary` as the label hint) are recorded in `shellSpawns`, staying open across background
+  task launches until the background task finishes.
 - **Detail:** the last 2 MB of the transcript, read the same way, so each step shows once: the
   requests (`user`), replies (`assistant`), one `thinking` mark for a reply that thought, each tool
   call (`tool`, by its name, with its detail), each tool's result (`result`, or `error` with its
@@ -772,19 +816,23 @@ Snapshot = {
   asks: Ask[],  // the questions Pleni holds for the person (src/answers.js), oldest first
   toolTiles: boolean,  // settings.toolTiles: the Map's AI tools button is pressed, and the tree has tool tiles
   mapDensity: 'detailed' | 'compact',  // settings.mapDensity: detailed or compact Map tiles
+  watchOnly: boolean,  // settings.watchOnly: hides write/task/messaging/merge actions so Pleni stays watch-only
 }
 SourceInfo = { enabled, ok, error, count }
 Node = {
-  key, parent, platform: 'human' | 'group' | 'claude' | 'codex' | 'grok' | 'antigravity' | 'relay',
+  key, parent, spawnedBy, spawnedByTitle, // spawnedBy: session/coordinator key that started it, else null; spawnedByTitle: its readable name even when archived or unlisted
+  platform: 'human' | 'group' | 'claude' | 'codex' | 'grok' | 'antigravity' | 'relay',
   kind: 'person' | 'project' | 'tool' | 'relay' | 'session' | 'agent' | 'reviewer',
   title, subtitle, rank, role, tier: 'senior' | 'junior' | null,
   model, modelLabel, effort, status, startedAt, lastAt, activity, lastText,
   needs,    // session needs ({ kind, text, at } with text gated by snippets), else null
   workerType, chosen, // a Claude Code sub-agent's type, and whether its model and effort were chosen for it (Session); else null
+  accountLabel, billing, readOnly, tokens, costUsd, // Claude account label ('Ultra plan' | 'Console (API credits)' | custom), billing ('plan' | 'api' | null), read-only guard, session token counts, and API USD cost
   project, projectLabel, entrypoint, hidden, archived, named, placement, // placement: 'manual' | 'auto' | null
   projectIds, // ids of the Projects page projects whose folder holds the session's folder, in projectList order; [] for non-sessions and mailbox worker runs (`mailbox:` keys)
   memory,   // main Claude Code session or Codex thread: { used, size, percent, squeezes, squeezesAtLeast, squeezedAt }, else null
   github,   // 'owner/name' of the GitHub repository the session works in (src/repos.js), else null
+  conflicts, // sorted keys of other active working non-read-only sessions from different chains sharing the exact same tidied folder (never exposes folder paths); [] otherwise
   watched,  // true for a session or a relay whose people[key].watch is true
   answering, // true for a main Claude Code session whose people[key].answer is true
 }
@@ -850,9 +898,9 @@ Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'wake' | 'error
 - **Who reports to whom (`applyPlacement`), strongest first:**
   1. The person's own choice (`people[key].reportsTo`, set by the **Reports to** menu or by dragging
      a tile onto another tile, a `project:<name>` tile on the map, or `you`). While dragging a
-     session on the map or opening **Reports to**, Pleni highlights and suggests targets sharing
-     the same non-default Git branch/worktree slice (`Same branch`) or the same repository/project
-     (`Same project`).
+     session on the map or opening **Reports to**, Pleni highlights and suggests the session that
+     started it (`Started it`), then targets sharing the same non-default Git branch/worktree slice
+     (`Same branch`) or the same repository/project (`Same project`).
   2. The mailbox (orchestrator/planner → linked project tile → relay → coordinator → its workers:
      fixed links). The relay carries the coordinator's work to and from the boss the relay reports
      to, so a coordinator put right under that same boss goes under the relay instead. When the HQ
@@ -860,10 +908,18 @@ Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'wake' | 'error
      `HQ orchestrator` or `<Mailbox name> coordinator` (else `Coordinator`) and gives it the
      `superintendent` or `coordinator` rank unless explicitly overridden.
   3. The parent session recorded in the session files (`parentKey`), or a lead session that launched
-     or resumed the worker as a CLI command via `shellSpawns` (exact resumed thread/session id, or
-     matching `runcodex*.sh` slice / tidied working folder started within `[-15s, +120s]` of the
-     shell command; adds down/up hand-offs and lifts idle/ready leads while the worker is working),
-     or else `homeOf`.
+     or resumed the worker as a CLI command via `shellSpawns` (including Bash heredocs and subshell
+     wrappers, preferring live listed leads over archived leads, matching exact resumed
+     thread/session id, or for non-ephemeral runs a matching `runcodex*.sh` slice, tidied working
+     folder, same worktree slice, or parent/child folder started within `[-15s, +120s]` of the
+     shell command; `--ephemeral` and `--no-session-persistence` spawns never claim a saved session
+     file, and any `shellSpawns` entry without a matching saved session becomes a read-only
+     synthetic worker node `<tool>:<leadId>/spawn-<slug>` with `kind: 'agent'`,
+     `entrypoint: 'ephemeral cli'` or `'background cli'`, model, effort, title, down/up hand-offs,
+     and live `working` → `done` / `error` status that lifts an idle or ready lead while running),
+     or else `homeOf`. Every session/agent/reviewer node also keeps `spawnedBy` and
+     `spawnedByTitle` (falling back to `parentTitle` from Claude Desktop metadata or Codex
+     `session_index.jsonl`) even if it was manually moved or its spawner is archived or unlisted.
   `Node.subtitle` holds the Git branch when known, falling back to the worktree slice
   (`/.claude/worktrees/<slug>`, `/_worktrees/<tool>/<taskId>/<repo>`, `/_worktrees/<tool>/<slug>`,
   `/_worktrees/<slug>`).
@@ -967,11 +1023,12 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
 Creates the enabled sources for `TOOLS` (`['claude', 'codex', 'grok', 'antigravity']` plus
 `mailbox`, or the demo source), polls at most every `POLL_MS` (2 s) on demand, caches the snapshot
 with its JSON and its ETag, and rebuilds when settings change (`VIEW_ONLY` settings — `displayName`,
-`titles`, `groupBy`, `mapDensity`, `toolTiles`, `modelTiers`, `people`, `projects`, `remote`,
+`titles`, `groupBy`, `mapDensity`, `toolTiles`, `watchOnly`, `modelTiers`, `people`, `projects`, `remote`,
 `port`, `actions`, `send`, `answers`, `alerts`, `models`, `orchestrator` — skip re-opening sources).
 Its `mailbox` source is `createMailboxesSource` (a lone mailbox or an HQ). `detail` answers
-`{ events: [], next: null }` for a relay (`relay`, `relay:<box>`) and a worker run (`mailbox:` keys):
-they keep no session file. In `snapshot().actions`, `openTerminal`, `newAgent` and `send` are
+`{ events: [], next: null }` for a relay (`relay`, `relay:<box>`) and a worker run (`mailbox:` keys),
+and returns synthetic start/status events for background CLI worker nodes (`<tool>:<leadId>/spawn-<slug>`,
+honoring `content: 'none'`). In `snapshot().actions`, `openTerminal`, `newAgent` and `send` are
 `platform === 'win32' && !demo`, `answers` is `current.actions.answers === true`, and `dispatchTask`
 is `!demo`. `setAsks(list)` takes the questions the server holds (`createAsks().list()`) and drops
 the cached snapshot, so the next one shows them. `session(key)` gives what the newest poll knows
@@ -1635,12 +1692,18 @@ Each tool is `{ on, today, week, days, atLeast, limits, error, counted }`:
 **Which files and fields are read** (read-only; a file that cannot be read, or a bad line, is skipped):
 
 - **Claude Code:** `<claude root>/projects/**.jsonl`, which includes `<session>/subagents/*.jsonl`
-  and below, and the same under the Claude Desktop root when it holds that layout. Lines with
+  and below, and the same under the Claude Desktop root when it holds that layout (plus any extra
+  Claude roots configured with `billing: 'plan'`). Lines with
   `type` `assistant` and `message.usage`, except `message.model` `<synthetic>`. One API message is
   written on several lines with the same `message.id`, so calls are keyed by `message.id` (else
   `uuid`), the largest value of each number is kept, and this holds across all files.
   `input` is `input_tokens`, `output` is `output_tokens`, `cacheWrite` is
   `cache_creation_input_tokens`, `cacheRead` is `cache_read_input_tokens`. The time is `timestamp`.
+  Extra Claude roots with `billing: 'api'` (such as `~/.claude-api`, `"Console (API credits)"`) are
+  tracked on their own ledgers and **excluded** from `tools.claude.today` and `tools.claude.week` so
+  pay-per-token Console runs never count against Ultra plan totals; `tools.claude.accounts` lists
+  `[{ label, billing, today, week, days, atLeast, costToday, costWeek }]` for `Ultra plan` plus each
+  present or configured `api` group (reading cumulative `totalCostUSD` growth from `cost-state`).
 - **Codex:** the `rollout-*.jsonl` files that `src/sources/codex.js` walks (`sessions/YYYY/MM/DD`
   and `archived_sessions`; the same thread in both counts once, by the id in its file name).
   `token_count` events: Pleni takes the growth of `info.total_token_usage` between successive events
@@ -2093,16 +2156,23 @@ export function browserCommand(url, platform)  // -> [command, args]
     sentence in place of its tokens.
   - A footer: "Pleni counts tokens from the session files on this computer. It never asks the AI
     companies. Each tool counts tokens its own way, so compare a tool with itself."
-- **Full screen:** the fourth map button (`data-zoom="full"`, `aria-pressed`), or `F` when the map
-  has focus, adds `body.map-full`, which hides everything but the map, its legend and its buttons,
-  and asks the browser for full screen (`document.documentElement.requestFullscreen`, so a tile's
-  side panel still shows). Where the browser has no full screen (`document.fullscreenEnabled`
-  false, as on an iPhone), the map fills the window instead; the button is then named "Fill the
-  window". The button, `F` or Esc leaves it. When the map only fills the window, Esc closes an open
-  side panel first, and Esc while carrying a tile only puts the tile back. In the browser's own full
-  screen, the browser takes Esc: it leaves full screen (`fullscreenchange`), and an open side panel
-  stays open until the next Esc. Changing the view leaves full screen too, the browser's included.
-  The map refits on its own when the person has not moved it.
+- **Full screen:** the **Full screen** button in the Map header (`data-map-full`), the fourth map
+  button (`data-zoom="full"`, `aria-pressed`), `F` when the map has focus, or browser full screen
+  (`F11` / `(display-mode: fullscreen)`) while viewing the map adds `body.map-full`, which hides
+  everything but the map canvas, its legend, its zoom buttons, and a small top-right note
+  (`#map-full-hint`: "Press Esc to exit full screen", or "Press Esc or F11 to exit full screen"
+  when entered with F11 alone), and asks the browser for full screen
+  (`document.documentElement.requestFullscreen`, so a tile's side panel still shows). `body.map-full`
+  overrides both normal and pop-out map layout (`body.popout-map`, which itself uses the full window
+  width and height instead of capping `main` at `1480px`) so the map canvas fills the entire monitor
+  screen (`100vw × 100dvh`) with no margins or headers. Where the browser has no full screen
+  (`document.fullscreenEnabled` false, as on an iPhone), the map fills the window instead; the
+  button is then named "Fill the window". The button, `F`, `F11` or Esc leaves it. When the map
+  only fills the window, Esc closes an open side panel or dialog first, and Esc while carrying a
+  tile only puts the tile back. In the browser's own full screen, the browser takes Esc: it leaves
+  full screen (`fullscreenchange`), and an open side panel stays open until the next Esc. Changing
+  the view leaves full screen too, the browser's included. The map refits on its own when the person
+  has not moved it.
 - **Map:** a left-to-right tidy tree of tiles joined by rounded orthogonal lines, with a
   two-mode **Detailed / Compact** layout (`FL_DETAILED` / `FL_COMPACT`, stored in `settings.mapDensity`
   or `localStorage`), an **AI tools** toggle, lab brand colors (`--pl-claude` orange, `--pl-codex`
@@ -2110,7 +2180,26 @@ export function browserCommand(url, platform)  // -> [command, args]
   and helpers (`pf-<lab>` / `mk-<lab>`), and a **repo badge** on every session/agent tile showing
   which repository or project folder it works in (including when placed under a project tile). Default
   view mode (`S.mapMode`) is `'working'` (hiding sessions quiet for more than 5 minutes into
-  `+N quiet` unless **Everyone** is selected).
+  clickable `+N quiet` / `Hide N quiet` sibling buttons so a single parent's quiet helpers can be
+  expanded without leaving Working mode, unless **Everyone** is selected). Additional Map tools:
+  - **Filter map (`#map-search`, `/` shortcut):** filters live by title, rank, tool, project, repo,
+    branch, model, status, starter, or last text; matching tiles stay bright (and matching quiet
+    tiles pop into view automatically) while non-matching tiles dim.
+  - **Focus this chain (`data-focus-node`):** a button in any non-root tile's drawer focuses the map
+    on that tile, its ancestors, and its descendants, with a top-center **Show full map** bar.
+  - **Clickable hand-off lines (Hand-off Inspector, `#handoff-pop`):** clicking any tree line,
+    cross-line, or live flow chip opens a popover showing the clickable pair, latest work handed
+    down, latest report coming up, and recent events between those two tiles.
+  - **Unplaced workers tray (`#map-unplaced-btn` / `#unplaced-tray`):** gathers workers whose
+    starter is unknown or off-chain (not manually placed) with one-click **Move under <lead>**
+    buttons using the same placement + Undo flow.
+  - **Live stream ticker (`data-stream-toggle` / `#map-stream`, persisted in `pleni.mapStream`):**
+    a collapsible right-side panel inside the map canvas (toggleable from both the Map toolbar and
+    the map's floating controls in full screen) showing live "Needs you" notices and the newest
+    spawn/report/message/error events with model pills and clickable names.
+  - **Watch-only mode (`settings.watchOnly`):** hides the Tasks tab, setup guide, Dispatch, Chat
+    tab, Open in PowerShell, New agent, Answer questions, and PR Merge controls while keeping the
+    Map, List, Projects, Activity, Pull requests (read-only), Usage, Reports-to/Drag, and Settings.
 - **Pull requests:** shows every GitHub repository from non-reviewer sessions on the map
   (`node.github`), configured Pleni projects (`snapshot.projects[].repos`, including repos detected
   from project folders), and live GitHub results, with **Project**, **Repository**, and **Show**
@@ -2126,8 +2215,8 @@ export function browserCommand(url, platform)  // -> [command, args]
   retains a GitHub row with direct repository and branch links.
   **Detailed / Compact** density toggle (`data-map-density="detailed" | "compact"`, persisted in
   `localStorage` as `pleni-density` and synced with `settings.mapDensity`):
-  - **Detailed** (`FL_DETAILED`): `W 244 × H 104`, gaps `76 × 18`, padding `36`.
-  - **Compact** (`FL_COMPACT`): `W 176 × H 50`, gaps `42 × 8`, padding `24` (higher-density tiles).
+  - **Detailed** (`FL_DETAILED`): `W 256 × H 136`, gaps `76 × 18`, padding `36`.
+  - **Compact** (`FL_COMPACT`): `W 196 × H 76`, gaps `42 × 8`, padding `24` (higher-density tiles).
   A line glows while its edge is `active`; three small packets travel down (planner/parent → child,
   teal) or up (child → parent, purple). Pan with drag, zoom with Ctrl+wheel, pinch, the
   `+`/`−`/fit buttons, and the keyboard (`+`, `-`, `0`, arrow keys, `F` for full screen) when the
@@ -2147,9 +2236,17 @@ export function browserCommand(url, platform)  // -> [command, args]
   a drop elsewhere cancels, and a short notice offers Undo. The drawer's **Reports to** menu does
   the same from the keyboard, with **Automatic** to undo.
 - **Tile:** platform mark (Claude Code, Codex, Grok or Antigravity CLI; Grok and Antigravity CLI
-  are plain letters, G and A, not their makers' logos), title, rank, model label, status dot and
-  words ("Needs you", "Working", "Finished", "Idle", "Done", "Error"), the current activity or last
-  text, and how long ago.
+  are plain letters, G and A, not their makers' logos), title, rank (plus a spawned-helper rollup
+  chip on parent sessions with children), repository/branch badge, **Started by …** line (from
+  `spawnedBy`/`spawnedByTitle`, highlighted when the tile sits outside its spawner's chain or when
+  a headless worker's starter is unknown), status dot and words ("Needs you", "Working", "Finished",
+  "Idle", "Done", "Error"), live elapsed runtime pill on working sub-agents (turning amber past
+  `alerts.stoppedMinutes`), `Same folder` collision badge when `conflicts` is non-empty, `N/M runs`
+  badge when sibling workers ran multiple rounds on the same branch/slice under one lead, model
+  label, the current activity or last text, and how long ago. Clicking a tile opens the drawer with
+  a clickable chain-of-command breadcrumb (`#drawer-crumb`), a same-folder warning banner when
+  `conflicts` is non-empty, a **Spawned helpers** rollup and list on parent sessions, and a
+  **Started by** row in Details (a button that jumps to the spawning session when it is on the map).
 - **List:** a table of sessions grouped by project with status filters; it is also the accessible
   alternative to the map.
 - **Projects:** `#/projects` lists the projects of `snapshot.projects`, one card each: the name
@@ -2244,8 +2341,9 @@ export function browserCommand(url, platform)  // -> [command, args]
        Code's settings path, hook JSON preview in a fold, and **Hold a question for**
        (`answers.waitMinutes`).
   2. **Basics** (`#/settings/basics`): **You and the map** (`displayName`, `Theme`, `titles`,
-     `groupBy`, `toolTiles`) and **What the page shows** (`content`, `window.recentHours`, and under
-     **More choices** `window.activeMinutes`, `window.staleMinutes`, `showReviewers`).
+     `groupBy`, `toolTiles`, `watchOnly`) and **What the page shows** (`content`,
+     `window.recentHours`, and under **More choices** `window.activeMinutes`, `window.staleMinutes`,
+     `showReviewers`).
   3. **Team** (`#/settings/team`): **Names and roles** (search and edit `people` / unhide),
      **Projects** (`projects` label/hide), and **Ranks by model** (`modelTiers`).
   4. **Models** (`#/settings/models`): **Change models** (`models.edit`), **Codex**, and

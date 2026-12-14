@@ -1025,3 +1025,206 @@ test('promptTitle formats Read and follow brief-file prompts into slice and roun
   assert.equal(session(idAt(2)).title, 'Astra · agent-install-s6 #3');
   assert.equal(session(idAt(3)).title, 'Astra · billing-s2');
 });
+
+test('keeps background exec_command shellSpawns open until write_stdin reports process exit', (t) => {
+  const root = codexHome(t);
+  const t0 = T0 - 4 * MINUTE;
+  const file = rollout(root, MAIN, {
+    meta: { cwd: '/home/ada/kalshi_btc_better' },
+    records: [
+      started(t0),
+      call(t0 + 1000, 'exec_command', { cmd: 'claude -p --model claude-fable-5-2 --no-session-persistence "Audit risk checks"' }, 'c_bg'),
+      output(t0 + 1500, 'c_bg', 'Chunk ID: 1a2b\nWall time: 0.5 seconds\nProcess running with session ID 4421\nOutput:\n'),
+    ],
+  });
+  const src = open(root);
+  let s = src.session(MAIN);
+  assert.equal(s.shellSpawns.length, 1);
+  assert.equal(s.shellSpawns[0].tool, 'claude');
+  assert.equal(s.shellSpawns[0].model, 'claude-fable-5-2');
+  assert.equal(s.shellSpawns[0].ephemeral, true);
+  assert.equal(s.shellSpawns[0].endAt, null, 'background PTY session is still running');
+
+  const doneAt = t0 + 45_000;
+  append(
+    file,
+    call(doneAt - 500, 'write_stdin', { session_id: 4421, chars: '' }, 'c_poll'),
+    output(doneAt, 'c_poll', 'Chunk ID: 3c4d\nProcess exited with code 0\nOutput:\nLGTM'),
+  );
+  setMtime(file, doneAt);
+  s = src.session(MAIN);
+  assert.equal(s.shellSpawns[0].endAt, doneAt);
+});
+
+test('tracks Codex code-mode store/load helpers, yielded cell waits, and world_state / CommandExecution exits', (t) => {
+  const root = codexHome(t);
+  const t0 = T0 - 10 * MINUTE;
+  const customCall = (at, input, callId) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call', status: 'completed', call_id: callId, name: 'exec', input },
+  });
+  const customOut = (at, callId, out) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call_output', call_id: callId, output: out },
+  });
+
+  const envCode = 'store("env",String.raw`$panel = \'C:\\Users\\ada\\_worktrees\\widget-panel\'\n`)\n'
+    + 'store(\'ps\',`async (cmd,opts={})=>{return await tools.exec_command({cmd:load(\'env\')+cmd,...opts})}`)';
+  const helperDef = 'store(\'opus\',`async (name,cwd,task,opts={})=>{\n'
+    + 'const cmd=String.raw\\`\n'
+    + 'Set-Location -LiteralPath \\${cwd}\n'
+    + '$claudeOptions = @(\'--print\',\'--no-session-persistence\',\'--model\',\'claude-opus-5-5\',\'--effort\',\'max\',\'--tools\',\'Read,Edit\')\n'
+    + '$probe = claude @claudeOptions \'/model\'\n'
+    + '$task | claude @claudeOptions 2>$null\n'
+    + '\\`\n'
+    + 'await eval(load(\'ps\'))(cmd,{yield_time_ms:1000,...opts})\n'
+    + '}`)';
+
+  const file = rollout(root, MAIN, {
+    meta: { cwd: 'C:\\Users\\ada\\Projects\\widget-suite' },
+    records: [
+      started(t0),
+      // 0-turn /model probe in direct exec_command template literal must be ignored
+      customCall(t0 + 500, 'await tools.exec_command({cmd:`claude --print --no-session-persistence --model claude-opus-5-5 --effort max \'/model\'`})', 'c_probe'),
+      customOut(t0 + 800, 'c_probe', 'Script completed\n'),
+      // Storing env + opus helper without calling opus yet emits 0 spawns
+      customCall(t0 + 1000, envCode, 'c_env'),
+      customOut(t0 + 1100, 'c_env', [{ type: 'input_text', text: 'Script completed\n' }]),
+      customCall(t0 + 1200, helperDef, 'c_def'),
+      customOut(t0 + 1300, 'c_def', [{ type: 'input_text', text: 'Script completed\n' }]),
+    ],
+  });
+
+  const src = open(root);
+  assert.equal(src.session(MAIN).shellSpawns.length, 0, 'probes and helper definitions emit no spawns');
+
+  // Round B: direct code-mode call returning JSON session_id 61806, later closed by CommandExecution
+  const tB = t0 + 10_000;
+  append(
+    file,
+    customCall(tB, 'await eval(load(\'opus\'))("opus-native-b","$panel","Implement native B")', 'c_run_b'),
+    customOut(tB + 2000, 'c_run_b', [
+      { type: 'input_text', text: 'Script completed\nWall time 2.0 seconds\nOutput:\n' },
+      { type: 'input_text', text: '{"session_id":61806,"output":"Opus 5.5 max verified"}' },
+    ]),
+  );
+  setMtime(file, tB + 2000);
+  let s = src.session(MAIN);
+  assert.equal(s.shellSpawns.length, 1);
+  assert.deepEqual(s.shellSpawns[0], {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\_worktrees\\widget-panel',
+    model: 'claude-opus-5-5',
+    effort: 'max',
+    ephemeral: true,
+    label: 'opus-native-b',
+    at: tB,
+    endAt: null,
+  });
+
+  const tBDone = tB + 60_000;
+  append(file, {
+    timestamp: iso(tBDone),
+    type: 'event_msg',
+    payload: {
+      type: 'item_completed',
+      item: { type: 'CommandExecution', process_id: '61806', exit_code: 0, status: 'completed' },
+    },
+  });
+  setMtime(file, tBDone);
+  assert.equal(src.session(MAIN).shellSpawns[0].endAt, tBDone);
+
+  // Round C: yielded cell ID g15:109 -> wait({cell_id:"g15:109"}) -> session_id 58456 -> stays open until world_state exit
+  const tC = tBDone + 10_000;
+  append(
+    file,
+    customCall(tC, '// @exec: {"yield_time_ms": 1}\nawait eval(load("opus"))("opus-native-c","$panel",load("taskC"))', 'c_run_c'),
+    customOut(tC + 50, 'c_run_c', 'Script running with cell ID g15:109\nWall time 0.0 seconds\nOutput:\n'),
+    call(tC + 5000, 'wait', { cell_id: 'g15:109', yield_time_ms: 5000 }, 'c_wait_c'),
+    output(tC + 5200, 'c_wait_c', [
+      { type: 'input_text', text: 'Script completed\nWall time 0.2 seconds\nOutput:\n' },
+      { type: 'input_text', text: '{"session_id":58456,"output":"Opus 5.5 max verified"}' },
+    ]),
+    // Periodic poll returning empty output chunk while session_id 58456 is still running
+    customCall(tC + 30_000, 'await eval(load("poll"))(58456,25000,150)', 'c_poll_c'),
+    customOut(tC + 55_000, 'c_poll_c', [
+      { type: 'input_text', text: 'Script completed\n' },
+      { type: 'input_text', text: '{"chunk_id":"abc","session_id":58456,"output":""}' },
+    ]),
+  );
+  setMtime(file, tC + 55_000);
+  s = src.session(MAIN);
+  assert.equal(s.shellSpawns.length, 2);
+  assert.equal(s.shellSpawns[1].label, 'opus-native-c');
+  assert.equal(s.shellSpawns[1].endAt, null, 'opus-native-c stays working while PTY 58456 is running');
+
+  const tCDone = tC + 90_000;
+  append(file, {
+    timestamp: iso(tCDone),
+    type: 'world_state',
+    payload: { full: false, state: { command_sessions: { sessions: { 58456: null } } } },
+  });
+  setMtime(file, tCDone);
+  assert.equal(src.session(MAIN).shellSpawns[1].endAt, tCDone);
+});
+
+test('sub-agent carries parentTitle from session_index even when its parent rollout is absent', (t) => {
+  const root = codexHome(t);
+  const childId = idAt(2);
+  fs.writeFileSync(
+    path.join(root, 'session_index.jsonl'),
+    `${JSON.stringify({ id: MAIN, thread_name: 'Release planner', updated_at: iso(T0 - MINUTE) })}\n`,
+  );
+  rollout(root, childId, {
+    meta: { parent_thread_id: MAIN, agent_nickname: 'Scout' },
+    records: [started(T0 - MINUTE)],
+  });
+  const { session } = open(root);
+  const sub = session(childId);
+  assert.equal(sub.parentKey, `codex:${MAIN}`);
+  assert.equal(sub.parentTitle, 'Release planner');
+});
+
+test('scans shellSpawns before the 4 MiB tail in long Codex rollouts', (t) => {
+  const root = codexHome(t);
+  const t0 = T0 - 20 * MINUTE;
+  const pad = 'y'.repeat(256 * 1024);
+  const records = [
+    context(t0, 'gpt-6.3', 'high'),
+    started(t0, 'turn-1'),
+    call(t0 + 1000, 'exec_command', { cmd: 'claude -p --model claude-opus-5-5 "Review early slice"' }, 'c_early_1'),
+    output(t0 + 20_000, 'c_early_1', 'Process exited with code 0'),
+    call(t0 + 25_000, 'exec_command', { cmd: 'claude -p --model claude-opus-5-5 --no-session-persistence "Long background review"' }, 'c_early_bg'),
+    output(t0 + 26_000, 'c_early_bg', 'Process running with session ID 77112'),
+  ];
+  for (let i = 0; i < 20; i++) {
+    records.push(say(t0 + 30_000 + i * 1000, `Chunk ${i}: ${pad}`));
+  }
+  const bgDoneAt = t0 + 10 * MINUTE;
+  records.push({
+    timestamp: iso(bgDoneAt),
+    type: 'event_msg',
+    payload: {
+      type: 'item_completed',
+      item: { type: 'CommandExecution', process_id: '77112', exit_code: 0, status: 'completed' },
+    },
+  });
+  records.push(
+    call(t0 + 11 * MINUTE, 'exec_command', { cmd: 'claude -p --model claude-opus-5-5 "Tail slice"' }, 'c_tail_1'),
+    output(t0 + 12 * MINUTE, 'c_tail_1', 'Process exited with code 0'),
+    completed(t0 + 13 * MINUTE, 'turn-1'),
+  );
+  const file = rollout(root, MAIN, { meta: { cwd: '/home/ada/project' }, records });
+  assert.ok(fs.statSync(file).size > 4 * MiB, 'fixture exceeds TAIL_BYTES');
+
+  const s = open(root).session(MAIN);
+  assert.equal(s.shellSpawns.length, 3);
+  assert.equal(s.shellSpawns[0].tool, 'claude');
+  assert.equal(s.shellSpawns[0].endAt, t0 + 20_000);
+  assert.equal(s.shellSpawns[1].ephemeral, true);
+  assert.equal(s.shellSpawns[1].endAt, bgDoneAt);
+  assert.equal(s.shellSpawns[2].endAt, t0 + 12 * MINUTE);
+});

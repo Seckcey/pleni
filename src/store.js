@@ -28,7 +28,7 @@ const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity
 const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
 // Settings that only change how the snapshot is drawn. Changing them keeps the
 // sources, so they do not have to read every session file again.
-const VIEW_ONLY = new Set(['displayName', 'titles', 'groupBy', 'mapDensity', 'toolTiles', 'modelTiers', 'people', 'projects', 'remote', 'port', 'actions', 'send', 'answers', 'alerts', 'models', 'orchestrator']);
+const VIEW_ONLY = new Set(['displayName', 'titles', 'groupBy', 'mapDensity', 'toolTiles', 'watchOnly', 'modelTiers', 'people', 'projects', 'remote', 'port', 'actions', 'send', 'answers', 'alerts', 'models', 'orchestrator']);
 const DISMISSED_FILE = 'dismissed.json';
 const MAX_DISMISSED = 1000;
 
@@ -61,8 +61,10 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
     const config = current.sources;
     const r = currentRoots;
     const desktopRoot = config.claudeDesktop.enabled ? r.claudeDesktop ?? null : null;
+    const claudeExtra = Array.isArray(r.claudeExtra) ? r.claudeExtra : [];
+    const claudeStart = r.claude || claudeExtra[0]?.path || null;
     return {
-      claude: config.claude.enabled ? start('claude', { root: r.claude, desktopRoot, settings: current, now }, r.claude) : null,
+      claude: config.claude.enabled ? start('claude', { root: r.claude, ...(claudeExtra.length ? { extraRoots: claudeExtra } : {}), desktopRoot, settings: current, now }, claudeStart) : null,
       codex: config.codex.enabled ? start('codex', { root: r.codex, settings: current, now }, r.codex) : null,
       grok: config.grok.enabled ? start('grok', { root: r.grok, settings: current, now }, r.grok) : null,
       antigravity: config.antigravity.enabled ? start('antigravity', { root: r.antigravity, settings: current, now }, r.antigravity) : null,
@@ -129,6 +131,9 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
     if (!isNodeKey(key) || key === 'you' || key.startsWith('project:')) return null;
     // A relay and its worker runs keep no session file: there are no events to show.
     if (isRelayKey(key) || key.startsWith('mailbox:')) return { events: [], next: null };
+    if (/^(claude|codex|grok|antigravity):[0-9a-f-]{8,64}\/spawn-[0-9a-z_-]{1,58}$/.test(key)) {
+      return syntheticSpawnDetail(snapshot(), key, cursorOf(since), current.content === 'none');
+    }
     const entry = demo ? sources.demo : sources[key.slice(0, key.indexOf(':'))];
     if (typeof entry?.source?.detail !== 'function') return null;
     let result;
@@ -163,6 +168,7 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
       model: text(found.model),
       effort: text(found.effort),
       mode: text(found.mode),
+      ...(found.readOnly === true ? { readOnly: true } : {}),
     };
   }
 
@@ -265,6 +271,32 @@ function cursorOf(since) {
 function withoutText(result) {
   const events = Array.isArray(result.events) ? result.events : [];
   return { ...result, events: events.map((event) => (isObject(event) ? { ...event, text: null } : event)) };
+}
+
+function syntheticSpawnDetail(snap, key, since, hideText) {
+  const node = (snap?.nodes ?? []).find((n) => n.key === key);
+  if (!node) return null;
+  const done = node.status !== 'working';
+  const next = done ? 2 : 1;
+  if (since === next) return { events: [], next };
+  const startAt = node.startedAt ?? snap.now;
+  const events = [
+    { at: startAt, kind: 'user', tool: null, text: hideText || !node.named ? null : node.title },
+  ];
+  if (!done) {
+    const note = node.entrypoint === 'ephemeral cli'
+      ? 'Running in the background (--ephemeral, so it writes no session file)'
+      : 'Running in the background';
+    events.push({ at: startAt, kind: 'tool', tool: node.activity?.tool ?? `${node.platform} cli`, text: hideText ? null : note });
+  } else {
+    events.push({
+      at: node.lastAt ?? startAt,
+      kind: node.status === 'error' ? 'error' : 'result',
+      tool: null,
+      text: hideText ? null : (node.lastText || 'Background run finished.'),
+    });
+  }
+  return since !== null ? { events, next, reset: true } : { events, next };
 }
 
 function isObject(value) {

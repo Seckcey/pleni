@@ -52,7 +52,7 @@ after squeezing old history into a summary.
 
 | Where | What Pleni reads |
 | --- | --- |
-| Claude Code folder (usually `~/.claude`) | Session files in `projects/` (`<id>.jsonl`), helper logs in `subagents/`, and workflow journal files next to them |
+| Claude Code folder (usually `~/.claude`) and extra Claude Code folders (by default `~/.claude-api`) | Only session files in `projects/` (`<id>.jsonl`), helper logs in `subagents/`, and workflow journal files next to them. Extra folders such as `~/.claude-api` ("Console (API credits)") are strictly read-only: Pleni never writes there and never reads `.credentials.json`, `settings.json`, `history.jsonl`, or `sessions/*.json` in them |
 | Claude desktop app folder (including `%LOCALAPPDATA%\Claude-Data\claude_*` on Windows) | From each `local_*.json` notes file, only: `sessionId`, `spawnedFrom.sessionId` and `lineageDetached` (to connect spawned side-sessions), `cliSessionId`, `title`, `titleSource`, `model`, `effort`, `cwd`, `isArchived`, `lastActivityAt`, and whether `postTurnSummary` marks the turn `blocked` (plus its `needs_action` line when snippets are on) |
 | Codex folder (usually `~/.codex`) | Session files in `sessions/` and `archived_sessions/`, session names in `session_index.jsonl`, and `external_agent_session_imports.json` (only `imported_thread_id`, so imported copies of other tools' sessions are skipped) |
 | Grok folder (usually `~/.grok`) | In `sessions/<folder>/<session id>/`: `summary.json`, `events.jsonl`, `updates.jsonl`, `subagents/<id>/meta.json` (drops the helper's prompt), and `usage.json` (numbers only, for the Usage window) |
@@ -76,7 +76,7 @@ input (see below), the assistant's text, which session started which helper, and
 (tokens used, model memory size, and how many times history was squeezed into a summary).
 
 Pleni also reads a few settings from your environment: `PLENI_PORT`, `PLENI_HOME`,
-`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `SystemRoot` (to find Windows PowerShell by full
+`CLAUDE_CONFIG_DIR`, `PLENI_CLAUDE_ROOTS`, `CODEX_HOME`, `GROK_HOME`, `SystemRoot` (to find Windows PowerShell by full
 path), `APPDATA` and `LOCALAPPDATA` (Windows), `XDG_CONFIG_HOME` (Linux), and `PATH` (to find `gh`, `claude`, or
 `codex` when Live GitHub status, the repo picker, or Send is used).
 
@@ -97,8 +97,9 @@ Always:
   orchestrator.
 - In the **Tasks** view and **Task Inspector**: mailbox task ids, states, priorities, worker run
   status and models, and task files (`assignment.md`, `status.md`, `questions.md`, `handoff.md`).
-- In the **Usage** window: token totals (today and the last 7 days) and Codex's 5-hour and weekly
-  plan limits.
+- In the **Usage** window: token totals (today and the last 7 days, with Claude Code's Ultra plan
+  and Console API credit folders counted separately, plus USD cost totals from `cost-state` on API
+  credit folders) and Codex's 5-hour and weekly plan limits.
 
 Only when `content` is `snippets` (the default):
 

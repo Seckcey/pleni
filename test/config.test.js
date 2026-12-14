@@ -75,11 +75,12 @@ test('cleanSettings keeps good values', () => {
     groupBy: 'none',
     mapDensity: 'compact',
     toolTiles: true,
+    watchOnly: true,
     window: { activeMinutes: 15, recentHours: 48, staleMinutes: 60 },
     showReviewers: true,
     modelTiers: { senior: ['opus'], junior: [] },
     sources: {
-      claude: { enabled: false, root },
+      claude: { enabled: false, root, roots: [{ path: path.resolve(os.tmpdir(), 'claude-api'), label: 'Console (API credits)', billing: 'api' }] },
       claudeDesktop: { enabled: true, root: null },
       codex: { enabled: true, root: null },
       grok: { enabled: true, root: null },
@@ -284,7 +285,7 @@ test('cleanSettings drops unknown keys', () => {
   assert.deepEqual(Object.keys(settings.window), ['activeMinutes', 'recentHours', 'staleMinutes']);
   assert.deepEqual(Object.keys(settings.modelTiers), ['senior', 'junior']);
   assert.deepEqual(Object.keys(settings.sources), ['claude', 'claudeDesktop', 'codex', 'grok', 'antigravity', 'mailbox']);
-  assert.deepEqual(settings.sources.claude, { enabled: true, root: null });
+  assert.deepEqual(settings.sources.claude, { enabled: true, root: null, roots: null });
   assert.deepEqual(settings.sources.mailbox, { enabled: true, root: null });
   assert.deepEqual(settings.remote, { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] });
   assert.deepEqual(settings.people, { you: { label: 'Ada' } });
@@ -298,6 +299,7 @@ test('cleanSettings replaces wrong types with defaults', () => {
     groupBy: ['project'],
     mapDensity: ['compact'],
     toolTiles: 'yes',
+    watchOnly: 'yes',
     window: 'soon',
     showReviewers: 'yes',
     modelTiers: 'opus',
@@ -307,6 +309,8 @@ test('cleanSettings replaces wrong types with defaults', () => {
     remote: { hosts: 'box', tailscaleUsers: null },
   });
   assert.deepEqual(settings, DEFAULTS);
+  assert.equal(cleanSettings({ watchOnly: true }).watchOnly, true);
+  assert.equal(cleanSettings({ watchOnly: false }).watchOnly, false);
 });
 
 test('cleanSettings cleans lists: lower case, no repeats, no blanks, capped', () => {
@@ -444,6 +448,7 @@ test('configDir uses this computer when called with no arguments', () => {
 test('resolveRoots uses platform defaults', () => {
   assert.deepEqual(resolveRoots(DEFAULTS, {}, 'linux', '/home/ada'), {
     claude: '/home/ada/.claude',
+    claudeExtra: [{ path: '/home/ada/.claude-api', label: 'Console (API credits)', billing: 'api' }],
     claudeDesktop: '/home/ada/.config/Claude',
     codex: '/home/ada/.codex',
     grok: '/home/ada/.grok',
@@ -452,6 +457,7 @@ test('resolveRoots uses platform defaults', () => {
   });
   assert.deepEqual(resolveRoots(DEFAULTS, {}, 'darwin', '/Users/ada'), {
     claude: '/Users/ada/.claude',
+    claudeExtra: [{ path: '/Users/ada/.claude-api', label: 'Console (API credits)', billing: 'api' }],
     claudeDesktop: '/Users/ada/Library/Application Support/Claude',
     codex: '/Users/ada/.codex',
     grok: '/Users/ada/.grok',
@@ -460,6 +466,7 @@ test('resolveRoots uses platform defaults', () => {
   });
   assert.deepEqual(resolveRoots(DEFAULTS, { APPDATA: 'C:\\Users\\ada\\AppData\\Roaming' }, 'win32', 'C:\\Users\\ada'), {
     claude: 'C:\\Users\\ada\\.claude',
+    claudeExtra: [{ path: 'C:\\Users\\ada\\.claude-api', label: 'Console (API credits)', billing: 'api' }],
     claudeDesktop: 'C:\\Users\\ada\\AppData\\Roaming\\Claude',
     codex: 'C:\\Users\\ada\\.codex',
     grok: 'C:\\Users\\ada\\.grok',
@@ -496,6 +503,7 @@ test('resolveRoots prefers roots from settings', () => {
   const env = { CLAUDE_CONFIG_DIR: '/opt/claude', CODEX_HOME: '/opt/codex' };
   assert.deepEqual(resolveRoots(settings, env, 'linux', '/home/ada'), {
     claude: '/data/claude',
+    claudeExtra: [{ path: '/home/ada/.claude-api', label: 'Console (API credits)', billing: 'api' }],
     claudeDesktop: '/data/desktop',
     codex: '/opt/codex',
     grok: '/home/ada/.grok',
@@ -503,6 +511,57 @@ test('resolveRoots prefers roots from settings', () => {
     mailbox: '/data/mailbox',
   });
   assert.deepEqual(resolveRoots(null, {}, 'linux', '/home/ada').mailbox, null);
+});
+
+test('sources.claude.roots cleans configurable list of third/additional roots and deduplicates against primary', () => {
+  const r1 = path.resolve(os.tmpdir(), 'claude-api');
+  const r2 = path.resolve(os.tmpdir(), 'claude-client');
+  const cleaned = cleanSettings({
+    sources: {
+      claude: {
+        enabled: true,
+        root: null,
+        roots: [
+          r1,
+          { path: ` ${r2} `, label: '  Client API  ', billing: 'api' },
+          { path: r1, label: 'duplicate' },
+          { path: 'relative/path', label: 'bad' },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(cleaned.sources.claude.roots, [
+    { path: r1, label: null, billing: 'api' },
+    { path: r2, label: 'Client API', billing: 'api' },
+  ]);
+
+  const resolved = resolveRoots(
+    {
+      sources: {
+        claude: {
+          enabled: true,
+          root: '/home/ada/.claude',
+          roots: [
+            { path: '/home/ada/.claude-api', label: null, billing: 'api' },
+            { path: '/home/ada/.claude-team', label: 'Team Console', billing: 'api' },
+            { path: '/home/ada/.claude', label: 'Same as primary', billing: 'plan' },
+          ],
+        },
+      },
+    },
+    {},
+    'linux',
+    '/home/ada',
+  );
+  assert.deepEqual(resolved.claudeExtra, [
+    { path: '/home/ada/.claude-api', label: 'Console (API credits)', billing: 'api' },
+    { path: '/home/ada/.claude-team', label: 'Team Console', billing: 'api' },
+  ]);
+
+  // If CLAUDE_CONFIG_DIR itself points at ~/.claude-api, automatic claudeExtra skips duplicating it.
+  const sameEnv = resolveRoots(DEFAULTS, { CLAUDE_CONFIG_DIR: 'C:\\Users\\ada\\.claude-api' }, 'win32', 'C:\\Users\\ada');
+  assert.equal(sameEnv.claude, 'C:\\Users\\ada\\.claude-api');
+  assert.deepEqual(sameEnv.claudeExtra, []);
 });
 
 test('saveSettings writes atomically and loadSettings reads it back', (t) => {

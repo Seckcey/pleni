@@ -136,6 +136,51 @@ test('Claude Code: the Claude Desktop folder is read when it has the same layout
   assert.equal((await off.usage.read()).tools.claude.today.input, 0);
 });
 
+test('Claude Code: Console (API credits) roots keep their token and cost totals separate from Ultra plan', async (t) => {
+  const { dir, roots, usage } = setup(t);
+  const apiDir = path.join(dir, 'claude-api');
+  const missingAuto = path.join(dir, 'claude-missing-auto');
+  roots.claudeExtra = [
+    { path: apiDir, label: 'Console (API credits)', billing: 'api' },
+    { path: missingAuto, label: 'Missing Auto', billing: 'api' },
+  ];
+  fs.mkdirSync(apiDir, { recursive: true });
+
+  // Ultra plan session in ~/.claude/projects
+  put(path.join(roots.claude, 'projects', '-home-ada-app', '11111111-1111-4111-8111-111111111111.jsonl'), [
+    claudeLine({ id: 'ultra_1', when: iso(10, 9), input: 100, output: 40, read: 500, write: 10 }),
+  ]);
+
+  // Console API session spanning yesterday ($0.15) and today ($0.425 cumulative -> $0.275 today)
+  put(path.join(apiDir, 'projects', '-home-ada-milepost', '22222222-2222-4222-8222-222222222222.jsonl'), [
+    claudeLine({ id: 'api_yest', when: iso(9, 14), model: 'claude-fable-5-2', input: 1000, output: 200, read: 3000, write: 100 }),
+    { type: 'cost-state', sessionId: '22222222-2222-4222-8222-222222222222', totalCostUSD: 0.15 },
+    claudeLine({ id: 'api_today', when: iso(10, 11), model: 'claude-fable-5-2', input: 2000, output: 500, read: 6000, write: 300 }),
+    { type: 'cost-state', sessionId: '22222222-2222-4222-8222-222222222222', totalCostUSD: 0.425 },
+  ]);
+
+  const { tools } = await usage.read();
+  // Ultra plan totals exclude Console runs completely
+  assert.deepEqual(tools.claude.today, tokens(100, 40, 500, 10));
+  assert.deepEqual(tools.claude.week, tokens(100, 40, 500, 10));
+
+  // Separate account entries for Ultra plan and Console (API credits); missing automatic root omitted
+  assert.equal(Array.isArray(tools.claude.accounts), true);
+  assert.deepEqual(tools.claude.accounts.map((a) => a.label), ['Ultra plan', 'Console (API credits)']);
+  const [ultra, consoleAcc] = tools.claude.accounts;
+  assert.equal(ultra.billing, 'plan');
+  assert.deepEqual(ultra.today, tokens(100, 40, 500, 10));
+  assert.equal(ultra.costToday, null);
+  assert.equal(ultra.costWeek, null);
+
+  assert.equal(consoleAcc.billing, 'api');
+  assert.deepEqual(consoleAcc.today, tokens(2000, 500, 6000, 300));
+  assert.deepEqual(consoleAcc.week, tokens(3000, 700, 9000, 400));
+  assert.equal(consoleAcc.costToday, 0.275);
+  assert.equal(consoleAcc.costWeek, 0.425);
+  assert.equal(JSON.stringify(tools.claude).includes('SECRET-WORDS'), false, 'usage never keeps session text');
+});
+
 test('days are the computer\'s local days, taken from each record\'s own time', async (t) => {
   const { roots, usage } = setup(t);
   const file = path.join(roots.claude, 'projects', 'p', 'dddddddd-1111-2222-3333-444455556666.jsonl');

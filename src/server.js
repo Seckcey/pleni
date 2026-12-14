@@ -945,7 +945,7 @@ async function postAnswering(app, req, res, host, who) {
   if (!ANSWER_KEY.test(key) || typeof body.on !== 'boolean') return sendError(req, res, 400, MESSAGES.badAnswering);
   const node = (app.store.snapshot()?.nodes ?? []).find((n) => n.key === key);
   if (!node) return sendError(req, res, 404, MESSAGES.goneAnswering);
-  if (node.kind !== 'session') return sendError(req, res, 400, MESSAGES.badAnswering);
+  if (node.kind !== 'session' || node.readOnly === true) return sendError(req, res, 400, MESSAGES.badAnswering);
   const next = structuredClone(state.settings);
   const own = { ...(next.people[key] ?? {}) };
   if (body.on) own.answer = true;

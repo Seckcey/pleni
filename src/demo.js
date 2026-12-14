@@ -389,11 +389,22 @@ export function demoUsage(now = Date.now()) {
     const { date, ...today } = days[days.length - 1];
     return { on: true, today, week, days, atLeast: false, limits, error: null, counted };
   };
+  const claude = tool('claude', null);
+  claude.accounts = [{
+    label: 'Ultra plan',
+    billing: 'plan',
+    today: claude.today,
+    week: claude.week,
+    days: claude.days,
+    atLeast: false,
+    costToday: null,
+    costWeek: null,
+  }];
   const DAY = 24 * 60 * MIN;
   return {
     at: now,
     tools: {
-      claude: tool('claude', null),
+      claude,
       codex: tool('codex', {
         at: now - 9 * MIN,
         from: 'files',

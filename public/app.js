@@ -9,8 +9,8 @@ const POLL_MS = 2500;
 const QUIET_MS = 5 * 60 * 1000; // a session stays on the Working map this long after it was last active
 const ANNOUNCE_MS = 15000; // screen readers hear the count summary at most this often
 const FEED_PAGE = 150;
-const FL_DETAILED = { W: 248, H: 118, GX: 76, GY: 18, PAD: 36 };
-const FL_COMPACT = { W: 184, H: 62, GX: 42, GY: 8, PAD: 24 };
+const FL_DETAILED = { W: 256, H: 136, GX: 76, GY: 18, PAD: 36 };
+const FL_COMPACT = { W: 196, H: 76, GX: 42, GY: 8, PAD: 24 };
 const ZOOM_MIN = 0.3;
 const ZOOM_MAX = 1.6;
 const VIEWS = ['map', 'list', 'projects', 'activity', 'tasks', 'pulls', 'settings'];
@@ -23,7 +23,15 @@ const PLATFORM_WORDS = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', an
 // The tools whose sessions Pleni reads. Each one has a word above and a mark in ICONS.
 const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
 const KIND_WORDS = { person: 'Person', project: 'Project', tool: 'AI tool', session: 'Session', agent: 'Helper agent', reviewer: 'Automatic reviewer', relay: 'Relay' };
-const ENTRY_WORDS = { 'claude-desktop': 'Claude desktop app', 'claude-vscode': 'VS Code', cli: 'Terminal', 'sdk-cli': 'Agent SDK', 'relay worker': 'The mailbox relay' };
+const ENTRY_WORDS = {
+  'claude-desktop': 'Claude desktop app',
+  'claude-vscode': 'VS Code',
+  cli: 'Terminal',
+  'sdk-cli': 'Agent SDK',
+  'ephemeral cli': 'Background CLI (--ephemeral)',
+  'background cli': 'Background CLI',
+  'relay worker': 'The mailbox relay',
+};
 const PLACEMENT_WORDS = { manual: 'You chose this.', auto: 'Chosen automatically.' };
 const MOVE_PX = 6; // how far a pressed tile must travel before it is being moved, not clicked
 const PICK_WAIT_MS = 1000; // arrow keys change the Reports to menu one step at a time
@@ -49,12 +57,13 @@ const DEFAULTS = {
   content: 'snippets',
   groupBy: 'project',
   toolTiles: false,
+  watchOnly: false,
   mapDensity: 'detailed',
   window: { activeMinutes: 10, recentHours: 24, staleMinutes: 30 },
   showReviewers: false,
   modelTiers: { senior: ['opus', 'fable', 'astra'], junior: ['sonnet', 'haiku', 'sol', 'luna', 'mini'] },
   sources: {
-    claude: { enabled: true, root: null },
+    claude: { enabled: true, root: null, roots: null },
     claudeDesktop: { enabled: true, root: null },
     codex: { enabled: true, root: null },
     grok: { enabled: true, root: null },
@@ -83,6 +92,8 @@ const ICONS = {
   human: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   group: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
   repo: '<circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="8" r="2.2"/><circle cx="6" cy="18" r="2.2"/><path d="M6 8.2v7.6M18 10.2c0 4-3.5 5.3-9.8 5.6"/>',
+  spawn: '<path d="M6 5v6a3 3 0 0 0 3 3h9"/><path d="m14 10 4 4-4 4"/>',
+  focus: '<circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="2"/>',
   relay: '<path d="M4 8h13.5M14 4.5 17.5 8 14 11.5M20 16H6.5M10 12.5 6.5 16l3.5 3.5"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   popout: '<path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
@@ -103,6 +114,12 @@ const S = {
   aboutNow: null, // the same, from the newest answer
   mapMode: readStore('pleni.mapMode') === 'all' ? 'all' : 'working',
   mapDensity: readStore('pleni-density') === 'compact' ? 'compact' : 'detailed',
+  expandedQuiet: new Set(),
+  focusKey: null,
+  mapQuery: '',
+  handoffEdge: null,
+  unplacedOpen: false,
+  streamOpen: readStore('pleni.mapStream') === '1',
   fv: { x: 0, y: 0, k: 1, user: false, sig: '' },
   popout: null, // { kind: 'map' | 'list' | 'session', key } when this window is a pop-out (popoutFromHash)
   layout: null,
@@ -302,16 +319,40 @@ function dayLabel(ms) {
   return d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 }
 
-// Relative times ("5 min ago") change every minute while nothing else does. Markup is compared
-// without them, and when only they changed, their text is set in place instead, so the element
-// under the pointer or in focus stays the same element.
-const AGO_TEXT = /(<[^>]*\sdata-ago="[^"]*"[^>]*>)[^<]*/g;
-const shapeOf = (html) => (html.includes('data-ago="') ? html.replace(AGO_TEXT, '$1') : html);
+// Relative times ("5 min ago") and running durations ("14m") change every minute while nothing
+// else does. Markup is compared without them, and when only they changed, their text is set in
+// place instead, so the element under the pointer or in focus stays the same element.
+const AGO_TEXT = /(<[^>]*\sdata-(?:ago|elapsed)="[^"]*"[^>]*>)[^<]*/g;
+const shapeOf = (html) => (html.includes('data-ago="') || html.includes('data-elapsed="') ? html.replace(AGO_TEXT, '$1') : html);
+
+function elapsedWords(ms) {
+  if (!isTime(ms)) return '';
+  const mins = Math.floor(Math.max(0, serverNow() - ms) / 60000);
+  if (mins < 1) return '<1m';
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
+function stoppedLimitMs() {
+  const mins = S.set && S.set.info && S.set.info.settings && S.set.info.settings.alerts && Number.isFinite(S.set.info.settings.alerts.stoppedMinutes)
+    ? S.set.info.settings.alerts.stoppedMinutes
+    : DEFAULTS.alerts.stoppedMinutes;
+  return mins * 60 * 1000;
+}
 
 function refreshAgo(el) {
   for (const t of el.querySelectorAll('[data-ago]')) {
     const text = ago(Number(t.dataset.ago));
     if (t.textContent !== text) t.textContent = text;
+  }
+  const limit = stoppedLimitMs();
+  for (const t of el.querySelectorAll('[data-elapsed]')) {
+    const start = Number(t.dataset.elapsed);
+    const text = elapsedWords(start);
+    if (t.textContent !== text) t.textContent = text;
+    t.classList.toggle('slow', isTime(start) && serverNow() - start >= limit);
   }
 }
 
@@ -322,7 +363,7 @@ function setText(el, text) {
 // Repaint a region only when its markup changed, so clicks and focus are not lost to a refresh.
 // If something inside had focus, the matching new element gets it back.
 const painted = new WeakMap();
-const FOCUS_ATTRS = ['data-node', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-task-select', 'data-task-sel-all', 'data-task-sel-open', 'data-task-sel-clear', 'data-task-bulk-delete', 'data-copy-text', 'data-guide-show', 'data-guide-dismiss', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-gh-enable', 'data-pulls-reset', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
+const FOCUS_ATTRS = ['data-node', 'data-quiet-toggle', 'data-focus-node', 'data-focus-clear', 'data-search-clear', 'data-handoff-close', 'data-unplaced-toggle', 'data-unplaced-close', 'data-quick-move', 'data-stream-toggle', 'data-stream-close', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-task-select', 'data-task-sel-all', 'data-task-sel-open', 'data-task-sel-clear', 'data-task-bulk-delete', 'data-copy-text', 'data-guide-show', 'data-guide-dismiss', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-gh-enable', 'data-pulls-reset', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-full', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
 let restoringFocus = false;
 function setHtml(el, html) {
   if (!el) return false;
@@ -463,22 +504,46 @@ function indexSnapshot(snap) {
   const lit = new Set();
   for (const e of edges) if (e.active) lit.add(e.from).add(e.to);
   const counts = new Map();
+  const COUNT_KEYS = ['needs', 'working', 'ready', 'error', 'idle', 'done', 'total'];
   const tally = (n) => {
-    const c = { needs: 0, working: 0, ready: 0, error: 0, idle: 0, done: 0, total: 0 };
+    const c = { needs: 0, working: 0, ready: 0, error: 0, idle: 0, done: 0, total: 0, tokens: 0, costUsd: 0 };
     for (const k of kids.get(n.key) || []) {
       const kc = tally(k);
-      for (const s of Object.keys(c)) c[s] += kc[s];
+      for (const s of COUNT_KEYS) c[s] += kc[s];
+      c.tokens += kc.tokens;
+      c.costUsd += kc.costUsd;
       if (isSession(k)) {
         c.total++;
         if (Object.hasOwn(c, k.status) && k.status !== 'total') c[k.status]++;
         if (k.needs) c.needs++;
+        if (k.tokens && Number.isFinite(k.tokens.total)) c.tokens += k.tokens.total;
+        if (Number.isFinite(k.costUsd) && k.costUsd > 0) c.costUsd += k.costUsd;
       }
     }
     counts.set(n.key, c);
     return c;
   };
   roots.forEach(tally);
-  return { nodes, byKey, kids, roots, edges, edgeBy, lit, counts };
+  // Count repeated runs on the same feature branch/worktree slice under the same parent.
+  const retries = new Map();
+  for (const list of kids.values()) {
+    const groups = new Map();
+    for (const k of list) {
+      if (!isSession(k)) continue;
+      if (k.kind !== 'agent' && !HEADLESS_ENTRIES.has(k.entrypoint)) continue;
+      const slice = bareBranch(k.subtitle);
+      if (!slice || slice.length < 3) continue;
+      let g = groups.get(slice);
+      if (!g) groups.set(slice, (g = []));
+      g.push(k);
+    }
+    for (const [slice, g] of groups) {
+      if (g.length < 2) continue;
+      g.sort((a, b) => (a.startedAt || a.lastAt || 0) - (b.startedAt || b.lastAt || 0));
+      g.forEach((item, idx) => retries.set(item.key, { round: idx + 1, count: g.length, slice }));
+    }
+  }
+  return { nodes, byKey, kids, roots, edges, edgeBy, lit, counts, retries };
 }
 
 // The parent to hang a node under, or null. A broken or looping parent chain makes it a root.
@@ -540,6 +605,39 @@ function projectLabel(name) {
   return n ? titleOf(n) : name;
 }
 
+function isExtraClaude(n) {
+  return Boolean(n && n.platform === 'claude' && (n.billing === 'api' || (n.accountLabel && n.accountLabel !== 'Ultra plan')));
+}
+
+function shortAccount(n) {
+  if (!isExtraClaude(n)) return '';
+  return n.accountLabel === 'Console (API credits)' ? 'Console' : (n.accountLabel || 'Console');
+}
+
+function formatUsd(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '';
+  if (value < 0.01) return `$${value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`;
+  return `$${value.toFixed(2)}`;
+}
+
+function sessionTokensShort(n) {
+  const t = n && n.tokens;
+  const hasTok = t && typeof t === 'object' && (t.total > 0 || t.cacheRead > 0);
+  const tok = hasTok ? `${tokenWords(t.total > 0 ? t.total : t.cacheRead)} tok` : '';
+  const cost = n && n.billing === 'api' ? formatUsd(n.costUsd) : '';
+  return [tok, cost].filter(Boolean).join(' · ');
+}
+
+function sessionTokensFull(t) {
+  if (!t || typeof t !== 'object' || (!(t.total > 0) && !(t.cacheRead > 0))) return '';
+  const bits = [];
+  if (t.input > 0) bits.push(`sent ${tokenWords(t.input)}`);
+  if (t.output > 0) bits.push(`written back ${tokenWords(t.output)}`);
+  if (t.cacheWrite > 0) bits.push(`saved to memory ${tokenWords(t.cacheWrite)}`);
+  if (t.cacheRead > 0) bits.push(`read again from memory ${tokenWords(t.cacheRead)}`);
+  return bits.length ? `${tokenCount(t.total, false)} (${bits.join(' · ')})` : tokenCount(t.total, false);
+}
+
 function rankLine(n) {
   if (n.kind === 'person') return [n.rank, n.subtitle].filter(Boolean).join(' · ') || 'Your sessions';
   if (n.kind === 'project') return [n.rank, n.subtitle].filter(Boolean).join(' · ') || 'Project';
@@ -547,7 +645,8 @@ function rankLine(n) {
   if (isRelay(n)) return ['Relay', n.subtitle].filter(Boolean).join(' · ');
   // A session under a project tile does not need its folder said again.
   const folder = underProject(n) ? null : n.projectLabel;
-  return [n.rank, PLATFORM_WORDS[n.platform], folder, n.subtitle].filter(Boolean).join(' · ');
+  const acct = isExtraClaude(n) ? (n.accountLabel || 'Console (API credits)') : null;
+  return [n.rank, PLATFORM_WORDS[n.platform], acct, folder, n.subtitle].filter(Boolean).join(' · ');
 }
 
 function underProject(n) {
@@ -997,9 +1096,10 @@ function usageLimitsHtml(key, name, t, now) {
 function usageTokensHtml(t) {
   if (t.error) return `<p class="note bad">${esc(t.error)}</p>`;
   if (t.counted === false) return '';
-  const part = (label, v) => {
+  const part = (label, v, cost) => {
     const x = v && typeof v === 'object' ? v : {};
-    const line = `<p class="u-line"><b>${label}:</b> ${esc(tokenCount(x.total, t.atLeast === true))}</p>`;
+    const usd = formatUsd(cost);
+    const line = `<p class="u-line"><b>${label}:</b> ${esc(tokenCount(x.total, t.atLeast === true))}${usd ? ` · <span class="u-cost">${esc(usd)}</span>` : ''}</p>`;
     if (!(x.total > 0) && !(x.cacheRead > 0)) return line;
     // A part that is zero is left out: Codex, for one, never reports what it saved to memory.
     const bits = [`Sent ${tokenWords(x.input)}`, `written back ${tokenWords(x.output)}`];
@@ -1008,13 +1108,22 @@ function usageTokensHtml(t) {
     return `${line}<p class="u-split">${bits.join(' · ')}</p>`;
   };
   const cut = t.atLeast === true ? '<p class="u-split">Pleni stopped reading early, so these numbers are at least this much.</p>' : '';
-  return `<div class="u-tokens">${part('Today', t.today)}${part('Last 7 days', t.week)}${cut}</div>`;
+  return `<div class="u-tokens">${part('Today', t.today, t.costToday)}${part('Last 7 days', t.week, t.costWeek)}${cut}</div>`;
 }
 
-function usageCardHtml(key, name, t, now) {
-  const plan = t.limits && typeof t.limits.plan === 'string' && /^[\w -]{1,24}$/.test(t.limits.plan) ? ` <span class="u-plan">${esc(cap(t.limits.plan))} plan</span>` : '';
+function usageCardHtml(key, name, t, now, badgeOverride = '') {
+  const planText = badgeOverride || (t.limits && typeof t.limits.plan === 'string' && /^[\w -]{1,24}$/.test(t.limits.plan) ? `${cap(t.limits.plan)} plan` : '');
+  const plan = planText ? ` <span class="u-plan">${esc(planText)}</span>` : '';
   return `<section class="u-card" aria-labelledby="usage-h-${key}"><h3 class="u-name" id="usage-h-${key}"><span class="mark mk-${key}" aria-hidden="true">${svgIcon(ICONS[key])}</span>${esc(name)}${plan}</h3>` +
     `${usageLimitsHtml(key, name, t, now)}${usageTokensHtml(t)}</section>`;
+}
+
+function claudeApiUsageCardHtml(acc, idx) {
+  const hid = `usage-h-claude-api-${idx}`;
+  const label = acc.label || 'Console (API credits)';
+  return `<section class="u-card" aria-labelledby="${hid}"><h3 class="u-name" id="${hid}"><span class="mark mk-claude" aria-hidden="true">${svgIcon(ICONS.claude)}</span>Claude Code <span class="u-plan">${esc(label)}</span></h3>` +
+    '<div class="u-limits"><p>Pay-per-token API runs. Counted apart from your Ultra plan limits.</p></div>' +
+    `${usageTokensHtml(acc)}</section>`;
 }
 
 function usageHtml() {
@@ -1025,7 +1134,10 @@ function usageHtml() {
   const cards = [];
   for (const [key, name] of USAGE_TOOLS) {
     const t = own(tools, key);
-    if (t && typeof t === 'object' && t.on === true) cards.push(usageCardHtml(key, name, t, now));
+    if (!t || typeof t !== 'object' || t.on !== true) continue;
+    const apiAccounts = key === 'claude' && Array.isArray(t.accounts) ? t.accounts.filter((a) => a && a.billing === 'api') : [];
+    cards.push(usageCardHtml(key, name, t, now, apiAccounts.length ? 'Ultra plan' : ''));
+    apiAccounts.forEach((acc, i) => cards.push(claudeApiUsageCardHtml(acc, i)));
   }
   const stale = USAGE.error ? `<p class="note bad">Pleni could not refresh these numbers. ${esc(USAGE.error)} It will try again in a minute.</p>` : '';
   const none = cards.length ? '' : '<p class="empty">Every AI tool is turned off in Settings, under Sources, so there is nothing to count.</p>';
@@ -1113,8 +1225,10 @@ $('#usage').addEventListener('click', (ev) => {
 });
 
 // ---------- full screen ----------
-// The map alone fills the screen, with its legend and buttons. Where the browser has no full-screen
-// mode (an iPhone), it fills the browser window instead. Esc, F or the button leaves it.
+// The map canvas alone fills the whole monitor, with its legend, zoom buttons and an Esc note.
+// Where the browser has no full-screen mode (an iPhone), it fills the window instead. Esc, F, F11 or the button leaves it.
+
+const fullDisplayQuery = matchMedia('(display-mode: fullscreen)');
 
 function mapFull() {
   return document.body.classList.contains('map-full');
@@ -1125,15 +1239,38 @@ function fullLabel() {
   return document.fullscreenEnabled ? 'Full screen' : 'Fill the window';
 }
 
+function updateFullHint(on) {
+  const hint = $('#map-full-hint');
+  if (!hint) return;
+  hint.hidden = !on;
+  if (!on) return;
+  const f11Only = !document.fullscreenElement && fullDisplayQuery.matches;
+  hint.innerHTML = f11Only
+    ? 'Press <kbd>Esc</kbd> or <kbd>F11</kbd> to exit full screen'
+    : 'Press <kbd>Esc</kbd> to exit full screen';
+}
+
 function setMapFull(on) {
   document.body.classList.toggle('map-full', on);
+  const label = fullLabel();
+  const exitTip = document.fullscreenEnabled ? 'Leave full screen' : 'Stop filling the window';
   const btn = $('[data-zoom="full"]');
   if (btn) {
-    btn.setAttribute('aria-label', fullLabel());
+    btn.setAttribute('aria-label', label);
     btn.setAttribute('aria-pressed', String(on));
-    btn.title = on ? (document.fullscreenEnabled ? 'Leave full screen' : 'Stop filling the window') : fullLabel();
+    btn.title = on ? exitTip : label;
     btn.innerHTML = svgIcon(on ? ICONS.fullExit : ICONS.full);
   }
+  const headBtn = $('[data-map-full]');
+  if (headBtn) {
+    headBtn.setAttribute('aria-pressed', String(on));
+    headBtn.title = on ? exitTip : 'Show the map on the whole screen';
+    headBtn.innerHTML = `${svgIcon(on ? ICONS.fullExit : ICONS.full)}${esc(label)}`;
+  }
+  updateFullHint(on);
+  requestAnimationFrame(() => {
+    if (S.view === 'map' && S.layout && !S.fv.user && fitView()) S.fv.sig = S.layoutSig;
+  });
 }
 
 function toggleFull() {
@@ -1156,14 +1293,60 @@ function leaveFull() {
 // the page sees, so an open side panel stays open until the next Esc.
 document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && mapFull()) setMapFull(false);
+  else if (mapFull()) updateFullHint(true);
 });
 
+// Pressing F11 on the map (including a popped-out map window) also expands the canvas to fill the monitor.
+fullDisplayQuery.addEventListener('change', (ev) => {
+  if (ev.matches) {
+    if (S.view === 'map' && !mapFull()) setMapFull(true);
+    else if (mapFull()) updateFullHint(true);
+  } else if (mapFull() && !document.fullscreenElement) {
+    setMapFull(false);
+  }
+});
+
+let slashShortcutAt = 0;
 document.addEventListener('keydown', (ev) => {
-  // The side panel's own Esc runs first and marks the event; only a second Esc leaves full screen.
-  // Esc while carrying a tile only puts the tile back.
-  if (ev.key === 'Escape' && !ev.defaultPrevented && !S.drawer && !USAGE.open && !DISPATCH.open && mapFull() && !$('#map-canvas').classList.contains('moving')) {
-    ev.preventDefault();
-    toggleFull();
+  const typing = ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA' || ev.target.tagName === 'SELECT' || ev.target.isContentEditable);
+  // Press / on the Map view to focus the map search box.
+  if (ev.key === '/' && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !typing && S.view === 'map' && !S.drawer && !USAGE.open && !DISPATCH.open && !$('#task-dialog')?.open && !$('#folder-dialog')?.open) {
+    const box = $('#map-search');
+    if (box && box.offsetParent !== null) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      slashShortcutAt = Date.now();
+      box.focus();
+      box.select();
+      return;
+    }
+  }
+  if (ev.key === 'Escape' && !ev.defaultPrevented && !S.drawer && !USAGE.open && !DISPATCH.open && !$('#task-dialog')?.open && !$('#folder-dialog')?.open && !$('#map-canvas').classList.contains('moving')) {
+    if (S.view === 'map' && S.unplacedOpen) {
+      ev.preventDefault();
+      S.unplacedOpen = false;
+      renderMap();
+      return;
+    }
+    if (S.view === 'map' && S.handoffEdge) {
+      ev.preventDefault();
+      setHandoffEdge(null);
+      return;
+    }
+    if (S.view === 'map' && S.mapQuery) {
+      ev.preventDefault();
+      setMapQuery('');
+      return;
+    }
+    if (S.view === 'map' && S.focusKey) {
+      ev.preventDefault();
+      setMapFocus(null);
+      return;
+    }
+    if (mapFull()) {
+      ev.preventDefault();
+      toggleFull();
+    }
   }
 });
 
@@ -1176,7 +1359,7 @@ function render() {
   renderNotices();
   renderVersion();
   renderSignIn();
-  $('#nav-tasks').hidden = !(S.snap && (Array.isArray(S.snap.tasks) || canDispatchTask()));
+  $('#nav-tasks').hidden = watchOnlyOn() || !(S.snap && (Array.isArray(S.snap.tasks) || canDispatchTask()));
   $('#nav-pulls').hidden = !repoGroups().length && !(S.snap && Array.isArray(S.snap.projects) && S.snap.projects.length > 0);
   const asking = (S.snap && S.snap.counts && S.snap.counts.needs) || 0;
   document.title = `${asking ? `(${asking}) ` : ''}${pageName()} · Pleni`;
@@ -1465,9 +1648,11 @@ function welcomeHtml() {
 // ---------------------------------------------------------------------------------------------
 
 // Working mode keeps the person, sessions that are busy, waiting, failing, carrying a hand-off or
-// active in the last 5 minutes, and everything above them.
-function workingSet(ix) {
+// active in the last 5 minutes, and everything above them. Parents expanded via "+N quiet" also
+// include their direct quiet children; matching search hits are included too.
+function workingSet(ix, hits = null) {
   const keep = new Set();
+  const baseKeep = new Set();
   const now = serverNow();
   const live = (n) =>
     n.needs || n.status === 'working' || n.status === 'ready' || n.status === 'error' || ix.lit.has(n.key) || (isTime(n.lastAt) && now - n.lastAt < QUIET_MS);
@@ -1475,17 +1660,130 @@ function workingSet(ix) {
   // and always while the AI tools button is on, with a tile for each AI tool.
   const tools = toolTilesOn();
   const relayNews = (n) => isRelay(n) && (tools || n.status === 'error' || ix.lit.has(n.key));
-  const visit = (n) => {
+  const visit = (n, forceShow) => {
+    const expandKids = S.expandedQuiet.has(n.key);
     let any = false;
-    for (const k of ix.kids.get(n.key) || []) any = visit(k) || any;
-    if (any || n.kind === 'person' || n.kind === 'tool' || (isSession(n) && live(n)) || relayNews(n)) {
-      keep.add(n.key);
-      return true;
+    let anyBase = false;
+    for (const k of ix.kids.get(n.key) || []) {
+      const res = visit(k, expandKids);
+      if (res.shown) any = true;
+      if (res.base) anyBase = true;
     }
-    return false;
+    const selfBase = anyBase || n.kind === 'person' || n.kind === 'tool' || (isSession(n) && live(n)) || relayNews(n);
+    if (selfBase) baseKeep.add(n.key);
+    const hit = !!(hits && hits.has(n.key));
+    const selfShown = selfBase || any || forceShow || hit;
+    if (selfShown) keep.add(n.key);
+    return { shown: selfShown, base: selfBase };
   };
-  ix.roots.forEach(visit);
-  return keep;
+  ix.roots.forEach((r) => visit(r, false));
+  return { keep, baseKeep };
+}
+
+// Nodes belonging to a focused tile's chain: the tile, its ancestors up to the root, and all descendants.
+function focusChainSet(ix, key) {
+  if (!key || !ix.byKey.has(key)) return null;
+  const set = new Set();
+  const anc = new Set();
+  for (let cur = key; cur && !anc.has(cur); cur = treeParent(ix.byKey.get(cur), ix.byKey)) {
+    anc.add(cur);
+    set.add(cur);
+  }
+  const down = (k) => {
+    set.add(k);
+    for (const child of ix.kids.get(k) || []) down(child.key);
+  };
+  down(key);
+  return { set, anc };
+}
+
+function matchesMapQuery(n, q) {
+  if (!q) return false;
+  const from = spawnerInfo(n);
+  const fields = [
+    titleOf(n), n.rank, PLATFORM_WORDS[n.platform], n.project, n.projectLabel, n.github,
+    n.subtitle, n.model, n.modelLabel, STATUS_WORDS[statusOf(n)], from ? from.text : '',
+    n.lastText, n.activity && n.activity.tool, n.activity && n.activity.detail,
+  ];
+  for (const f of fields) {
+    if (f && String(f).toLowerCase().includes(q)) return true;
+  }
+  return false;
+}
+
+function mapSearchHits(ix) {
+  const q = S.mapQuery.trim().toLowerCase();
+  if (!q) return null;
+  const hits = new Set();
+  for (const n of ix.nodes) {
+    if (matchesMapQuery(n, q)) hits.add(n.key);
+  }
+  return hits;
+}
+
+function quietButtonHtml(p, L, ix, baseKeep) {
+  if (S.mapMode === 'all') return '';
+  const n = p.n;
+  const compact = mapDensityNow() === 'compact';
+  const left = f1(p.x + L.fl.W - (compact ? 6 : 10));
+  const top = f1(p.y - (compact ? 8 : 10));
+  const cls = compact ? 'tile-quiet compact' : 'tile-quiet';
+  const hidden = L.quiet.get(n.key) || 0;
+  if (hidden > 0) {
+    return `<button type="button" class="${cls}" data-quiet-toggle="${esc(n.key)}" aria-pressed="false" style="left:${left}px;top:${top}px" title="${esc(`Show ${plural(hidden, 'quiet helper', 'quiet helpers')} under ${titleOf(n)}`)}">+${hidden} quiet</button>`;
+  }
+  if (S.expandedQuiet.has(n.key) && baseKeep) {
+    const kids = ix.kids.get(n.key) || [];
+    const quietCount = kids.filter((k) => !baseKeep.has(k.key)).length;
+    if (quietCount > 0) {
+      return `<button type="button" class="${cls} expanded" data-quiet-toggle="${esc(n.key)}" aria-pressed="true" style="left:${left}px;top:${top}px" title="${esc(`Hide ${plural(quietCount, 'quiet helper', 'quiet helpers')} under ${titleOf(n)}`)}">Hide ${quietCount} quiet</button>`;
+    }
+  }
+  return '';
+}
+
+function mapFocusBarHtml(ix, hits) {
+  const parts = [];
+  if (S.focusKey && ix.byKey.has(S.focusKey)) {
+    parts.push(`<span>Focusing on <b>${esc(titleOf(ix.byKey.get(S.focusKey)))}</b></span><button type="button" class="pill-btn" data-focus-clear>Show full map</button>`);
+  }
+  const q = S.mapQuery.trim();
+  if (q) {
+    const count = hits ? hits.size : 0;
+    const msg = count ? `${plural(count, 'match', 'matches')} for "${q}"` : `No matches for "${q}"`;
+    parts.push(`<span>${esc(msg)}</span><button type="button" class="pill-btn" data-search-clear>Clear</button>`);
+  }
+  return parts.join('');
+}
+
+function toggleQuietExpand(key) {
+  if (!key) return;
+  if (S.expandedQuiet.has(key)) S.expandedQuiet.delete(key);
+  else S.expandedQuiet.add(key);
+  if (!S.fv.user) S.fv.sig = '';
+  renderMap();
+}
+
+function setMapFocus(key) {
+  const next = key && S.index && S.index.byKey.has(key) ? key : null;
+  S.focusKey = next;
+  S.fv.user = false;
+  S.fv.sig = '';
+  if (next && S.view !== 'map') {
+    if (!S.popout) location.hash = '#/';
+    setView('map', false);
+  }
+  if (next && S.drawer && !popoutSession()) closeDrawer();
+  renderMap();
+}
+
+function setMapQuery(value) {
+  const next = String(value || '');
+  S.mapQuery = next;
+  const input = $('#map-search');
+  if (input && input.value !== next) input.value = next;
+  if (!S.fv.user) S.fv.sig = '';
+  if (S.view === 'map') renderMap();
 }
 
 function mapDensityNow() {
@@ -1591,6 +1889,73 @@ function packets(d, cls) {
     .join('');
 }
 
+function edgeTipText(from, to, edge) {
+  const lines = [`${keyName(from)} → ${keyName(to)}`];
+  if (edge) {
+    const downAt = toTime(edge.lastDown);
+    if (edge.downLabel || downAt) {
+      lines.push(`Work handed down: ${edge.downLabel || 'Started work'}${downAt ? ` (${ago(downAt)})` : ''}`);
+    }
+    const upAt = toTime(edge.lastUp);
+    if (edge.upLabel || upAt) {
+      lines.push(`Report coming up: ${edge.upLabel || 'Reported back'}${upAt ? ` (${ago(upAt)})` : ''}`);
+    }
+  }
+  lines.push('Click for hand-off details');
+  return lines.join('\n');
+}
+
+function edgeHitPath(from, to, d, edge) {
+  const sel = S.handoffEdge && S.handoffEdge.from === from && S.handoffEdge.to === to;
+  return `<path class="e-hit${sel ? ' selected' : ''}" data-edge-from="${esc(from)}" data-edge-to="${esc(to)}" d="${d}"><title>${esc(edgeTipText(from, to, edge))}</title></path>`;
+}
+
+function setHandoffEdge(edge) {
+  if (!edge || !edge.from || !edge.to) S.handoffEdge = null;
+  else if (S.handoffEdge && S.handoffEdge.from === edge.from && S.handoffEdge.to === edge.to) S.handoffEdge = null;
+  else S.handoffEdge = { from: edge.from, to: edge.to };
+  if (S.view === 'map') renderMap();
+}
+
+function handoffPopHtml(ix) {
+  const sel = S.handoffEdge;
+  if (!sel || !ix.byKey.has(sel.from) || !ix.byKey.has(sel.to)) return '';
+  const edge = ix.edgeBy.get(`${sel.from}\n${sel.to}`) || ix.edgeBy.get(`${sel.to}\n${sel.from}`) || null;
+  const fromBtn = `<button type="button" class="name" data-node="${esc(sel.from)}">${esc(keyName(sel.from))}</button>`;
+  const toBtn = `<button type="button" class="name" data-node="${esc(sel.to)}">${esc(keyName(sel.to))}</button>`;
+  const blocks = [];
+  if (edge) {
+    const downAt = toTime(edge.lastDown);
+    if (edge.downLabel || downAt) {
+      blocks.push(`<div class="handoff-row down">${downAt ? agoHtml(downAt) : ''}<span class="k">↓ Handed down</span>${esc(edge.downLabel || 'Started work')}</div>`);
+    }
+    const upAt = toTime(edge.lastUp);
+    if (edge.upLabel || upAt) {
+      blocks.push(`<div class="handoff-row up">${upAt ? agoHtml(upAt) : ''}<span class="k">↑ Reported back</span>${esc(edge.upLabel || 'Finished and reported back')}</div>`);
+    }
+  }
+  const evs = (S.snap && Array.isArray(S.snap.events) ? S.snap.events : [])
+    .filter((ev) => ev && ((ev.from === sel.from && ev.to === sel.to) || (ev.from === sel.to && ev.to === sel.from)))
+    .slice(0, 6);
+  const history = evs.length
+    ? `<ul class="handoff-list">${evs
+        .map((ev) => {
+          const isUp = ev.kind === 'report' || ev.from === sel.to;
+          const label = isUp ? `↑ ${keyName(ev.from)} → ${keyName(ev.to)}` : `↓ ${keyName(ev.from)} → ${keyName(ev.to)}`;
+          return `<li><div class="h-meta"><span class="${isUp ? 'h-up' : 'h-down'}">${esc(label)}</span>${agoHtml(ev.at)}</div>${esc(ev.text || ev.kind || 'Hand-off')}</li>`;
+        })
+        .join('')}</ul>`
+    : '';
+  const emptyNote = !blocks.length && !history
+    ? '<p class="handoff-empty">No hand-offs recorded between these two tiles yet. This line shows who started whom.</p>'
+    : '';
+  return (
+    `<div class="handoff-head"><div class="handoff-pair">${fromBtn}<span class="ar" aria-hidden="true">→</span>${toBtn}</div>` +
+    `<button type="button" class="icon-btn" data-handoff-close aria-label="Close hand-off details">${svgIcon(ICONS.close)}</button></div>` +
+    `${blocks.join('')}${history}${emptyNote}`
+  );
+}
+
 // Glowing line plus packets for each direction that is moving; returns how many are moving.
 function flowWires(out, active, down, up) {
   let moving = 0;
@@ -1655,8 +2020,62 @@ function titleMatchesSlice(title, slice) {
   return normTitle.includes(` ${words} `);
 }
 
+const HEADLESS_ENTRIES = new Set(['codex_exec', 'sdk-cli', 'ephemeral cli', 'background cli', 'relay worker']);
+
+function spawnerInfo(n) {
+  if (!isSession(n)) return null;
+  if (n.spawnedBy) {
+    const live = S.index && S.index.byKey.get(n.spawnedBy);
+    const name = live ? titleOf(live) : (n.spawnedByTitle || keyName(n.spawnedBy));
+    const offChain = Boolean(n.parent && n.parent !== n.spawnedBy);
+    return {
+      key: n.spawnedBy,
+      name,
+      text: `Started by ${name}`,
+      compactText: `From ${name}`,
+      tip: offChain ? `Started by ${name} (now under ${bossName(n.parent)})` : `Started by ${name}`,
+      offChain,
+      unknown: false,
+      direct: false,
+    };
+  }
+  if (n.kind !== 'session' || HEADLESS_ENTRIES.has(n.entrypoint)) {
+    return {
+      key: null,
+      name: '',
+      text: 'Started by unknown session',
+      compactText: 'Starter unknown',
+      tip: 'Pleni could not tell which session started this worker. Drag it onto its lead to place it.',
+      offChain: false,
+      unknown: true,
+      direct: false,
+    };
+  }
+  const who = bossName('you');
+  return {
+    key: 'you',
+    name: who,
+    text: `Started by ${who}`,
+    compactText: `From ${who}`,
+    tip: `Started directly by ${who}`,
+    offChain: false,
+    unknown: false,
+    direct: true,
+  };
+}
+
+function spawnerTileHtml(from, compact) {
+  if (!from) return '';
+  const cls = ['tile-from'];
+  if (from.offChain) cls.push('off-chain');
+  else if (from.unknown) cls.push('unknown');
+  else if (from.direct) cls.push('direct');
+  return `<span class="${cls.join(' ')}" title="${esc(from.tip)}">${svgIcon(ICONS.spawn)}<span class="tile-from-name">${esc(compact ? from.compactText : from.text)}</span></span>`;
+}
+
 function matchBoss(n, b, projects) {
   if (!isSession(n) || !b || b.key === n.key) return null;
+  if (n.spawnedBy && b.key === n.spawnedBy) return 'spawner';
   if (b.kind === 'project') {
     if (b.project && n.project && b.project.toLowerCase() === n.project.toLowerCase()) return 'project';
     if (Array.isArray(projects) && Array.isArray(n.projectIds) && projects.some((p) => p.name === b.project && n.projectIds.includes(p.id))) {
@@ -1700,7 +2119,111 @@ function sessionRepoInfo(n) {
 
 // The time is left out of the tile's name and given as its description instead, so the name and
 // markup stay the same as the minutes pass and the time can be updated in place.
-function tileHtml(p, L, ix, i) {
+function elapsedBadgeHtml(n) {
+  if (!isSession(n) || n.status !== 'working' || !isTime(n.startedAt)) return '';
+  if (n.kind !== 'agent' && !HEADLESS_ENTRIES.has(n.entrypoint)) return '';
+  const diff = Math.max(0, serverNow() - n.startedAt);
+  const slow = diff >= stoppedLimitMs();
+  const words = elapsedWords(n.startedAt);
+  const tip = slow ? `Working for ${words} — longer than usual` : `Working for ${words}`;
+  return `<span class="tile-run${slow ? ' slow' : ''}" data-elapsed="${esc(n.startedAt)}" title="${esc(tip)}">${esc(words)}</span>`;
+}
+
+function retryBadgeHtml(n, ix, compact = false) {
+  const r = ix && ix.retries && ix.retries.get(n.key);
+  if (!r || r.count < 2) return '';
+  const text = compact ? `×${r.count}` : `${r.round}/${r.count} runs`;
+  return `<span class="tile-badge retry" title="${esc(`Run ${r.round} of ${r.count} on ${r.slice} under this lead`)}">${esc(text)}</span>`;
+}
+
+function conflictBadgeHtml(n, compact = false) {
+  const list = Array.isArray(n.conflicts) ? n.conflicts : [];
+  if (!list.length) return '';
+  const names = list.map(keyName).join(', ');
+  const text = compact ? 'Conflict' : 'Same folder';
+  return `<span class="tile-badge conflict" title="${esc(`Working in the same folder as ${names}`)}">${text}</span>`;
+}
+
+function unplacedWorkers(ix) {
+  if (!ix) return [];
+  const projects = S.snap && Array.isArray(S.snap.projects) ? S.snap.projects : [];
+  const rankScore = { spawner: 4, branch: 3, project: 2 };
+  const out = [];
+  for (const n of ix.nodes) {
+    if (!isSession(n) || n.placement === 'manual') continue;
+    const from = spawnerInfo(n);
+    if (!from || (!from.unknown && !from.offChain)) continue;
+    const below = belowKeys(ix, n.key);
+    let best = null;
+    let bestScore = null;
+    for (const b of ix.nodes) {
+      if (b.key === n.key || b.key === n.parent || below.has(b.key)) continue;
+      if (!isSession(b) && b.kind !== 'project') continue;
+      const m = matchBoss(n, b, projects);
+      if (!m) continue;
+      const tier = m === 'project' && b.kind === 'project' ? 1 : (rankScore[m] || 1);
+      const score = [tier, b.status === 'working' ? 1 : 0, b.lastAt || 0];
+      if (!bestScore || score[0] > bestScore[0] || (score[0] === bestScore[0] && (score[1] > bestScore[1] || (score[1] === bestScore[1] && score[2] > bestScore[2])))) {
+        best = b;
+        bestScore = score;
+      }
+    }
+    out.push({ node: n, from, suggestion: best });
+  }
+  out.sort((a, b) => (b.node.status === 'working') - (a.node.status === 'working') || (b.node.lastAt || 0) - (a.node.lastAt || 0));
+  return out;
+}
+
+function unplacedTrayHtml(items) {
+  if (!S.unplacedOpen || !items.length) return '';
+  const canMoveNow = canControl() && !(S.snap && S.snap.demo === true);
+  const rows = items.map(({ node: n, from, suggestion }) => {
+    const repo = sessionRepoInfo(n);
+    const meta = [repo ? (repo.branch ? `${repo.short} · ${repo.branch}` : repo.short) : '', from.text].filter(Boolean).join(' · ');
+    const moveBtn = canMoveNow && suggestion
+      ? `<button type="button" class="btn primary" data-quick-move="${esc(n.key)}" data-quick-boss="${esc(suggestion.key)}">Move under ${esc(titleOf(suggestion))}</button>`
+      : '';
+    return (
+      `<li class="unplaced-item"><div class="unplaced-top">${markHtml(n, 'small')}<button type="button" class="name" data-node="${esc(n.key)}">${esc(titleOf(n))}</button></div>` +
+      `<div class="unplaced-sub">${esc(meta)}</div>` +
+      `<div class="unplaced-acts">${moveBtn}<button type="button" class="btn" data-node="${esc(n.key)}">Open</button></div></li>`
+    );
+  });
+  return (
+    `<div class="unplaced-head"><h3>${esc(plural(items.length, 'unplaced worker', 'unplaced workers'))}</h3>` +
+    `<button type="button" class="icon-btn" data-unplaced-close aria-label="Close unplaced workers">${svgIcon(ICONS.close)}</button></div>` +
+    `<ul class="unplaced-list">${rows.join('')}</ul>`
+  );
+}
+
+function rollupTip(c) {
+  const parts = [`Spawned ${plural(c.total, 'helper', 'helpers')}`];
+  const states = [];
+  if (c.working) states.push(`${c.working} working`);
+  if (c.needs) states.push(needYou(c.needs));
+  if (c.error) states.push(plural(c.error, 'error', 'errors'));
+  if (c.ready) states.push(`${c.ready} finished`);
+  if (c.done) states.push(`${c.done} done`);
+  if (states.length) parts.push(states.join(', '));
+  if (c.tokens > 0) parts.push(`${tokensText(c.tokens)} tokens combined`);
+  const usd = formatUsd(c.costUsd);
+  if (usd) parts.push(usd);
+  return parts.join(' · ');
+}
+
+function parentRollupBadgeHtml(n, ix) {
+  if (!isSession(n) || !ix) return '';
+  const c = ix.counts.get(n.key);
+  if (!c || !c.total) return '';
+  const text = c.working
+    ? `${plural(c.total, 'helper', 'helpers')} · ${c.working} working`
+    : c.error
+      ? `${plural(c.total, 'helper', 'helpers')} · ${plural(c.error, 'error', 'errors')}`
+      : plural(c.total, 'helper', 'helpers');
+  return `<span class="tile-rollup${c.working ? ' busy' : ''}" title="${esc(rollupTip(c))}">${esc(text)}</span>`;
+}
+
+function tileHtml(p, L, ix, i, hits = null) {
   const n = p.n;
   const compact = mapDensityNow() === 'compact';
   const status = statusOf(n);
@@ -1710,9 +2233,12 @@ function tileHtml(p, L, ix, i) {
   if (lab) cls.push(`pf-${safeClass(lab)}`);
   if (status) cls.push(`st-${status}`);
   if (ix.lit.has(n.key)) cls.push('lit');
+  if (Array.isArray(n.conflicts) && n.conflicts.length) cls.push('has-conflict');
+  if (hits) cls.push(hits.has(n.key) ? 'hit-match' : 'dim-match');
   const title = titleOf(n);
   const rank = rankLine(n);
   const repo = sessionRepoInfo(n);
+  const from = spawnerInfo(n);
   const quiet = L.quiet.get(n.key) || 0;
   let body;
   let label;
@@ -1720,18 +2246,29 @@ function tileHtml(p, L, ix, i) {
   if (compact) {
     if (isSession(n)) {
       const model = modelText(n);
-      const shortModel = n.modelLabel || prettyModel(n.model) || '';
+      const extra = isExtraClaude(n);
+      const acct = extra ? shortAccount(n) : '';
+      const tokShort = extra ? sessionTokensShort(n) : '';
+      const shortModel = [n.modelLabel || prettyModel(n.model) || '', tokShort].filter(Boolean).join(' · ');
+      const metaTip = [model, tokShort].filter(Boolean).join(' · ');
       const words = STATUS_WORDS[status] || 'Unknown';
       const repoTip = repo ? (repo.branch ? `${repo.full} (${repo.branch})` : repo.full) : '';
       const repoHtml = repo
         ? `<span class="tile-repo" title="${esc(repoTip)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span>${repo.branch ? `<span class="tile-repo-branch">· ${esc(repo.branch)}</span>` : ''}</span>`
         : '<span class="tile-repo empty">No repo</span>';
+      const runHtml = elapsedBadgeHtml(n);
+      const retryHtml = retryBadgeHtml(n, ix, true);
+      const conflictHtml = conflictBadgeHtml(n, true);
       body =
         repoHtml +
+        spawnerTileHtml(from, true) +
         `<span class="tile-meta"><span class="pill">${esc(words)}</span>` +
-        (shortModel ? `<span class="tile-model" title="${esc(model)}">${esc(shortModel)}</span>` : '') +
+        runHtml +
+        (conflictHtml || retryHtml) +
+        (acct ? `<span class="tile-acct" title="${esc(n.accountLabel || 'Console (API credits)')}">${esc(acct)}</span>` : '') +
+        (shortModel ? `<span class="tile-model" title="${esc(metaTip)}">${esc(shortModel)}</span>` : '') +
         '</span>';
-      label = [title, rank, repo ? repo.full : '', words, model].filter(Boolean).join(', ');
+      label = [title, rank, repo ? repo.full : '', from ? from.text : '', words, conflictHtml ? 'Same folder warning' : '', metaTip].filter(Boolean).join(', ');
     } else if (isRelay(n)) {
       const c = ix.counts.get(n.key) || { total: 0 };
       const words = STATUS_WORDS[status] || 'Unknown';
@@ -1753,36 +2290,50 @@ function tileHtml(p, L, ix, i) {
       markHtml(n, 'small') +
       `<span class="tile-title" title="${esc(title)}">${esc(title)}</span>` +
       body +
-      (quiet ? `<span class="tile-quiet" aria-hidden="true">+${quiet} quiet</span>` : '') +
       '</button>'
     );
   }
   if (isSession(n)) {
     const model = modelText(n);
+    const extra = isExtraClaude(n);
+    const acct = extra ? shortAccount(n) : '';
+    const tokShort = extra ? sessionTokensShort(n) : '';
+    const metaModel = extra ? [model, tokShort].filter(Boolean).join(' · ') : model;
     const d = doing(n);
     const timeId = `tile-ago-${i}`;
     const when = agoHtml(n.lastAt, ` class="tile-ago" id="${timeId}"`);
     if (when) described = ` aria-describedby="${timeId}"`;
     const tileRank = [n.rank, PLATFORM_WORDS[n.platform]].filter(Boolean).join(' · ') || rank;
+    const rollupHtml = parentRollupBadgeHtml(n, ix);
+    const rankMarkup =
+      `<span class="tile-rank">${esc(tileRank)}` +
+      (acct ? ` <span class="tile-acct" title="${esc(n.accountLabel || 'Console (API credits)')}">${esc(acct)}</span>` : '') +
+      `${rollupHtml}</span>`;
     const repoTip = repo ? (repo.branch ? `${repo.full} (${repo.branch})` : repo.full) : '';
     const repoHtml = repo
       ? `<span class="tile-repo" title="${esc(repoTip)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.display)}</span>${repo.branch ? `<span class="tile-repo-branch">· ${esc(repo.branch)}</span>` : ''}</span>`
       : '<span class="tile-repo empty">No repo folder</span>';
+    const runHtml = elapsedBadgeHtml(n);
+    const retryHtml = retryBadgeHtml(n, ix);
+    const conflictHtml = conflictBadgeHtml(n);
     body =
       repoHtml +
+      spawnerTileHtml(from, false) +
       `<span class="tile-meta"><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span>` +
-      `<span class="tile-model"${model ? ` title="${esc(model)}"` : ''}>${esc(model)}</span>${when || '<span class="tile-ago"></span>'}</span>` +
+      runHtml +
+      conflictHtml +
+      retryHtml +
+      `<span class="tile-model"${metaModel ? ` title="${esc(metaModel)}"` : ''}>${esc(metaModel)}</span>${when || '<span class="tile-ago"></span>'}</span>` +
       (d ? `<span class="tile-text">${doingHtml(d)}</span>` : '');
-    label = [title, tileRank, repo ? repo.full : '', STATUS_WORDS[status], model].filter(Boolean).join(', ');
+    label = [title, tileRank, acct, repo ? repo.full : '', from ? from.text : '', STATUS_WORDS[status], conflictHtml ? 'Same folder warning' : '', metaModel].filter(Boolean).join(', ');
     if (quiet) label += `, ${quiet} quiet not shown`;
     return (
       `<button type="button" class="${cls.join(' ')}" data-node="${esc(n.key)}" style="left:${f1(p.x)}px;top:${f1(p.y)}px" aria-label="${esc(label)}"${described}>` +
       (p.parent ? '<span class="hd l" aria-hidden="true"></span>' : '') +
       (p.kids ? '<span class="hd r" aria-hidden="true"></span>' : '') +
       markHtml(n) +
-      `<span class="tile-title">${esc(title)}</span><span class="tile-rank">${esc(tileRank)}</span>` +
+      `<span class="tile-title">${esc(title)}</span>${rankMarkup}` +
       body +
-      (quiet ? `<span class="tile-quiet" aria-hidden="true">+${quiet} quiet</span>` : '') +
       '</button>'
     );
   } else if (isRelay(n)) {
@@ -1806,7 +2357,6 @@ function tileHtml(p, L, ix, i) {
     markHtml(n) +
     `<span class="tile-title">${esc(title)}</span><span class="tile-rank">${esc(rank)}</span>` +
     body +
-    (quiet ? `<span class="tile-quiet" aria-hidden="true">+${quiet} quiet</span>` : '') +
     '</button>'
   );
 }
@@ -1819,14 +2369,14 @@ function flowsHtml(ix) {
       const at = toTime(e.lastDown);
       flows.push({
         at: at || 0,
-        html: `<li class="flow down" title="${esc(e.downLabel || '')}"><span class="ar" aria-hidden="true">↓</span><b>${esc(keyName(e.from))}</b> handed work to <b>${esc(keyName(e.to))}</b>${label(e.downLabel)}${at ? `, ${esc(clock(at))}` : ''}</li>`,
+        html: `<li class="flow down" title="${esc(e.downLabel || '')}"><button type="button" class="flow-btn" data-edge-from="${esc(e.from)}" data-edge-to="${esc(e.to)}"><span class="ar" aria-hidden="true">↓</span><b>${esc(keyName(e.from))}</b> handed work to <b>${esc(keyName(e.to))}</b>${label(e.downLabel)}${at ? `, ${esc(clock(at))}` : ''}</button></li>`,
       });
     }
     if (e.active === 'up' || e.active === 'both') {
       const at = toTime(e.lastUp);
       flows.push({
         at: at || 0,
-        html: `<li class="flow up" title="${esc(e.upLabel || '')}"><span class="ar" aria-hidden="true">↑</span><b>${esc(keyName(e.to))}</b> reported back to <b>${esc(keyName(e.from))}</b>${label(e.upLabel)}${at ? `, ${esc(clock(at))}` : ''}</li>`,
+        html: `<li class="flow up" title="${esc(e.upLabel || '')}"><button type="button" class="flow-btn" data-edge-from="${esc(e.from)}" data-edge-to="${esc(e.to)}"><span class="ar" aria-hidden="true">↑</span><b>${esc(keyName(e.to))}</b> reported back to <b>${esc(keyName(e.from))}</b>${label(e.upLabel)}${at ? `, ${esc(clock(at))}` : ''}</button></li>`,
       });
     }
   }
@@ -1858,7 +2408,7 @@ function relayAnyRunning() {
 }
 
 function guideHtml(where) {
-  if (guideDismissed() || S.popout) return '';
+  if (watchOnlyOn() || guideDismissed() || S.popout) return '';
   const hasProjects =
     (S.snap && Array.isArray(S.snap.projects) && S.snap.projects.length > 0) ||
     projectFolderEntries().length > 0;
@@ -1891,12 +2441,60 @@ function guideHtml(where) {
   );
 }
 
+function watchOnlyOn() {
+  return !!(S.snap && S.snap.watchOnly === true);
+}
+
+function toggleMapStream(next) {
+  S.streamOpen = typeof next === 'boolean' ? next : !S.streamOpen;
+  writeStore('pleni.mapStream', S.streamOpen ? '1' : '0');
+  if (!S.fv.user) S.fv.sig = '';
+  renderMap();
+}
+
+function mapStreamHtml(ix) {
+  if (!S.streamOpen || !ix) return '';
+  const workingCount = (S.snap && S.snap.counts && S.snap.counts.working) || 0;
+  const needsNodes = ix.nodes.filter((n) => isSession(n) && n.needs);
+  const needsHtml = needsNodes
+    .slice(0, 4)
+    .map((n) => `<div class="stream-needs"><b>Needs you:</b> <button type="button" class="name" data-node="${esc(n.key)}">${esc(titleOf(n))}</button>${n.needs.text ? ` — ${esc(n.needs.text)}` : ''}</div>`)
+    .join('');
+  const evs = feedEvents()
+    .filter((ev) => ev && (ev.kind === 'spawn' || ev.kind === 'report' || ev.kind === 'message' || ev.kind === 'error' || ev.kind === 'wake'))
+    .slice(0, 30);
+  const items = evs.map((ev) => {
+    const d = describeEvent(ev);
+    const arrow = { down: '↓', up: '↑', error: '!' }[d.dir] || '·';
+    const childKey = d.dir === 'up' ? d.from : d.to;
+    const child = childKey ? ix.byKey.get(childKey) : null;
+    const model = child && (child.modelLabel || prettyModel(child.model));
+    const who = `${nameHtml(d.from, d.fromName, true)} ${esc(d.verb)}${d.to || d.toName ? ' ' + nameHtml(d.to, d.toName) : ''}`;
+    return (
+      `<li class="stream-item dir-${d.dir || 'none'}">` +
+      `<div class="stream-top"><span class="stream-who"><span class="ar" aria-hidden="true">${arrow}</span>${who}${model ? `<span class="stream-model">${esc(model)}</span>` : ''}</span>` +
+      `${agoHtml(ev.at, ' class="stream-time"')}</div>` +
+      `${ev.text ? `<div class="stream-text">${esc(ev.text)}</div>` : ''}</li>`
+    );
+  });
+  const listHtml = items.length
+    ? `<ol class="stream-list">${items.join('')}</ol>`
+    : '<p class="stream-empty">No hand-offs yet. When a session starts a helper or gets a report back, it shows up here live.</p>';
+  return (
+    `<div class="stream-head"><h3>Live stream</h3>` +
+    `${workingCount ? `<span class="stream-count">${workingCount} working</span>` : ''}` +
+    `<button type="button" class="icon-btn" data-stream-close aria-label="Close live stream">${svgIcon(ICONS.close)}</button></div>` +
+    `<div class="stream-body">${needsHtml}${listHtml}</div>`
+  );
+}
+
 function renderMap() {
   const density = mapDensityNow();
   for (const b of $$('[data-map-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mapMode === S.mapMode));
   for (const b of $$('[data-map-density]')) b.setAttribute('aria-pressed', String(b.dataset.mapDensity === density));
   for (const b of $$('[data-tool-tiles]')) b.setAttribute('aria-pressed', String(toolTilesOn()));
-  for (const b of $$('[data-guide-show]')) b.hidden = !guideDismissed() || !!S.popout;
+  for (const b of $$('[data-stream-toggle]')) b.setAttribute('aria-pressed', String(S.streamOpen));
+  for (const b of $$('[data-guide-show]')) b.hidden = watchOnlyOn() || !guideDismissed() || !!S.popout;
   setHtml($('#map-guide'), guideHtml('map'));
   if (!S.snap) return;
   const ix = S.index;
@@ -1908,15 +2506,44 @@ function renderMap() {
   $('#map-body').hidden = empty;
   if (empty) return;
 
-  const keep = S.mapMode === 'all' ? null : workingSet(ix);
+  if (S.focusKey && !ix.byKey.has(S.focusKey)) S.focusKey = null;
+  const hits = mapSearchHits(ix);
+  const work = S.mapMode === 'all' ? null : workingSet(ix, hits);
+  const focus = focusChainSet(ix, S.focusKey);
+  let keep = work ? work.keep : null;
+  if (focus) {
+    if (!keep) {
+      keep = focus.set;
+    } else {
+      const narrowed = new Set();
+      for (const k of focus.set) {
+        if (keep.has(k) || focus.anc.has(k)) narrowed.add(k);
+      }
+      // If none of the focused node's descendants are working, show its direct children so the chain feels alive.
+      const kids = ix.kids.get(S.focusKey) || [];
+      if (kids.length && !kids.some((c) => narrowed.has(c.key))) {
+        for (const c of kids) narrowed.add(c.key);
+      }
+      keep = narrowed;
+    }
+  }
   const L = layoutTree(ix, keep);
   S.layout = L;
+  const focusBar = $('#map-focus-bar');
+  const focusBarMarkup = mapFocusBarHtml(ix, hits);
+  if (focusBar) {
+    focusBar.hidden = !focusBarMarkup;
+    setHtml(focusBar, focusBarMarkup);
+  }
   const tiles = [];
   const wires = [];
   const treeLinks = new Set();
   let moving = 0;
+  let tileIdx = 0;
   for (const [key, p] of L.pos) {
-    tiles.push(tileHtml(p, L, ix, tiles.length));
+    tiles.push(tileHtml(p, L, ix, tileIdx++, hits));
+    const qBtn = quietButtonHtml(p, L, ix, work ? work.baseKeep : null);
+    if (qBtn) tiles.push(qBtn);
     if (!p.parent) continue;
     const pp = L.pos.get(p.parent);
     const d = roundPath(stepPoints(pp, p, 0));
@@ -1924,6 +2551,7 @@ function renderMap() {
     treeLinks.add(`${p.parent}\n${key}`);
     const e = ix.edgeBy.get(`${p.parent}\n${key}`);
     if (e) moving += flowWires(wires, e.active, d, () => roundPath(stepPoints(pp, p, 4).reverse()));
+    wires.push(edgeHitPath(p.parent, key, d, e));
   }
   for (const e of ix.edges) {
     if (e.kind === 'contains' || treeLinks.has(`${e.from}\n${e.to}`)) continue;
@@ -1933,6 +2561,7 @@ function renderMap() {
     const d = crossPath(a, b);
     wires.push(`<path class="e-cross" d="${d}"/>`);
     moving += flowWires(wires, e.active, d, () => crossPath(b, a));
+    wires.push(edgeHitPath(e.from, e.to, d, e));
   }
   const svg = $('#map-wires');
   svg.setAttribute('width', L.w);
@@ -1941,6 +2570,34 @@ function renderMap() {
   setHtml(svg, wires.join(''));
   setHtml($('#map-nodes'), tiles.join(''));
   setHtml($('#flows'), flowsHtml(ix));
+  const handoffEl = $('#handoff-pop');
+  if (handoffEl) {
+    const hHtml = handoffPopHtml(ix);
+    if (!hHtml) S.handoffEdge = null;
+    handoffEl.hidden = !hHtml;
+    setHtml(handoffEl, hHtml);
+  }
+  const unplaced = unplacedWorkers(ix);
+  const unplacedBtn = $('#map-unplaced-btn');
+  if (unplacedBtn) {
+    unplacedBtn.hidden = unplaced.length === 0;
+    unplacedBtn.setAttribute('aria-pressed', String(S.unplacedOpen && unplaced.length > 0));
+    unplacedBtn.title = 'Workers whose starter is unknown or different from their place on the map';
+    if (unplaced.length) setText(unplacedBtn, `${unplaced.length} unplaced`);
+  }
+  const unplacedTray = $('#unplaced-tray');
+  if (unplacedTray) {
+    if (!unplaced.length) S.unplacedOpen = false;
+    const uHtml = unplacedTrayHtml(unplaced);
+    unplacedTray.hidden = !uHtml;
+    setHtml(unplacedTray, uHtml);
+  }
+  const streamEl = $('#map-stream');
+  if (streamEl) {
+    const sHtml = mapStreamHtml(ix);
+    streamEl.hidden = !sHtml;
+    setHtml(streamEl, sHtml);
+  }
 
   const onlyPeople = [...L.pos.values()].every((p) => !canMove(p.n));
   const emptyBox = $('#map-empty');
@@ -2028,7 +2685,9 @@ function fitView() {
   const cv = $('#map-canvas');
   const L = S.layout;
   if (!cv || !L || !cv.clientWidth) return false;
-  const cw = cv.clientWidth;
+  const stream = $('#map-stream');
+  const streamPad = stream && !stream.hidden && stream.offsetWidth && cv.clientWidth > 680 ? stream.offsetWidth + 24 : 0;
+  const cw = Math.max(1, cv.clientWidth - streamPad);
   // The legend floats over the top of the map, so the tiles fit in the space below it.
   const legend = $('.map-legend', cv);
   const top = legend && legend.offsetHeight ? legend.offsetTop + legend.offsetHeight : 0;
@@ -2143,7 +2802,10 @@ function panBy(dx, dy) {
       else if (!bossOk(t.dataset.node)) t.classList.add('no-drop');
       else {
         const match = matchBoss(n, ix.byKey.get(t.dataset.node), S.snap && S.snap.projects);
-        if (match === 'branch') {
+        if (match === 'spawner') {
+          t.classList.add('drop-match', 'drop-match-branch');
+          t.dataset.match = 'Started it';
+        } else if (match === 'branch') {
           t.classList.add('drop-match', 'drop-match-branch');
           t.dataset.match = 'Same branch';
         } else if (match === 'project') {
@@ -2233,7 +2895,7 @@ function panBy(dx, dy) {
   });
 
   cv.addEventListener('pointerdown', (ev) => {
-    if ((ev.pointerType === 'mouse' && ev.button !== 0) || ev.target.closest('.map-ctrl, .map-empty')) return;
+    if ((ev.pointerType === 'mouse' && ev.button !== 0) || ev.target.closest('.map-ctrl, .map-empty, .map-focus-bar, .tile-quiet, .handoff-pop, .unplaced-tray, .map-stream')) return;
     down.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
     if (down.size === 1) holdTile(ev);
     else {
@@ -2396,14 +3058,18 @@ function sessionRows(ix) {
 function rowHtml(n, depth) {
   const status = statusOf(n);
   const d = doing(n);
+  const from = spawnerInfo(n);
+  const subParts = [rankLine(n)];
+  if (from && !from.direct) subParts.push(from.text);
+  const rowModel = isExtraClaude(n) ? [modelText(n), sessionTokensShort(n)].filter(Boolean).join(' · ') : modelText(n);
   return (
     `<tr class="${status ? `st-${status}` : ''}">` +
     `<td><div class="who" style="--depth:${depth}">${markHtml(n, 'small')}<span class="tx">` +
     `<button type="button" class="open" data-node="${esc(n.key)}">${esc(titleOf(n))}</button>` +
-    `<span class="sub">${esc(rankLine(n))}</span></span></div></td>` +
+    `<span class="sub">${esc(subParts.filter(Boolean).join(' · '))}</span></span></div></td>` +
     `<td><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span></td>` +
     `<td class="doing">${d ? `<span class="quiet">${esc(d.label)}:</span> ${doingHtml(d)}` : ''}</td>` +
-    `<td class="model">${esc(modelText(n))}</td>` +
+    `<td class="model">${esc(rowModel)}</td>` +
     `<td class="when">${agoHtml(n.lastAt)}</td></tr>`
   );
 }
@@ -3726,7 +4392,7 @@ function taskHtml(t) {
 }
 
 function canDispatchTask() {
-  return canControl() && !!S.snap && !(S.snap.demo === true);
+  return !watchOnlyOn() && canControl() && !!S.snap && !(S.snap.demo === true);
 }
 
 function tasksBarHtml(tasks) {
@@ -5233,7 +5899,7 @@ function pullHtml(repo, p, gh, branchSessions = []) {
   let mergeCtrl = '';
   let confirmBox = '';
   let whyLine = '';
-  if (gh.merge && isOpenPull(p)) {
+  if (!watchOnlyOn() && gh.merge && isOpenPull(p)) {
     if (S.gh.merging === id) {
       mergeCtrl = `<span class="quiet">Merging…</span>`;
     } else if (!p.canMerge || !COMMIT_ID.test(p.head || '')) {
@@ -5545,6 +6211,7 @@ function setInert(on) {
 }
 
 function openDrawer(key, opener) {
+  if (S.handoffEdge) S.handoffEdge = null;
   const prev = S.drawer;
   if (prev) leaveDrawer();
   needHostPlatform();
@@ -5594,8 +6261,10 @@ function drawerFrame(frame) {
   return (
     `<div class="dhead"><span class="mark" id="drawer-mark" aria-hidden="true"></span>` +
     '<div class="dtitles"><h2 id="drawer-title"></h2><p class="dsub" id="drawer-sub"></p></div>' +
+    (popoutSession() ? '' : `<button type="button" class="icon-btn" id="drawer-focus" data-focus-node="" aria-label="Focus this chain on the map" title="Focus this chain on the map">${svgIcon(ICONS.focus)}</button>`) +
     (S.popout ? '' : `<button type="button" class="icon-btn" data-popout="session" aria-label="Open in a window of its own" title="Open in a window of its own">${svgIcon(ICONS.popout)}</button>`) +
     `<button type="button" class="icon-btn" data-close aria-label="${popoutSession() ? 'Close this window' : 'Close the details'}">${svgIcon(ICONS.close)}</button></div>` +
+    '<nav class="dcrumb" id="drawer-crumb" aria-label="Chain of command" hidden></nav>' +
     '<div class="dstatus" id="drawer-status"></div>' +
     (frame === 'group'
       ? ''
@@ -5658,6 +6327,18 @@ function renderDrawerParts() {
   if ($('#drawer-title').textContent !== title) $('#drawer-title').textContent = title;
   const sub = n ? [rankLine(n), isSession(n) ? modelText(n) : ''].filter(Boolean).join(' · ') : '';
   if ($('#drawer-sub').textContent !== sub) $('#drawer-sub').textContent = sub;
+  const focusBtn = $('#drawer-focus');
+  if (focusBtn) {
+    const canFocus = !!n && n.kind !== 'person';
+    focusBtn.hidden = !canFocus;
+    if (canFocus) focusBtn.dataset.focusNode = n.key;
+  }
+  const crumbEl = $('#drawer-crumb');
+  if (crumbEl) {
+    const crumbHtml = drawerCrumbHtml(n);
+    crumbEl.hidden = !crumbHtml;
+    setHtml(crumbEl, crumbHtml);
+  }
   setHtml($('#drawer-status'), drawerStatusHtml(n));
   paintPlace(n, d);
   paintWatch(n);
@@ -5744,17 +6425,18 @@ function bossOptionsHtml(n) {
     const place = [PLATFORM_WORDS[b.platform], b.project ? projectLabel(b.project) : ''].filter(Boolean).join(', ');
     const branch = isFeatureBranch(b.subtitle) ? b.subtitle : '';
     const extra = [place, branch].filter(Boolean).join(' · ');
-    const tag = match === 'branch' && !branch ? 'same branch' : '';
+    const tag = match === 'spawner' ? 'started it' : match === 'branch' && !branch ? 'same branch' : '';
     const detail = [extra, tag].filter(Boolean).join(' · ');
     return detail ? `${title} (${detail})` : title;
   };
   const opt = (value, text) => `<option value="${esc(value)}"${value === choice ? ' selected' : ''}>${esc(text)}</option>`;
   const list = (items) => items.sort(byTitle).map((b) => opt(b.key, label(b))).join('');
+  const matchOrder = (k) => (k === 'spawner' ? 0 : k === 'branch' ? 1 : 2);
   const suggested = bosses
     .filter((b) => matches.has(b.key))
     .sort((a, b) =>
-      (matches.get(a.key) === 'branch' ? 0 : 1) - (matches.get(b.key) === 'branch' ? 0 : 1) ||
-      (a.kind === 'session' ? 0 : 1) - (b.kind === 'session' ? 0 : 1) ||
+      matchOrder(matches.get(a.key)) - matchOrder(matches.get(b.key)) ||
+      (a.kind === 'session' ? 0 : 1) - (b.kind === 'session' ? 1 : 0) ||
       byTitle(a, b))
     .map((b) => opt(b.key, label(b)))
     .join('');
@@ -5768,7 +6450,7 @@ function bossOptionsHtml(n) {
   return (
     opt('', 'Automatic') +
     opt('you', 'You / General') +
-    (suggested ? `<optgroup label="Suggested (same branch or project)">${suggested}</optgroup>` : '') +
+    (suggested ? `<optgroup label="Suggested (started it, same branch, or project)">${suggested}</optgroup>` : '') +
     projGroup +
     (otherOpts ? `<optgroup label="${suggested ? 'Other sessions' : 'Sessions'}">${otherOpts}</optgroup>` : '')
   );
@@ -5821,8 +6503,46 @@ function sessionEventHtml(e) {
   return `<li class="k-${kind}">${timeHtml(e.at, clock(e.at, true)) || '<span></span>'}<div><span class="k">${esc(label)}</span>${text ? `<div class="tx">${esc(text)}</div>` : ''}</div></li>`;
 }
 
+function drawerCrumbHtml(n) {
+  if (!n || !S.index) return '';
+  const chain = [];
+  const seen = new Set([n.key]);
+  for (let p = treeParent(n, S.index.byKey); p && !seen.has(p); p = treeParent(S.index.byKey.get(p), S.index.byKey)) {
+    seen.add(p);
+    const anc = S.index.byKey.get(p);
+    if (anc) chain.push(anc);
+  }
+  if (!chain.length) return '';
+  chain.reverse();
+  const sep = '<span class="sep" aria-hidden="true">›</span>';
+  const parts = chain.map((a) => `<button type="button" class="crumb" data-node="${esc(a.key)}">${esc(titleOf(a))}</button>`);
+  parts.push(`<span class="cur" aria-current="page">${esc(titleOf(n))}</span>`);
+  return parts.join(sep);
+}
+
+function spawnedHelpersHtml(n) {
+  if (!n || !S.index) return '';
+  const ix = S.index;
+  const kids = ix.kids.get(n.key) || [];
+  if (!kids.length) return '';
+  const c = ix.counts.get(n.key) || { total: kids.length, working: 0, needs: 0, error: 0, ready: 0, done: 0, tokens: 0, costUsd: 0 };
+  const rows = kids.map((k) => {
+    const st = statusOf(k);
+    const sub = ix.counts.get(k.key);
+    const nested = sub && sub.total ? ` <span class="quiet">(${plural(sub.total, 'helper', 'helpers')})</span>` : '';
+    const model = k.modelLabel || prettyModel(k.model) || '';
+    const right = st ? `<span class="pill st-${st}">${esc(STATUS_WORDS[st])}</span>` : '';
+    return `<li><button type="button" data-node="${esc(k.key)}">${markHtml(k, 'small')}<span class="t">${esc(titleOf(k))}${model ? ` <span class="quiet">· ${esc(model)}</span>` : ''}${nested}</span>${right}</button></li>`;
+  });
+  return `<h3>Spawned helpers (${c.total})</h3><p class="dhelpers-sum">${esc(rollupTip(c))}</p><ul class="kids">${rows.join('')}</ul>`;
+}
+
 function sessionNowHtml(n, d) {
   const out = [asksHtml(d.key)];
+  if (n && Array.isArray(n.conflicts) && n.conflicts.length) {
+    const others = n.conflicts.map((k) => `<button type="button" class="name" data-node="${esc(k)}">${esc(keyName(k))}</button>`).join(', ');
+    out.push(`<p class="dconflict"><b>Same folder warning:</b> Another session is actively working in this exact folder right now (${others}). They could overwrite each other's files.</p>`);
+  }
   const now = n ? doing(n) : null;
   if (now && n.needs) {
     const dismiss = `<button type="button" class="btn" data-dismiss="${esc(`${n.key}|needs`)}" data-at="${esc(needsAt(n))}" aria-label="${esc(`Dismiss: ${now.text}`)}">Dismiss</button>`;
@@ -5830,6 +6550,7 @@ function sessionNowHtml(n, d) {
   } else if (now) {
     out.push(`<p class="dnow"><b>${esc(now.label)}:</b> ${doingHtml(now)}</p>`);
   }
+  out.push(spawnedHelpersHtml(n));
   out.push(openHtml(n));
   out.push(newHtml(n, d));
   out.push(hideHtml(n));
@@ -5852,13 +6573,13 @@ function sessionNowHtml(n, d) {
 // (sub-agent) the session it works inside. A Codex helper is a thread of its own, so it opens
 // itself. Null when signed out, not on Windows, or in the demo.
 function openTarget(n) {
-  if (!n || !canControl() || (S.snap && S.snap.demo === true) || !isWin32() || !isSession(n)) return null;
+  if (watchOnlyOn() || !n || n.readOnly || !canControl() || (S.snap && S.snap.demo === true) || !isWin32() || !isSession(n)) return null;
   const id = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
   if (new RegExp(`^codex:${id}$`).test(n.key)) return n.kind === 'reviewer' ? null : { key: n.key, title: titleOf(n), helper: false };
   const m = new RegExp(`^(claude:${id})(/|$)`).exec(n.key);
   if (!m) return null;
   const top = m[1] === n.key ? n : S.index && S.index.byKey.get(m[1]);
-  return top ? { key: m[1], title: titleOf(top), helper: top !== n } : null;
+  return top && !top.readOnly ? { key: m[1], title: titleOf(top), helper: top !== n } : null;
 }
 
 function openHtml(n) {
@@ -5882,7 +6603,7 @@ const NEW_FROM = CHAT_KEY;
 const NEW_NAME = /^[A-Za-z0-9*][A-Za-z0-9 ._#+*,-]*$/;
 
 function canStartHere(n) {
-  return !!n && canControl() && !(S.snap && S.snap.demo === true) && isWin32() && isSession(n) && n.kind !== 'reviewer' && NEW_FROM.test(n.key);
+  return !watchOnlyOn() && !!n && canControl() && !(S.snap && S.snap.demo === true) && isWin32() && isSession(n) && n.kind !== 'reviewer' && NEW_FROM.test(n.key);
 }
 
 function newAgentName(a) {
@@ -6003,7 +6724,7 @@ const SEND_COUNT_FROM = 7000; // the count shows from here on
 const drafts = new Map(); // session key -> a message typed but not sent yet, kept while the page is open
 
 function canSend(n) {
-  return !!n && canControl() && !(S.snap && S.snap.demo === true) && isWin32() && n.kind === 'session' && CHAT_KEY.test(n.key);
+  return !watchOnlyOn() && !!n && !n.readOnly && canControl() && !(S.snap && S.snap.demo === true) && isWin32() && n.kind === 'session' && CHAT_KEY.test(n.key);
 }
 
 function newSendState(key) {
@@ -6318,7 +7039,7 @@ const ANSWER_FROM = /^claude:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const answeringNow = new Set(); // sessions whose switch is on its way to Pleni
 
 function canAnswerHere(n) {
-  return !!n && canControl() && !(S.snap && S.snap.demo === true) && !!(S.snap && S.snap.actions && S.snap.actions.answers) && n.kind === 'session' && ANSWER_FROM.test(n.key);
+  return !watchOnlyOn() && !!n && !n.readOnly && canControl() && !(S.snap && S.snap.demo === true) && !!(S.snap && S.snap.actions && S.snap.actions.answers) && n.kind === 'session' && ANSWER_FROM.test(n.key);
 }
 
 function paintAnswering(n) {
@@ -6543,7 +7264,24 @@ function detailsHtml(n) {
   };
   add('Kind', esc(KIND_WORDS[n.kind] || cap(n.kind)));
   add('Where', esc(PLATFORM_WORDS[n.platform] || ''));
+  add('Account', esc(n.accountLabel || ''));
   add('Opened from', esc(ENTRY_WORDS[n.entrypoint] || n.entrypoint || ''));
+  if (isSession(n)) {
+    const from = spawnerInfo(n);
+    if (from && n.spawnedBy) {
+      const live = S.index && S.index.byKey.has(n.spawnedBy);
+      add(
+        'Started by',
+        live
+          ? `<button type="button" class="name" data-node="${esc(n.spawnedBy)}">${esc(from.name)}</button>`
+          : `${esc(from.name)} <span class="quiet">(not on the map right now)</span>`,
+      );
+    } else if (from && from.unknown) {
+      add('Started by', '<span class="quiet">Unknown session</span>');
+    } else if (from) {
+      add('Started by', esc(cap(from.name)));
+    }
+  }
   add('Rank', esc(n.rank || ''));
   add('Role', esc(cap(n.role || '')));
   add('Project', esc(n.project ? projectLabel(n.project) : ''));
@@ -6562,12 +7300,20 @@ function detailsHtml(n) {
       add('Memory', esc(memoryWords(n.memory)));
       add('Squeezed', squeezedHtml(n.memory));
     }
+    if (n.tokens) add('Tokens used', esc(sessionTokensFull(n.tokens)));
+    if (n.billing === 'api' && typeof n.costUsd === 'number' && n.costUsd >= 0) {
+      add('API cost', esc(n.costUsd > 0 ? formatUsd(n.costUsd) : '$0.00'));
+    }
     add('Started', isTime(n.startedAt) ? timeHtml(n.startedAt, stamp(n.startedAt)) : '');
     add('Last active', isTime(n.lastAt) ? `${timeHtml(n.lastAt, stamp(n.lastAt))} (${agoHtml(n.lastAt)})` : '');
     add('Archived', n.archived ? 'Yes' : '');
   }
   add('Key', `<span class="mono">${esc(n.key)}</span>`);
-  const from = isRelay(n) || isWorkerKey(n.key) ? 'Read from the mailbox folder on this computer. Pleni never changes it.' : 'Read from the session files on this computer. Pleni never changes them.';
+  const from = isRelay(n) || isWorkerKey(n.key)
+    ? 'Read from the mailbox folder on this computer. Pleni never changes it.'
+    : n.readOnly
+      ? 'Read from an extra Claude Code folder on this computer (read-only). Pleni never opens or changes files there.'
+      : 'Read from the session files on this computer. Pleni never changes them.';
   const defaults = n.chosen && !(n.chosen.model && n.chosen.effort)
     ? "<p class=\"note\">Defaults: a worker gets its type's model, else the worker model in Settings &gt; Models, else the model of the session that started it. It gets its type's effort, else the effort of that session.</p>"
     : '';
@@ -8465,6 +9211,84 @@ function sourceRow(name, label, text, help) {
   );
 }
 
+function claudeExtraRow() {
+  const id = 's-src-claude-extra';
+  const help = 'Reads headless or API-credit Claude Code sessions from extra CLAUDE_CONFIG_DIR folders (such as .claude-api). Read-only: Pleni never writes there or reads login files.';
+  const raw = getPath(S.set.draft, 'sources.claude.roots', null);
+  const autoList = Array.isArray(S.set.info?.roots?.claudeExtra) ? S.set.info.roots.claudeExtra : [];
+  if (!Array.isArray(raw)) {
+    const autoText = autoList.length
+      ? autoList.map((e) => `Automatic: ${e.path} (${e.label || 'Console (API credits)'})`).join(' · ')
+      : 'Automatic: .claude-api in your home folder (Console (API credits))';
+    return (
+      `<div class="srow"><span class="lbl" id="${id}-lbl">Extra Claude Code folders</span><div class="src">` +
+      `<p class="note">${esc(autoText)}</p>` +
+      '<div class="roll-btns"><button type="button" class="btn" data-claude-root="add">Add another folder</button></div>' +
+      `</div>${helpHtml(id, help)}</div>`
+    );
+  }
+  const rows = raw.map((entry, i) => {
+    const item = entry && typeof entry === 'object' ? entry : { path: String(entry || ''), label: 'Console (API credits)', billing: 'api' };
+    const billing = item.billing === 'plan' ? 'plan' : 'api';
+    const pid = `${id}-path-${i}`;
+    const lid = `${id}-label-${i}`;
+    const bid = `${id}-billing-${i}`;
+    return (
+      `<div class="claude-extra-item">` +
+      `<label class="sr-only" for="${pid}">Extra Claude Code folder ${i + 1}</label>` +
+      `<input class="field" id="${pid}" type="text" data-claude-extra="${i}" data-field="path" data-kind="extra-root" value="${esc(item.path || '')}" placeholder="C:\\Users\\ada\\.claude-api or /home/ada/.claude-api" autocomplete="off" spellcheck="false">` +
+      `<div class="claude-extra-sub">` +
+      `<label class="sr-only" for="${lid}">Label for folder ${i + 1}</label>` +
+      `<input class="field" id="${lid}" type="text" data-claude-extra="${i}" data-field="label" value="${esc(item.label || '')}" maxlength="60" placeholder="Console (API credits)" autocomplete="off">` +
+      `<label class="sr-only" for="${bid}">Billing kind for folder ${i + 1}</label>` +
+      `<select class="field" id="${bid}" data-claude-extra="${i}" data-field="billing">` +
+      `<option value="api"${billing === 'api' ? ' selected' : ''}>API credits (separate total)</option>` +
+      `<option value="plan"${billing === 'plan' ? ' selected' : ''}>Ultra plan</option>` +
+      `</select>` +
+      `<button type="button" class="btn" data-claude-root="remove" data-index="${i}">Remove</button>` +
+      `</div></div>`
+    );
+  }).join('');
+  const empty = raw.length ? '' : '<p class="note">No extra Claude Code folders set.</p>';
+  const addBtn = raw.length < 10 ? '<button type="button" class="btn" data-claude-root="add">Add another folder</button>' : '';
+  return (
+    `<div class="srow"><span class="lbl" id="${id}-lbl">Extra Claude Code folders</span><div class="src claude-extra-list">` +
+    `${empty}${rows}` +
+    `<div class="roll-btns">${addBtn}<button type="button" class="btn" data-claude-root="auto">Use automatic (.claude-api)</button></div>` +
+    `</div>${helpHtml(id, help)}</div>`
+  );
+}
+
+function claudeRootAction(act, idx) {
+  const st = S.set;
+  if (!st || !st.draft) return;
+  if (!st.draft.sources) st.draft.sources = {};
+  if (!st.draft.sources.claude) st.draft.sources.claude = { enabled: true, root: null, roots: null };
+  if (act === 'auto') {
+    st.draft.sources.claude.roots = null;
+  } else if (act === 'add') {
+    if (!Array.isArray(st.draft.sources.claude.roots)) {
+      const autoList = Array.isArray(st.info?.roots?.claudeExtra) ? st.info.roots.claudeExtra : [];
+      st.draft.sources.claude.roots = autoList.map((e) => ({
+        path: e.path || '',
+        label: e.label || 'Console (API credits)',
+        billing: e.billing === 'plan' ? 'plan' : 'api',
+      }));
+    }
+    if (st.draft.sources.claude.roots.length < 10) {
+      st.draft.sources.claude.roots.push({ path: '', label: 'Console (API credits)', billing: 'api' });
+    }
+  } else if (act === 'remove' && Array.isArray(st.draft.sources.claude.roots)) {
+    st.draft.sources.claude.roots.splice(idx, 1);
+  }
+  st.msg = null;
+  renderSettingsForm();
+  if (act === 'add' && Array.isArray(st.draft.sources.claude.roots)) {
+    const last = st.draft.sources.claude.roots.length - 1;
+    $(`#s-src-claude-extra-path-${last}`)?.focus();
+  }
+}
+
 function peopleHtml() {
   const st = S.set;
   const people = st.draft.people && typeof st.draft.people === 'object' ? st.draft.people : {};
@@ -8656,7 +9480,7 @@ function renderSettingsForm() {
       ${numberRow('s-answer-wait', 'Hold a question for', 'answers.waitMinutes', 1, 60, 'Minutes. Then the session asks in its own window again.')}
     </section>`)}
     ${group('basics', 'Your name, how the page looks, and which sessions it shows.', `
-    <section class="panel" aria-labelledby="s-h-you" data-find="colors colours dark light mode titles military company folders"><h2 id="s-h-you">You and the map</h2>
+    <section class="panel" aria-labelledby="s-h-you" data-find="colors colours dark light mode titles military company folders watch read-only hide tasks chat merge relay"><h2 id="s-h-you">You and the map</h2>
       ${textRow('s-name', 'Your name', 'displayName', { help: 'Shown on the top tile of the map.', max: 40 })}
       <div class="srow"><label for="s-theme">Theme</label><div><select class="field" id="s-theme" data-local="theme" aria-describedby="s-theme-help">
         <option value="system"${theme === 'system' ? ' selected' : ''}>Match this computer</option>
@@ -8666,6 +9490,7 @@ function renderSettingsForm() {
       ${selectRow('s-titles', 'Rank words', 'titles', [['plain', 'Plain: Lead and Agent (plus Superintendent and Coordinator for those roles)'], ['military', 'Military: General, Colonel, Sergeant, Specialist, Private'], ['company', 'Company: Owner, Vice President, Manager, Supervisor, Worker']], 'The words used for ranks on the tiles.')}
       ${selectRow('s-group', 'Group sessions', 'groupBy', [['none', 'Not at all'], ['project', 'By project folder']], 'By project folder puts a folder tile between you and its sessions.')}
       ${checkRow('s-tooltiles', 'AI tool tiles', 'toolTiles', 'Show a tile for each AI tool, with its sessions under it', 'The AI tools button on the Map does the same. While it is on, sessions group by AI tool instead of by folder, and the relay stays on the map.')}
+      ${checkRow('s-watchonly', 'Watch-only mode', 'watchOnly', 'Hide Tasks, Dispatch, Chat, Open in PowerShell, New agent, Answer questions, and Merge buttons', 'Keeps Pleni focused on watching your sessions, their spawned helpers, and live hand-offs.')}
     </section>
     <section class="panel" aria-labelledby="s-h-show" data-find="snippets text privacy hours days time window old finished stuck idle reviewers"><h2 id="s-h-show">What the page shows</h2>
       <div class="srow" role="radiogroup" aria-labelledby="s-content-lbl" aria-describedby="s-content-help"><span class="lbl" id="s-content-lbl">Session text</span><div class="checks">
@@ -8709,8 +9534,9 @@ function renderSettingsForm() {
       <div id="models-claude" data-models="claude">${appModelsHtml('claude')}</div>
     </section>`)}
     ${group('sources', 'Which tools Pleni reads, and where their files are.', `
-    <section class="panel" aria-labelledby="s-h-where" data-find="folders paths sources read claude codex grok antigravity agy desktop"><h2 id="s-h-where">Where Pleni looks</h2>
-      ${sourceRow('claude', 'Claude Code', 'Read Claude Code sessions', 'Leave the folder empty to use CLAUDE_CONFIG_DIR, or the .claude folder in your home folder.')}
+    <section class="panel" aria-labelledby="s-h-where" data-find="folders paths sources read claude console api credits codex grok antigravity agy desktop"><h2 id="s-h-where">Where Pleni looks</h2>
+      ${sourceRow('claude', 'Claude Code', 'Read Claude Code sessions', 'Leave the folder empty to use CLAUDE_CONFIG_DIR, or the .claude folder in your home folder (labelled Ultra plan).')}
+      ${claudeExtraRow()}
       ${sourceRow('claudeDesktop', 'Claude desktop app', 'Read session names from the Claude desktop app', 'Gives desktop sessions the names you see in the app.')}
       ${sourceRow('codex', 'Codex', 'Read Codex threads', 'Leave the folder empty to use CODEX_HOME, or the .codex folder in your home folder.')}
       ${sourceRow('grok', 'Grok', 'Read Grok sessions', "Pleni reads Grok's session logs in this folder.")}
@@ -8930,6 +9756,16 @@ function onSettingsInput(el) {
     setPath(st.draft, el.dataset.orchCustom, el.value.trim());
     S.relay.orchMsg = null;
     paintOrchMsg();
+  } else if (el.dataset.claudeExtra !== undefined) {
+    clearFieldError(el);
+    const list = getPath(st.draft, 'sources.claude.roots', null);
+    const idx = Number(el.dataset.claudeExtra);
+    if (Array.isArray(list) && list[idx]) {
+      const f = el.dataset.field;
+      if (f === 'path') list[idx].path = el.value.trim();
+      else if (f === 'label') list[idx].label = el.value;
+      else if (f === 'billing') list[idx].billing = el.value === 'plan' ? 'plan' : 'api';
+    }
   } else if (el.dataset.path) {
     if (el.type === 'radio' && !el.checked) return;
     clearFieldError(el);
@@ -8999,6 +9835,11 @@ function settingsProblems(form) {
   for (const el of $$('input[data-kind="root"]', form)) {
     const v = el.value.trim();
     if (v && !FULL_PATH.test(v)) add(el, 'Type the full path of a folder, such as /home/ada/project or C:\\Users\\ada\\project. Or leave it empty.');
+  }
+  for (const el of $$('input[data-kind="extra-root"]', form)) {
+    const v = el.value.trim();
+    if (!v) add(el, 'Type the full path of a Claude Code folder, or remove this row.');
+    else if (!FULL_PATH.test(v)) add(el, 'Type the full path of a folder, such as /home/ada/.claude-api or C:\\Users\\ada\\.claude-api.');
   }
   for (const id of ['o-planner-model', 'o-coord-model']) {
     const { el, value } = readOrchModelControl(id, form);
@@ -9181,6 +10022,21 @@ $('#signin').addEventListener('submit', (ev) => {
 // clicks
 // ---------------------------------------------------------------------------------------------
 
+const mapSearchEl = $('#map-search');
+if (mapSearchEl) {
+  mapSearchEl.addEventListener('beforeinput', (ev) => {
+    if (ev.data === '/' && Date.now() - slashShortcutAt < 100) ev.preventDefault();
+  });
+  mapSearchEl.addEventListener('input', () => setMapQuery(mapSearchEl.value));
+  mapSearchEl.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      if (mapSearchEl.value) setMapQuery('');
+      mapSearchEl.blur();
+    }
+  });
+}
+
 document.addEventListener('change', (ev) => {
   const t = ev.target;
   if (t && t.hasAttribute && t.hasAttribute('data-task-select')) {
@@ -9229,6 +10085,15 @@ document.addEventListener('click', (ev) => {
       openInMain(link.getAttribute('href'));
       return;
     }
+  }
+  const edgeHit = ev.target.closest('[data-edge-from][data-edge-to]');
+  if (edgeHit) {
+    if (edgeHit.closest('#map-canvas') && S.dragUntil > Date.now()) return;
+    setHandoffEdge({ from: edgeHit.getAttribute('data-edge-from'), to: edgeHit.getAttribute('data-edge-to') });
+    return;
+  }
+  if (S.handoffEdge && !ev.target.closest('#handoff-pop') && S.dragUntil <= Date.now()) {
+    setHandoffEdge(null);
   }
   const el = ev.target.closest('button, a.skip');
   if (!el) return;
@@ -9290,6 +10155,26 @@ document.addEventListener('click', (ev) => {
   if (el.hasAttribute('data-dispatch-open')) return canDispatchTask() ? openDispatch(el, el.dataset.dispatchOpen || '') : undefined;
   if (el.hasAttribute('data-task-open')) return canControl() ? openTaskModal(el.dataset.taskOpen, el.dataset.taskBox || '', el, el.dataset.taskOpenTab || 'status.md') : undefined;
   if (el.id === 'theme-toggle') return toggleTheme();
+  if (el.hasAttribute('data-map-full')) return toggleFull();
+  if (el.dataset.quietToggle) return toggleQuietExpand(el.dataset.quietToggle);
+  if (el.dataset.focusNode) return setMapFocus(el.dataset.focusNode);
+  if (el.hasAttribute('data-focus-clear')) return setMapFocus(null);
+  if (el.hasAttribute('data-search-clear')) return setMapQuery('');
+  if (el.hasAttribute('data-handoff-close')) return setHandoffEdge(null);
+  if (el.hasAttribute('data-unplaced-toggle')) {
+    S.unplacedOpen = !S.unplacedOpen;
+    return renderMap();
+  }
+  if (el.hasAttribute('data-unplaced-close')) {
+    S.unplacedOpen = false;
+    return renderMap();
+  }
+  if (el.dataset.quickMove && el.dataset.quickBoss) {
+    moveNode(el.dataset.quickMove, el.dataset.quickBoss, 'drag');
+    return;
+  }
+  if (el.hasAttribute('data-stream-toggle')) return toggleMapStream();
+  if (el.hasAttribute('data-stream-close')) return toggleMapStream(false);
   if (el.dataset.zoom) return zoomButton(el.dataset.zoom);
   if (el.dataset.mapMode) return setMapMode(el.dataset.mapMode);
   if (el.dataset.mapDensity) return setMapDensity(el.dataset.mapDensity);
@@ -9351,6 +10236,7 @@ document.addEventListener('click', (ev) => {
   if (el.dataset.deviceOut) return signOutDevice(el.dataset.deviceOut);
   if (el.id === 's-signout') return signOutHere();
   if (el.dataset.modelsAct) return modelsAction(el.dataset.modelsApp, el.dataset.modelsAct);
+  if (el.dataset.claudeRoot) return claudeRootAction(el.dataset.claudeRoot, Number(el.dataset.index));
   if (el.id === 's-undo' && S.set && S.set.info) {
     S.set.draft = clone(S.set.info.settings);
     S.set.msg = { kind: 'ok', text: 'Your changes were undone.' };

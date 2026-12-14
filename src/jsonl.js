@@ -174,6 +174,86 @@ export function scanHead(file, maxBytes = 2 * MiB, predicate = null) {
   return found;
 }
 
+// Scans complete JSONL records in [start, end) in 1 MiB chunks without loading the whole range
+// into memory. When end falls inside a line, finishes that line so nothing is lost before a
+// JsonlTail that begins at end. When prefilter(buf) returns false, the line is skipped without
+// decoding UTF-8 or running JSON.parse.
+export function scanLines(file, { start = 0, end = Infinity, maxLineBytes = 8 * MiB, prefilter = null } = {}, onRecord = () => {}) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch {
+    return;
+  }
+  try {
+    const size = fs.fstatSync(fd).size;
+    let pos = Math.max(0, start);
+    const stop = Math.min(size, end);
+    if (pos >= stop) return;
+    let skipping = pos > 0 && readBytes(fd, pos - 1, 1)[0] !== NEWLINE;
+    let carry = [];
+    let carryBytes = 0;
+
+    const emit = (part) => {
+      const total = carryBytes + part.length;
+      const line = carryBytes ? Buffer.concat([...carry, part], total) : part;
+      carry = [];
+      carryBytes = 0;
+      if (total > maxLineBytes) return;
+      if (prefilter && !prefilter(line)) return;
+      const value = parseLine(line);
+      if (isRecord(value)) onRecord(value);
+    };
+
+    const hold = (rest) => {
+      if (skipping || rest.length === 0) return;
+      if (carryBytes + rest.length > maxLineBytes) {
+        carry = [];
+        carryBytes = 0;
+        skipping = true;
+        return;
+      }
+      carry.push(Buffer.from(rest));
+      carryBytes += rest.length;
+    };
+
+    while (pos < stop) {
+      const chunk = readBytes(fd, pos, Math.min(CHUNK_BYTES, stop - pos));
+      if (chunk.length === 0) break;
+      pos += chunk.length;
+      let i = 0;
+      let nl;
+      while ((nl = chunk.indexOf(NEWLINE, i)) !== -1) {
+        const part = chunk.subarray(i, nl);
+        i = nl + 1;
+        if (skipping) {
+          skipping = false;
+          continue;
+        }
+        emit(part);
+      }
+      hold(chunk.subarray(i));
+    }
+
+    // Finish a single line that started before stop and crosses past it.
+    while (!skipping && carryBytes > 0 && pos < size) {
+      const chunk = readBytes(fd, pos, Math.min(CHUNK_BYTES, size - pos));
+      if (chunk.length === 0) break;
+      pos += chunk.length;
+      const nl = chunk.indexOf(NEWLINE);
+      if (nl !== -1) {
+        emit(chunk.subarray(0, nl));
+        break;
+      }
+      hold(chunk);
+    }
+  } catch {
+    // Return with whatever was scanned before the error.
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function stripBom(text) {
   return typeof text === 'string' && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }

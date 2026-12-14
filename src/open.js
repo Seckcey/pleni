@@ -49,6 +49,7 @@ export const OPEN_MESSAGES = {
   network: "This session's folder is on a network path, so Pleni cannot open it there.",
   desktopApp: 'This session belongs to the Claude desktop app. Open it there, so its messages stay in one place.',
   vscode: 'This session belongs to VS Code. Open it there, so its messages stay in one place.',
+  readOnlyRoot: 'This session ran in an extra Claude Code folder (such as Console API credits). Pleni only reads that folder and never opens or changes files there.',
   elsewhere: 'This session is open in another window right now. Use that window, or close it first. If you just closed it, wait a few seconds and try again. Two windows would mix up its messages.',
   codexElsewhere: 'Another Codex program has this thread open right now, most likely the Codex app. Use that program for this thread. The Codex app keeps every thread you open in it until you quit it fully.',
   busy: 'This session is busy in another program right now, such as a script that sends it work. Try again when it finishes. Two programs at once would mix up its messages.',
@@ -86,6 +87,7 @@ export async function openSession({
   const session = listed ? store.session?.(text) : null;
   if (!session) return refuse(404, OPEN_MESSAGES.gone);
   if (session.kind === 'reviewer') return refuse(400, OPEN_MESSAGES.reviewer);
+  if (session.readOnly === true) return refuse(409, OPEN_MESSAGES.readOnlyRoot);
   const folder = folderProblem(session.cwd, platform);
   if (folder) return refuse(409, folder);
   const root = roots?.[tool] ?? null;
@@ -116,6 +118,7 @@ export async function openSession({
 // else (a script running "claude -p", another app) is busy rather than open in a window. The
 // desktop app and VS Code may hold their sessions open without a process file Pleni can see.
 export function openProblem(session, processes) {
+  if (session.readOnly === true) return OPEN_MESSAGES.readOnlyRoot;
   if (session.entrypoint === 'claude-desktop') return OPEN_MESSAGES.desktopApp;
   if (session.entrypoint === 'claude-vscode') return OPEN_MESSAGES.vscode;
   const live = processes.filter((proc) => proc.kind !== 'background');

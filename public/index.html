@@ -64,6 +64,7 @@
         <p class="meta" id="map-meta">Reading your sessions…</p>
       </div>
       <div class="view-tools">
+        <label class="map-find"><span class="sr-only">Filter sessions on the map</span><input type="search" id="map-search" placeholder="Filter map… (/)" autocomplete="off" spellcheck="false"></label>
         <div class="seg" role="group" aria-label="Who the map shows">
           <button type="button" data-map-mode="working" aria-pressed="true">Working</button>
           <button type="button" data-map-mode="all" aria-pressed="false">Everyone</button>
@@ -72,9 +73,12 @@
           <button type="button" data-map-density="detailed" aria-pressed="true">Detailed</button>
           <button type="button" data-map-density="compact" aria-pressed="false">Compact</button>
         </div>
+        <button type="button" class="btn btn-ic btn-warn" id="map-unplaced-btn" data-unplaced-toggle aria-pressed="false" hidden></button>
         <button type="button" class="btn btn-ic" data-tool-tiles aria-pressed="false" title="A tile for each AI tool, with its sessions under it. The relay stays on the map too."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>AI tools</button>
         <button type="button" class="btn btn-ic" data-usage title="Your token use and plan limits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 20V11M12 20V5M19 20v-6"/></svg>Usage</button>
         <button type="button" class="btn" data-guide-show hidden>Setup guide</button>
+        <button type="button" class="btn btn-ic" data-stream-toggle aria-pressed="false" title="Show a live stream of spawned agents and hand-offs on the map"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h10M4 18h14"/></svg>Stream</button>
+        <button type="button" class="btn btn-ic" data-map-full aria-pressed="false" title="Show the map on the whole screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6"/></svg>Full screen</button>
         <button type="button" class="btn btn-ic" data-popout="map" title="Open the map in a window of its own"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>Pop out</button>
       </div>
     </div>
@@ -94,10 +98,16 @@
             <span><span class="ln ln-down"></span>Work going down</span>
             <span><span class="ln ln-up"></span>Report coming up</span>
           </div>
+          <div class="map-focus-bar" id="map-focus-bar" hidden></div>
+          <div class="unplaced-tray" id="unplaced-tray" role="dialog" aria-label="Unplaced workers" hidden></div>
+          <div class="map-full-hint" id="map-full-hint" hidden>Press <kbd>Esc</kbd> to exit full screen</div>
+          <aside class="map-stream" id="map-stream" aria-label="Live spawned agent stream" hidden></aside>
+          <div class="handoff-pop" id="handoff-pop" role="dialog" aria-label="Hand-off details" hidden></div>
           <div class="map-ctrl" role="group" aria-label="Zoom the map">
             <button type="button" data-zoom="in" aria-label="Zoom in"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg></button>
             <button type="button" data-zoom="out" aria-label="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg></button>
             <button type="button" data-zoom="fit" aria-label="Fit the whole map"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+            <button type="button" data-stream-toggle aria-label="Live stream" aria-pressed="false" title="Show or hide the live stream"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h10M4 18h14"/></svg></button>
             <button type="button" data-zoom="full" aria-label="Full screen" aria-pressed="false" title="Full screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6"/></svg></button>
           </div>
           <div class="map-empty" id="map-empty" hidden></div>

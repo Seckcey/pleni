@@ -53,7 +53,7 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
   ctx.linkedTiles = linkedTiles(ctx.boxes);
   const workers = boxWorkers(ctx.boxes, ctx, all);
   for (const worker of workers) all.set(worker.key, worker);
-  linkShellWorkers(all, ctx.boxes);
+  linkShellWorkers(all, ctx);
   const tree = buildTree(all, ctx);
   const links = linkParts(tree, all, ctx);
   const runs = workerRuns(workers, tree, links.pairs, ctx);
@@ -123,6 +123,7 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
     // Whether the Map's AI tools button is pressed: each AI tool has a tile, with its sessions under it.
     toolTiles: s.toolTiles,
     mapDensity: s.mapDensity,
+    watchOnly: s.watchOnly,
   };
 }
 
@@ -482,6 +483,7 @@ function cleanSession(raw) {
     key: raw.key,
     platform: raw.key.slice(0, raw.key.indexOf(':')),
     parentKey,
+    parentTitle: text(raw.parentTitle, MAX_TITLE),
     kind: KINDS.includes(raw.kind) ? raw.kind : parentKey ? 'agent' : 'session',
     // A source may know a session's role, such as a Codex coordinator from its registry.
     role: ['superintendent', 'coordinator'].includes(raw.role) ? raw.role : null,
@@ -496,6 +498,11 @@ function cleanSession(raw) {
     effort: text(raw.effort, 40),
     workerType: text(raw.workerType, 80),
     chosen: cleanChosen(raw.chosen),
+    accountLabel: text(raw.accountLabel, 60),
+    billing: ['plan', 'api'].includes(raw.billing) ? raw.billing : null,
+    readOnly: raw.readOnly === true,
+    tokens: cleanTokens(raw.tokens),
+    costUsd: cleanCost(raw.costUsd),
     startedAt: time(raw.startedAt),
     lastAt: time(raw.lastAt),
     status: STATUSES.includes(raw.status) ? raw.status : 'idle',
@@ -519,8 +526,14 @@ function cleanShellSpawns(raw) {
     const targetId = typeof s.targetId === 'string' && s.targetId.trim() ? s.targetId.trim().toLowerCase() : null;
     const cwd = typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : null;
     const slice = text(s.slice, MAX_TITLE);
-    if (!targetId && !cwd && !slice) continue;
-    out.push({ tool: s.tool, targetId, cwd, slice, at, endAt: time(s.endAt) });
+    const model = text(s.model, 120);
+    const effort = text(s.effort, 40);
+    const label = snippet(s.label, MAX_TITLE);
+    const ephemeral = s.ephemeral === true;
+    const error = s.error === true;
+    const endAt = time(s.endAt);
+    if (!targetId && !cwd && !slice && !ephemeral && !model && !label && endAt !== null) continue;
+    out.push({ tool: s.tool, targetId, cwd, slice, model, effort, label, ephemeral, error, at, endAt });
   }
   return out;
 }
@@ -529,6 +542,23 @@ function cleanShellSpawns(raw) {
 function cleanChosen(raw) {
   if (!isObject(raw)) return null;
   return { model: raw.model === true, effort: raw.effort === true };
+}
+
+function cleanTokens(raw) {
+  if (!isObject(raw)) return null;
+  const whole = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
+  const input = whole(raw.input);
+  const output = whole(raw.output);
+  const cacheRead = whole(raw.cacheRead);
+  const cacheWrite = whole(raw.cacheWrite);
+  const total = Number.isSafeInteger(raw.total) && raw.total >= 0 ? raw.total : input + output + cacheWrite;
+  return { input, output, cacheRead, cacheWrite, total };
+}
+
+function cleanCost(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e6
+    ? Math.round(value * 1e6) / 1e6
+    : null;
 }
 
 // How full a session's context (its memory of the conversation) is, and how often it was squeezed
@@ -642,6 +672,7 @@ function buildTree(all, ctx) {
   }
   boxKeys(ctx.boxes, nodes);
   applyMailboxRoles(ctx.boxes, nodes, all, settings);
+  applySpawnedBy(nodes, all, ctx.boxes, settings);
   applyPlacement(nodes, parentOf, homes, ctx.boxes, settings);
   breakCycles(nodes, parentOf, homes);
 
@@ -650,6 +681,7 @@ function buildTree(all, ctx) {
   for (const [key, parent] of parentOf) {
     nodes.get(key).parent = parent;
   }
+  applyConflicts(nodes, all, parentOf);
 
   const order = treeOrder(nodes, parentOf);
   rollUp(nodes, order);
@@ -723,8 +755,10 @@ function bareName(text) {
 }
 
 // Links top-level CLI workers started via shell commands (`codex exec`, `claude -p`) under the lead
-// session that spawned or resumed them, adds down/up hand-offs, and rolls up working state.
-function linkShellWorkers(all, boxes) {
+// session that spawned or resumed them, synthesizes nodes for `--ephemeral` or not-yet-indexed
+// background CLI workers, adds down/up hand-offs, and rolls up working state.
+function linkShellWorkers(all, ctx) {
+  const boxes = ctx.boxes;
   const protectedKeys = new Set();
   for (const box of boxes) {
     if (box.plannerKey) protectedKeys.add(box.plannerKey);
@@ -732,7 +766,6 @@ function linkShellWorkers(all, boxes) {
     for (const w of box.workers ?? []) protectedKeys.add(w.key);
   }
   const candidates = [...all.values()].filter((s) => !s.parentKey && !s.archived && !s.role && !protectedKeys.has(s.key));
-  if (candidates.length === 0) return;
 
   const hasWinDrive = [...all.values()].some((s) => typeof s.cwd === 'string' && /^[a-z]:/i.test(s.cwd));
   const normCwd = (cwd) => {
@@ -744,12 +777,16 @@ function linkShellWorkers(all, boxes) {
     if (!clean || pathParts(clean).parts.length < 2) return null;
     return caseless(process.platform, clean) ? clean.toLowerCase() : clean;
   };
-  const matched = matchShellSpawns(all, candidates, normCwd);
+  const { matched, used } = candidates.length
+    ? matchShellSpawns(all, candidates, normCwd, ctx)
+    : { matched: new Map(), used: new Set() };
   applyShellMatches(all, matched);
+  synthesizeShellWorkers(all, used, ctx);
 }
 
-function matchShellSpawns(all, candidates, normCwd) {
+function matchShellSpawns(all, candidates, normCwd, ctx) {
   const leads = [...all.values()].sort((a, b) => cmp(a.key, b.key));
+  const isLive = (s) => isListed(s, ctx);
   const sessionId = (s) => s.key.slice(s.key.indexOf(':') + 1).toLowerCase();
   const matched = new Map();
   const used = new Set();
@@ -766,8 +803,10 @@ function matchShellSpawns(all, candidates, normCwd) {
   for (const w of candidates) {
     const hits = (byTarget.get(`${w.platform}:${sessionId(w)}`) ?? []).filter((h) => h.lead.key !== w.key);
     if (!hits.length) continue;
-    hits.sort((a, b) => a.sp.at - b.sp.at || cmp(a.lead.key, b.lead.key));
-    const lead = hits[hits.length - 1].lead;
+    const liveHits = hits.filter((h) => isLive(h.lead));
+    const pool = liveHits.length ? liveHits : hits;
+    pool.sort((a, b) => a.sp.at - b.sp.at || cmp(a.lead.key, b.lead.key));
+    const lead = pool[pool.length - 1].lead;
     const spawns = hits.filter((h) => h.lead.key === lead.key).map((h) => h.sp);
     for (const sp of spawns) used.add(sp);
     matched.set(w.key, { lead, spawns });
@@ -776,23 +815,27 @@ function matchShellSpawns(all, candidates, normCwd) {
   const untargeted = [];
   for (const lead of leads) {
     for (const sp of lead.shellSpawns ?? []) {
-      if (sp.targetId) continue;
+      if (sp.targetId || sp.ephemeral) continue;
       const cwd = sp.cwd ? normCwd(sp.cwd) : null;
       const slice = sp.slice ? sp.slice.toLowerCase() : null;
-      if (cwd || slice) untargeted.push({ lead, sp, cwd, slice });
+      if (cwd || slice) untargeted.push({ lead, live: isLive(lead), sp, cwd, slice });
     }
   }
-  untargeted.sort((a, b) => a.sp.at - b.sp.at || cmp(a.lead.key, b.lead.key));
+  // Live leads match before archived/unlisted leads so an archived session never steals an active worker.
+  untargeted.sort((a, b) => Number(b.live) - Number(a.live) || a.sp.at - b.sp.at || cmp(a.lead.key, b.lead.key));
   for (const { lead, sp, cwd, slice } of untargeted) {
     if (used.has(sp)) continue;
     let best = null;
+    let bestRank = Infinity;
     let bestDiff = Infinity;
     for (const w of candidates) {
       if (matched.has(w.key) || w.platform !== sp.tool || w.key === lead.key || w.startedAt === null) continue;
-      if (!matchesUntargeted(w, sp, cwd, slice, normCwd)) continue;
+      const rank = matchesUntargeted(w, sp, cwd, slice, normCwd);
+      if (rank === null) continue;
       const diff = Math.abs(w.startedAt - sp.at);
-      if (diff < bestDiff || (diff === bestDiff && cmp(w.key, best.key) < 0)) {
+      if (rank < bestRank || (rank === bestRank && (diff < bestDiff || (diff === bestDiff && cmp(w.key, best.key) < 0)))) {
         best = w;
+        bestRank = rank;
         bestDiff = diff;
       }
     }
@@ -801,17 +844,25 @@ function matchShellSpawns(all, candidates, normCwd) {
       matched.set(best.key, { lead, spawns: [sp] });
     }
   }
-  return matched;
+  return { matched, used };
 }
 
 function matchesUntargeted(w, sp, cwd, slice, normCwd) {
-  if (w.startedAt < sp.at - 15_000 || w.startedAt > sp.at + 120_000) return false;
+  if (w.startedAt < sp.at - 15_000 || w.startedAt > sp.at + 120_000) return null;
   if (slice) {
     const wSlice = worktreeSlice(w.cwd)?.toLowerCase() ?? null;
     const branch = w.branch?.toLowerCase() ?? null;
-    if (wSlice === slice || branch === slice || branch === `${sp.tool}/${slice}`) return true;
+    if (wSlice === slice || branch === slice || branch === `${sp.tool}/${slice}`) return 0;
   }
-  return Boolean(cwd && normCwd(w.cwd) === cwd);
+  if (!cwd) return null;
+  const wCwd = normCwd(w.cwd);
+  if (!wCwd) return null;
+  if (wCwd === cwd) return 0;
+  const spSlice = worktreeSlice(sp.cwd)?.toLowerCase() ?? null;
+  const wSlice = worktreeSlice(w.cwd)?.toLowerCase() ?? null;
+  if (spSlice && wSlice && spSlice === wSlice && projectName(sp.cwd).toLowerCase() === projectName(w.cwd).toLowerCase()) return 1;
+  if (within(cwd, wCwd, false) || within(wCwd, cwd, false)) return 2;
+  return null;
 }
 
 function applyShellMatches(all, matched) {
@@ -838,12 +889,101 @@ function applyShellMatches(all, matched) {
     if (w.status === 'working') working.push(w);
   }
   for (const w of working) {
-    const seen = new Set([w.key]);
-    for (let p = all.get(w.parentKey ?? ''); p && !seen.has(p.key) && (p.status === 'ready' || p.status === 'idle'); p = all.get(p.parentKey ?? '')) {
-      seen.add(p.key);
-      p.status = 'working';
+    liftWorkingParents(all, w);
+  }
+}
+
+function liftWorkingParents(all, w) {
+  const seen = new Set([w.key]);
+  for (let p = all.get(w.parentKey ?? ''); p && !p.archived && !seen.has(p.key) && (p.status === 'ready' || p.status === 'idle'); p = all.get(p.parentKey ?? '')) {
+    seen.add(p.key);
+    p.status = 'working';
+  }
+}
+
+function synthesizeShellWorkers(all, used, ctx) {
+  const leads = [...all.values()].sort(byKey);
+  const staleMs = ctx.settings.window.staleMinutes * MINUTE_MS;
+  const working = [];
+
+  for (const lead of leads) {
+    if (lead.archived || !lead.shellSpawns?.length) continue;
+    const rawId = lead.key.slice(lead.key.indexOf(':') + 1);
+    const [baseUuid, subPart] = rawId.split('/');
+    if (!/^[0-9a-f-]{8,64}$/.test(baseUuid)) continue;
+    const slugCounts = new Map();
+    lead.links = [...lead.links];
+
+    for (const sp of lead.shellSpawns) {
+      if (used.has(sp)) continue;
+      if (sp.targetId && all.has(`${sp.tool}:${sp.targetId}`)) continue;
+      if (!sp.ephemeral && sp.endAt !== null && !sp.error) continue;
+
+      const stamp = Math.max(0, Math.trunc(sp.at)).toString(36);
+      const subClean = subPart ? subPart.toLowerCase().replace(/[^0-9a-z_-]/g, '').slice(0, 16) : '';
+      const prefix = subClean ? `${subClean}-${stamp}` : stamp;
+      const count = (slugCounts.get(prefix) ?? 0) + 1;
+      slugCounts.set(prefix, count);
+      const slug = (count === 1 ? `spawn-${prefix}` : `spawn-${prefix}-${count}`).slice(0, 64);
+      const key = `${sp.tool}:${baseUuid}/${slug}`;
+      if (!isNodeKey(key) || all.has(key)) continue;
+
+      const heartbeat = Math.max(sp.at, lead.lastAt ?? sp.at);
+      const isLive = sp.endAt === null && ctx.now - heartbeat <= staleMs;
+      const status = sp.endAt === null ? (isLive ? 'working' : 'idle') : (sp.error ? 'error' : 'done');
+      const fallbackWords = sp.slice
+        ? `${sp.model && /astra/i.test(sp.model) ? 'Astra' : 'CLI worker'} · ${sp.slice}`
+        : sp.model
+          ? `${modelLabel(sp.model) || sp.model} CLI run`
+          : 'Background CLI run';
+      const title = ctx.snippets ? text(sp.label || fallbackWords, MAX_TITLE) : null;
+      const cliName = sp.tool === 'codex' ? 'codex exec' : sp.tool === 'claude' ? 'claude -p' : `${sp.tool} cli`;
+      const doneWords = sp.error ? 'Background CLI run exited with an error.' : 'Background CLI run finished.';
+      const lastText = ctx.snippets && sp.endAt !== null ? doneWords : null;
+      const cwd = sp.cwd || lead.cwd || null;
+      const branch = sp.cwd && lead.cwd && sp.cwd !== lead.cwd ? null : (lead.branch ?? null);
+      const links = [];
+
+      lead.links.push({ at: sp.at, dir: 'down', other: key, label: title });
+      if (sp.endAt !== null) links.push({ at: sp.endAt, dir: 'up', other: lead.key, label: lastText });
+
+      const synth = {
+        key,
+        platform: sp.tool,
+        parentKey: lead.key,
+        kind: 'agent',
+        role: null,
+        spawned: true,
+        title,
+        cwd,
+        branch,
+        github: null,
+        entrypoint: sp.ephemeral ? 'ephemeral cli' : 'background cli',
+        model: sp.model ?? null,
+        effort: sp.effort ?? null,
+        workerType: null,
+        chosen: null,
+        accountLabel: null,
+        billing: null,
+        readOnly: true,
+        tokens: null,
+        costUsd: null,
+        startedAt: sp.at,
+        lastAt: sp.endAt ?? (isLive ? heartbeat : sp.at),
+        status,
+        activity: isLive ? { tool: cliName, detail: ctx.snippets ? (sp.label || null) : null, at: sp.at } : null,
+        lastText,
+        needs: null,
+        links,
+        shellSpawns: [],
+        archived: false,
+        context: null,
+      };
+      all.set(key, synth);
+      if (status === 'working') working.push(synth);
     }
   }
+  for (const w of working) liftWorkingParents(all, w);
 }
 
 // Each box's planner, coordinator and worker runs (box.keys). In an HQ, the planner is the
@@ -896,6 +1036,38 @@ function applyMailboxRoles(boxes, nodes, all, settings) {
       applyRole(box.keys.coordinator, 'coordinator', title);
     }
   }
+}
+
+// Records which session (or mailbox coordinator/relay) spawned each session tile, even when the
+// tile was manually moved or its spawner is archived or no longer listed on the map.
+function applySpawnedBy(nodes, all, boxes, settings) {
+  const boxSpawner = new Map();
+  for (const box of boxes) {
+    const spawner = box.keys.coordinator ?? (nodes.has(box.relayKey) ? box.relayKey : null);
+    if (!spawner) continue;
+    for (const key of box.keys.workers) boxSpawner.set(key, spawner);
+  }
+  for (const [key, node] of nodes) {
+    if (!KINDS.includes(node.kind)) continue;
+    const session = all.get(key);
+    const spawnerKey = session?.parentKey || boxSpawner.get(key) || null;
+    if (!spawnerKey || spawnerKey === key) continue;
+    node.spawnedBy = spawnerKey;
+    node.spawnedByTitle = spawnerTitle(spawnerKey, session, nodes, all, settings);
+  }
+}
+
+function spawnerTitle(spawnerKey, session, nodes, all, settings) {
+  const live = nodes.get(spawnerKey);
+  if (live) return live.title;
+  const custom = entry(settings.people, spawnerKey)?.label;
+  if (custom) return custom;
+  const raw = all.get(spawnerKey);
+  if (raw) return raw.title || fallbackTitle(raw);
+  if (session?.parentTitle) return session.parentTitle;
+  const tail = spawnerKey.slice(Math.max(spawnerKey.lastIndexOf('/'), spawnerKey.indexOf(':')) + 1);
+  const word = spawnerKey.includes('/') ? 'Agent' : 'Session';
+  return `${word} ${tail.slice(0, 8)}`.trim();
 }
 
 // Who reports to whom, strongest first: the person's own choice (People, the Reports to menu or a
@@ -1016,6 +1188,8 @@ function sessionNode(session, project, ctx) {
   return {
     key: session.key,
     parent: null,
+    spawnedBy: null,
+    spawnedByTitle: null,
     platform: session.platform,
     kind: session.kind,
     title: person?.label || session.title || fallbackTitle(session),
@@ -1028,6 +1202,11 @@ function sessionNode(session, project, ctx) {
     effort: session.effort,
     workerType: session.workerType ?? null,
     chosen: session.chosen ?? null,
+    accountLabel: session.accountLabel ?? null,
+    billing: session.billing ?? null,
+    readOnly: session.readOnly === true,
+    tokens: session.tokens ?? null,
+    costUsd: session.costUsd ?? null,
     status: session.status,
     startedAt: session.startedAt,
     lastAt: session.lastAt,
@@ -1044,7 +1223,53 @@ function sessionNode(session, project, ctx) {
     placement: 'auto',
     memory: memoryOf(session),
     github: session.github ?? githubRepo(session.cwd),
+    conflicts: [],
   };
+}
+
+// Flags active working sessions from different chains that share the exact same folder.
+// Raw folder paths stay server-side; each node receives only the colliding session keys.
+function applyConflicts(nodes, all, parentOf) {
+  const hasWinDrive = [...all.values()].some((s) => typeof s.cwd === 'string' && /^[a-z]:/i.test(s.cwd));
+  const normCwd = (cwd) => {
+    if (typeof cwd !== 'string') return null;
+    const raw = (process.platform === 'win32' || hasWinDrive)
+      ? cwd.trim().replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:')
+      : cwd;
+    const clean = tidyFolder(raw);
+    if (!clean || pathParts(clean).parts.length < 2) return null;
+    return caseless(process.platform, clean) ? clean.toLowerCase() : clean;
+  };
+  const chainRoot = (key) => {
+    let cur = key;
+    const seen = new Set();
+    while (!seen.has(cur)) {
+      seen.add(cur);
+      const p = parentOf.get(cur);
+      const pn = p ? nodes.get(p) : null;
+      if (!pn || !KINDS.includes(pn.kind)) return cur;
+      cur = p;
+    }
+    return cur;
+  };
+  const byDir = new Map();
+  for (const [key, node] of nodes) {
+    if (!KINDS.includes(node.kind) || node.kind === 'reviewer' || node.readOnly) continue;
+    const s = all.get(key);
+    if (!s || s.status !== 'working') continue;
+    const dir = normCwd(s.cwd);
+    if (!dir) continue;
+    let list = byDir.get(dir);
+    if (!list) byDir.set(dir, (list = []));
+    list.push({ key, chain: chainRoot(key) });
+  }
+  for (const list of byDir.values()) {
+    if (list.length < 2) continue;
+    for (const item of list) {
+      const others = list.filter((o) => o.chain !== item.chain).map((o) => o.key).sort();
+      if (others.length) nodes.get(item.key).conflicts = others;
+    }
+  }
 }
 
 // The side panel's numbers: { used, size, percent, squeezes, squeezesAtLeast, squeezedAt } for a
@@ -1092,10 +1317,12 @@ function projectNode(key, title, name) {
 
 function groupNode({ key, parent, platform, kind, title, rank, project = null }) {
   return {
-    key, parent, platform, kind, title, subtitle: null, rank, role: null, tier: null,
-    model: null, modelLabel: null, effort: null, workerType: null, chosen: null, status: null, startedAt: null, lastAt: null,
+    key, parent, spawnedBy: null, spawnedByTitle: null, platform, kind, title, subtitle: null, rank, role: null, tier: null,
+    model: null, modelLabel: null, effort: null, workerType: null, chosen: null,
+    accountLabel: null, billing: null, readOnly: false, tokens: null, costUsd: null,
+    status: null, startedAt: null, lastAt: null,
     activity: null, lastText: null, needs: null, project, projectLabel: project, projectIds: [], entrypoint: null, hidden: false, archived: false,
-    named: false, placement: null, memory: null, github: null,
+    named: false, placement: null, memory: null, github: null, conflicts: [],
   };
 }
 
@@ -1720,7 +1947,7 @@ function markWatched(nodes, ctx) {
     const can = node.kind === 'relay' || (KINDS.includes(node.kind) && !node.key.startsWith('mailbox:'));
     node.watched = can && entry(ctx.settings.people, node.key)?.watch === true;
     // "Answer its questions in Pleni", for a main Claude Code session.
-    node.answering = node.kind === 'session' && node.platform === 'claude' && entry(ctx.settings.people, node.key)?.answer === true;
+    node.answering = node.kind === 'session' && node.platform === 'claude' && !node.readOnly && entry(ctx.settings.people, node.key)?.answer === true;
   }
 }
 

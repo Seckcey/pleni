@@ -353,7 +353,20 @@ test('the page learns what stops a send without starting anything', (t) => {
   assert.equal(ask({ entrypoint: 'claude-vscode' }).info.problem, SEND_MESSAGES.vscode);
   assert.equal(ask({}, { send: { mode: 'edit' } }).info.mode, 'edit');
   assert.deepEqual(ask({}, {}), { ok: true, info: { problem: null, running: false, last: null, mode: 'read' } });
+  assert.equal(ask({ readOnly: true }).info.problem, SEND_MESSAGES.readOnlyRoot);
   assert.equal(spawn.calls.length, 0);
+});
+
+test('a read-only Console session refuses send without reading process files or starting claude', async (t) => {
+  const spawn = fakeSpawn();
+  const s = sender({ spawn });
+  const folder = tempDir(t);
+  const root = claudeRoot(t, [{ pid: 1234, sessionId: ID, kind: 'interactive', entrypoint: 'cli' }]);
+  const readdir = t.mock.method(fs, 'readdirSync');
+  const res = await sendOne(t, s, { folder, root, session: { readOnly: true } });
+  assert.deepEqual(res, { ok: false, status: 409, error: SEND_MESSAGES.readOnlyRoot });
+  assert.equal(spawn.calls.length, 0);
+  assert.equal(readdir.mock.callCount(), 0);
 });
 
 test('send strips API billing keys from the child environment', async (t) => {

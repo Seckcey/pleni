@@ -160,6 +160,7 @@ test('projectName never reads from a network share', (t) => {
 
 test('modelLabel makes short readable names', () => {
   const cases = [
+    ['claude-fable-5-2', 'Fable 5.2'],
     ['claude-opus-5-5', 'Opus 5.5'],
     ['claude-sonnet-5-5', 'Sonnet 5.5'],
     ['claude-sonnet-4-5-20250929', 'Sonnet 4.5'],
@@ -390,12 +391,45 @@ test('nodes carry tier, model label and session fields', () => {
   assert.equal(node(s, CHILD).modelLabel, 'GPT-6.1 Sol');
   assert.equal(node(s, 'you').tier, null);
   assert.deepEqual(Object.keys(lead), [
-    'key', 'parent', 'platform', 'kind', 'title', 'subtitle', 'rank', 'role', 'tier', 'model', 'modelLabel',
-    'effort', 'workerType', 'chosen', 'status', 'startedAt', 'lastAt', 'activity', 'lastText', 'needs', 'project', 'projectLabel', 'projectIds', 'entrypoint',
-    'hidden', 'archived', 'named', 'placement', 'memory', 'github', 'watched', 'answering',
+    'key', 'parent', 'spawnedBy', 'spawnedByTitle', 'platform', 'kind', 'title', 'subtitle', 'rank', 'role', 'tier', 'model', 'modelLabel',
+    'effort', 'workerType', 'chosen', 'accountLabel', 'billing', 'readOnly', 'tokens', 'costUsd',
+    'status', 'startedAt', 'lastAt', 'activity', 'lastText', 'needs', 'project', 'projectLabel', 'projectIds', 'entrypoint',
+    'hidden', 'archived', 'named', 'placement', 'memory', 'github', 'conflicts', 'watched', 'answering',
   ]);
   assert.deepEqual(Object.keys(node(s, 'you')), Object.keys(lead));
   assert.deepEqual(Object.keys(node(s, 'project:alpha')), Object.keys(lead));
+});
+
+test('nodes carry account labels, billing kind, readOnly flag, tokens and API cost', () => {
+  const s = snap({
+    settings: { people: { [LEAD]: { answer: true } } },
+    claude: [
+      session(LEAD, {
+        accountLabel: 'Console (API credits)',
+        billing: 'api',
+        readOnly: true,
+        model: 'claude-fable-5-2',
+        tokens: { input: 1200, output: 350, cacheRead: 5000, cacheWrite: 400, total: 1950 },
+        costUsd: 0.425,
+      }),
+      session(OTHER, { accountLabel: 'Ultra plan', billing: 'plan', readOnly: false }),
+    ],
+  });
+  const apiNode = node(s, LEAD);
+  assert.equal(apiNode.accountLabel, 'Console (API credits)');
+  assert.equal(apiNode.billing, 'api');
+  assert.equal(apiNode.readOnly, true);
+  assert.equal(apiNode.modelLabel, 'Fable 5.2');
+  assert.deepEqual(apiNode.tokens, { input: 1200, output: 350, cacheRead: 5000, cacheWrite: 400, total: 1950 });
+  assert.equal(apiNode.costUsd, 0.425);
+  assert.equal(apiNode.answering, false, 'read-only Console sessions never enable hook answering');
+
+  const planNode = node(s, OTHER);
+  assert.equal(planNode.accountLabel, 'Ultra plan');
+  assert.equal(planNode.billing, 'plan');
+  assert.equal(planNode.readOnly, false);
+  assert.equal(planNode.tokens, null);
+  assert.equal(planNode.costUsd, null);
 });
 
 test('a worker carries its type and whether its model and effort were chosen for it', () => {
@@ -1928,4 +1962,211 @@ test('runcodex.sh slice spawns and Git-Bash drive paths attach multi-round Astra
   assert.equal(node(s, W2).parent, LEAD, 'round 2 runcodex.sh matches within 120s window');
   assert.equal(node(s, W3).parent, LEAD, 'Git-Bash /c/... path matches C:\\... worker cwd');
   assert.equal(node(s, LEAD).status, 'working');
+});
+
+test('synthesizes background and --ephemeral CLI workers when no transcript file exists, without stealing persisted sessions', () => {
+  const KALSHI = '/home/ada/code/kalshi_btc_better';
+  const tStart = NOW - 9 * MIN;
+  const antigravity = [
+    session(AGY, {
+      title: 'Gemini Kalshi lead',
+      cwd: KALSHI,
+      model: 'gemini-4-carbon-high',
+      status: 'idle',
+      lastAt: tStart,
+      shellSpawns: [
+        {
+          tool: 'codex',
+          targetId: null,
+          cwd: KALSHI,
+          model: 'gpt-6.3-astra',
+          effort: 'max',
+          ephemeral: true,
+          label: 'Astra 6.3 max-effort Round 5 review',
+          at: tStart,
+          endAt: null,
+        },
+      ],
+    }),
+  ];
+  // An unrelated persisted Codex session in the same folder started 10s later must NOT be stolen by --ephemeral
+  const codex = [
+    session(PLANNER, {
+      title: 'Interactive Kalshi planner',
+      cwd: KALSHI,
+      model: 'gpt-6.2-sol',
+      startedAt: tStart + 10_000,
+      lastAt: NOW - MIN,
+      status: 'ready',
+    }),
+  ];
+
+  const s = snap({ antigravity, codex, settings: { groupBy: 'none' } });
+  assert.equal(node(s, PLANNER).parent, 'you', 'ephemeral spawn does not steal persisted session');
+
+  const synth = s.nodes.find((n) => n.key.startsWith('codex:') && n.key.includes('/spawn-'));
+  assert.ok(synth, 'synthetic Astra worker node appears on the map');
+  assert.equal(synth.parent, AGY);
+  assert.equal(synth.platform, 'codex');
+  assert.equal(synth.kind, 'agent');
+  assert.equal(synth.status, 'working');
+  assert.equal(synth.readOnly, true);
+  assert.equal(synth.entrypoint, 'ephemeral cli');
+  assert.equal(synth.title, 'Astra 6.3 max-effort Round 5 review');
+  assert.equal(synth.model, 'gpt-6.3-astra');
+  assert.equal(synth.modelLabel, 'GPT-6.3 Astra');
+  assert.equal(synth.tier, 'senior');
+  assert.equal(synth.effort, 'max');
+  assert.equal(synth.project, 'kalshi_btc_better');
+  assert.equal(node(s, AGY).status, 'working', 'running background CLI worker lifts quiet Gemini parent to working');
+
+  // Once finished, status becomes done (or error) and reports back up
+  const finished = snap({
+    antigravity: [
+      {
+        ...antigravity[0],
+        shellSpawns: [{ ...antigravity[0].shellSpawns[0], endAt: NOW - 10_000 }],
+      },
+    ],
+    settings: { groupBy: 'none' },
+  });
+  const doneWorker = finished.nodes.find((n) => n.key === synth.key);
+  assert.ok(doneWorker, 'key stays deterministic across polls');
+  assert.equal(doneWorker.status, 'done');
+  assert.equal(edgeTo(finished, synth.key).active, 'up');
+
+  // content = 'none' hides prompt/command labels on synthetic workers
+  const quiet = snap({ antigravity, settings: { groupBy: 'none', content: 'none' } });
+  const quietWorker = quiet.nodes.find((n) => n.key === synth.key);
+  assert.equal(quietWorker.named, false);
+  assert.equal(quietWorker.activity.detail, null);
+
+  // A long-running background CLI worker (>15 min) stays working while its parent session is still active
+  const longRun = snap({
+    antigravity: [
+      {
+        ...antigravity[0],
+        lastAt: NOW - MIN,
+        shellSpawns: [{ ...antigravity[0].shellSpawns[0], at: NOW - 25 * MIN, endAt: null }],
+      },
+    ],
+    settings: { groupBy: 'none' },
+  });
+  const longWorker = longRun.nodes.find((n) => n.key.includes('/spawn-'));
+  assert.equal(longWorker.status, 'working');
+});
+
+test('nodes carry spawnedBy and spawnedByTitle even when reparented or when the spawner is archived or unlisted', () => {
+  const ARCHIVED_LEAD = 'claude:aaaaaaaa-0000-4000-8000-000000000099';
+  const ORPHAN = 'claude:aaaaaaaa-0000-4000-8000-000000000098';
+  const MISSING_PARENT = 'claude:aaaaaaaa-0000-4000-8000-000000000097';
+  const s = snap({
+    claude: [
+      session(LEAD, { title: 'Billing API refactor' }),
+      session(HELPER, { parentKey: LEAD, kind: 'agent', title: 'Refund tests' }),
+      session(ARCHIVED_LEAD, { title: 'Retired coordinator', archived: true }),
+      session(OTHER, { parentKey: ARCHIVED_LEAD, kind: 'session', title: 'Active side-session' }),
+      session(ORPHAN, { parentKey: MISSING_PARENT, parentTitle: 'Old sprint lead', kind: 'session', title: 'Follow-up lead' }),
+    ],
+    settings: {
+      groupBy: 'none',
+      people: { [HELPER]: { reportsTo: 'you' } },
+    },
+  });
+  assert.equal(node(s, LEAD).spawnedBy, null);
+  assert.equal(node(s, LEAD).spawnedByTitle, null);
+  assert.equal(node(s, HELPER).parent, 'you', 'manual placement wins on the map');
+  assert.equal(node(s, HELPER).spawnedBy, LEAD);
+  assert.equal(node(s, HELPER).spawnedByTitle, 'Billing API refactor');
+  assert.equal(node(s, OTHER).parent, 'you', 'archived parent stays off the map');
+  assert.equal(node(s, OTHER).spawnedBy, ARCHIVED_LEAD);
+  assert.equal(node(s, OTHER).spawnedByTitle, 'Retired coordinator');
+  assert.equal(node(s, ORPHAN).spawnedBy, MISSING_PARENT);
+  assert.equal(node(s, ORPHAN).spawnedByTitle, 'Old sprint lead');
+});
+
+test('shell worker matching prefers live leads over archived leads and matches worktree subdirectories', () => {
+  const ARCHIVED_LEAD = 'claude:aaaaaaaa-0000-4000-8000-000000000071';
+  const W_RESUMED = 'codex:eeeeeeee-0000-4000-8000-000000000072';
+  const W_SUBDIR = 'codex:eeeeeeee-0000-4000-8000-000000000073';
+  const W_ARCHIVED_ONLY = 'codex:eeeeeeee-0000-4000-8000-000000000074';
+  const t1 = NOW - 8 * MIN;
+  const t2 = NOW - 4 * MIN;
+  const t3 = NOW - 2 * MIN;
+  const wtRoot = '/home/ada/_worktrees/claude/oauth-fix';
+  const wtSub = '/home/ada/_worktrees/claude/oauth-fix/packages/web/src';
+
+  const claude = [
+    session(ARCHIVED_LEAD, {
+      title: 'Old archived lead',
+      cwd: wtRoot,
+      archived: true,
+      shellSpawns: [
+        { tool: 'codex', targetId: W_RESUMED.slice(6), cwd: wtRoot, at: t1 + 5000, endAt: t1 + 20_000 },
+        { tool: 'codex', targetId: null, cwd: wtRoot, at: t2, endAt: t2 + 10_000 },
+        { tool: 'codex', targetId: null, cwd: '/home/ada/_worktrees/claude/retired-slice', at: t3, endAt: t3 + 10_000 },
+      ],
+    }),
+    session(LEAD, {
+      title: 'Live oauth lead',
+      cwd: wtSub,
+      status: 'ready',
+      shellSpawns: [
+        { tool: 'codex', targetId: W_RESUMED.slice(6), cwd: wtRoot, at: t1, endAt: null },
+        { tool: 'codex', targetId: null, cwd: wtSub, at: t2 + 1000, endAt: null },
+      ],
+    }),
+  ];
+  const codex = [
+    session(W_RESUMED, { title: 'Resumed Astra', cwd: wtRoot, startedAt: t1 - 60_000, lastAt: NOW - 10_000, status: 'working' }),
+    session(W_SUBDIR, { title: 'Subdir Astra', cwd: wtRoot, startedAt: t2 + 3000, lastAt: NOW - 5000, status: 'working' }),
+    session(W_ARCHIVED_ONLY, { title: 'Retired Astra', cwd: '/home/ada/_worktrees/claude/retired-slice', startedAt: t3 + 2000, lastAt: NOW - 30_000, status: 'ready' }),
+  ];
+
+  const s = snap({ claude, codex, settings: { groupBy: 'none' } });
+  assert.equal(node(s, W_RESUMED).parent, LEAD, 'live lead beats archived lead even with an earlier resume timestamp');
+  assert.equal(node(s, W_RESUMED).spawnedBy, LEAD);
+  assert.equal(node(s, W_RESUMED).spawnedByTitle, 'Live oauth lead');
+  assert.equal(node(s, W_SUBDIR).parent, LEAD, 'lead running from a worktree subdir matches worker at worktree root');
+  assert.equal(node(s, W_SUBDIR).spawnedBy, LEAD);
+  assert.equal(node(s, W_ARCHIVED_ONLY).parent, 'you', 'archived-only spawner stays off the map');
+  assert.equal(node(s, W_ARCHIVED_ONLY).spawnedBy, ARCHIVED_LEAD, 'still records which archived lead spawned it');
+  assert.equal(node(s, W_ARCHIVED_ONLY).spawnedByTitle, 'Old archived lead');
+});
+
+test('flags active working sessions from different chains sharing the exact same folder, without exposing paths', () => {
+  const LEAD_A = 'claude:aaaaaaaa-0000-4000-8000-000000000081';
+  const SUB_A = `${LEAD_A}/sub1`;
+  const LEAD_B = 'codex:bbbbbbbb-0000-4000-8000-000000000082';
+  const SUB_B = 'codex:cccccccc-0000-4000-8000-000000000083';
+  const IDLE_C = 'claude:dddddddd-0000-4000-8000-000000000084';
+  const RO_D = 'claude:eeeeeeee-0000-4000-8000-000000000085';
+  const SHARED = '/home/ada/projects/acme';
+  const OTHER_WT = '/home/ada/_worktrees/acme-fix';
+
+  const s = snap({
+    settings: { groupBy: 'none', watchOnly: true },
+    claude: [
+      session(LEAD_A, { title: 'Lead A', cwd: SHARED, status: 'working' }),
+      session(SUB_A, { title: 'Helper A', parentKey: LEAD_A, kind: 'agent', cwd: SHARED, status: 'working' }),
+      session(IDLE_C, { title: 'Idle C', cwd: SHARED, status: 'ready' }),
+      session(RO_D, { title: 'Read-only D', cwd: SHARED, status: 'working', readOnly: true }),
+    ],
+    codex: [
+      session(LEAD_B, { title: 'Lead B', cwd: OTHER_WT, status: 'ready' }),
+      session(SUB_B, { title: 'Worker B', parentKey: LEAD_B, kind: 'agent', cwd: SHARED, status: 'working' }),
+    ],
+  });
+
+  assert.equal(s.watchOnly, true);
+  // Lead A and Helper A are in the same chain (A), while Worker B is in chain B — all working in SHARED.
+  assert.deepEqual(node(s, LEAD_A).conflicts, [SUB_B]);
+  assert.deepEqual(node(s, SUB_A).conflicts, [SUB_B]);
+  assert.deepEqual(node(s, SUB_B).conflicts, [LEAD_A, SUB_A]);
+  // Idle, read-only, and Lead B (rolled-up working only because its child is working, different cwd) have no conflicts.
+  assert.deepEqual(node(s, LEAD_B).conflicts, []);
+  assert.deepEqual(node(s, IDLE_C).conflicts, []);
+  assert.deepEqual(node(s, RO_D).conflicts, []);
+  // Privacy: no raw folder path leaks into the snapshot JSON.
+  assert.equal(JSON.stringify(s).includes(SHARED), false);
 });

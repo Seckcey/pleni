@@ -1204,3 +1204,90 @@ test('reads companion Antigravity desktop folder and infers cwd and Path detail 
   assert.equal(desktop.title, 'Desktop task');
   assert.equal(desktop.cwd, '/home/ada/apps/portal');
 });
+
+test('tracks GENERIC invoke_subagent results with top-level Role and background run_command CLI workers', (t) => {
+  const root = agyHome(t);
+  const at = T0 - 8 * MINUTE;
+  writeMeta(root, { [CID]: { summary: { Title: 'Kalshi review lead', WorkspaceURIs: ['file:///home/ada/kalshi_btc_better'] } } });
+
+  const psAstra = [
+    'git status --short',
+    "$codexExe = 'C:\\Users\\ada\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe'",
+    "$briefPath = 'C:\\Users\\ada\\.gemini\\antigravity\\brain\\7a1b2c3d-4e5f-4a6b-8c7d-0000000000c1\\scratch\\astra_6_3_review_brief_r5.md'",
+    "$lastMsgPath = 'C:\\Users\\ada\\.gemini\\antigravity\\brain\\7a1b2c3d-4e5f-4a6b-8c7d-0000000000c1\\scratch\\astra_6_3_review_r5_lastmsg.txt'",
+    'Get-Content -Raw $briefPath | & $codexExe exec -m gpt-6.3-astra -c \'model_reasoning_effort="max"\' --ephemeral -o $lastMsgPath -',
+  ].join('\n');
+
+  const parentFile = writeTranscript(root, CID, [
+    ask(at, 'Review and verify Kalshi fixes'),
+    uses(at + 1000, [
+      { name: 'update_focus', args: args({ focus: 'Starting subagent and Astra review' }) },
+      { name: 'invoke_subagent', args: args({ TypeName: 'research', Role: 'Schema Auditor', Prompt: 'Audit schema' }) },
+      { name: 'run_command', args: args({ CommandLine: psAstra, toolSummary: 'Launch Astra 6.3 max-effort Round 5 review', WaitMsBeforeAsync: 500 }) },
+    ]),
+    ran(at + 2000, 'GENERIC', 'OK'),
+    ran(at + 3000, 'GENERIC', `Created the following subagent:\n{\n  "conversationId": "${KID}",\n  "logAbsoluteUri": "file:///home/ada/log"\n}`),
+    {
+      source: 'MODEL',
+      type: 'GENERIC',
+      status: 'RUNNING',
+      created_at: iso(at + 4000),
+      content: `Created At: ${iso(at + 4000)}\nTool is running as a background task with task id: ${CID}/task-4\nTask Description: ${psAstra}`,
+    },
+    reply(at + 5000, 'Astra 6.3 is reviewing the code in the background.'),
+  ]);
+
+  writeTranscript(root, KID, [
+    ask(at + 3500, 'Audit schema'),
+    reply(at + 4500, 'Schema looks clean.'),
+  ]);
+
+  const { clock, poll, get } = open(root);
+  const first = poll();
+  assert.equal(first.sessions.length, 2);
+
+  // GENERIC invoke_subagent linked KID under CID with top-level Role
+  const kid = get(keyOf(KID));
+  assert.ok(kid);
+  assert.equal(kid.parentKey, keyOf(CID));
+  assert.equal(kid.kind, 'agent');
+  assert.equal(kid.title, 'Schema Auditor');
+
+  // Background run_command keeps parent working and records open ephemeral shellSpawn
+  const parent = get(keyOf(CID));
+  assert.equal(parent.status, 'working');
+  assert.deepEqual(parent.shellSpawns, [
+    {
+      tool: 'codex',
+      targetId: null,
+      cwd: '/home/ada/kalshi_btc_better',
+      model: 'gpt-6.3-astra',
+      effort: 'max',
+      ephemeral: true,
+      label: 'Astra 6.3 max-effort Round 5 review',
+      at: at + 1000,
+      endAt: null,
+    },
+  ]);
+
+  // Once SYSTEM_MESSAGE reports the background task finished, shellSpawn closes and parent leaves working after activeMinutes
+  const doneAt = at + 60_000;
+  append(
+    parentFile,
+    {
+      step_index: 6,
+      source: 'SYSTEM',
+      type: 'SYSTEM_MESSAGE',
+      status: 'DONE',
+      created_at: iso(doneAt),
+      content: `The following is a <SYSTEM_MESSAGE>.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=${iso(doneAt)} sender=${CID}/task-4 priority=MESSAGE_PRIORITY_HIGH content=Task id "${CID}/task-4" finished with result:\nDuration: 56s\nCommand exited with code 0.\n\nCommand output:\nCODEX_EXIT=0\n</SYSTEM_MESSAGE>`,
+    },
+  );
+  setMtime(parentFile, doneAt);
+  clock.now = doneAt + 12 * MINUTE;
+
+  const after = get(keyOf(CID));
+  assert.equal(after.shellSpawns[0].endAt, doneAt);
+  assert.equal(after.shellSpawns[0].error, undefined);
+  assert.equal(after.status, 'idle', 'completed background task no longer holds parent in working state forever');
+});

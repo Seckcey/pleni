@@ -4,9 +4,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULTS } from '../config.js';
-import { JsonlTail, readJsonFile, scanHead, stripBom } from '../jsonl.js';
-import { addShellSpawn, closeShellSpawn, publicShellSpawns } from '../spawn.js';
+import { CLAUDE_LABELS, DEFAULTS } from '../config.js';
+import { JsonlTail, readJsonFile, scanHead, scanLines, stripBom } from '../jsonl.js';
+import { addShellSpawn, closeShellSpawn, closeShellSpawnByTask, deferShellSpawn, publicShellSpawns } from '../spawn.js';
 
 const MiB = 1024 * 1024;
 const MINUTE = 60 * 1000;
@@ -16,7 +16,11 @@ const DESKTOP_EVERY_MS = 30 * 1000;
 const TAIL_BYTES = 4 * MiB;
 const CATCH_UP_BYTES = 16 * MiB; // more unread bytes than this: start again near the end
 const HEAD_BYTES = 2 * MiB;
+const SPAWN_SCAN_BYTES = 32 * MiB; // how far before the tail to look for earlier Bash CLI spawns
 const DETAIL_BYTES = 2 * MiB;
+const BASH_COMPACT = Buffer.from('"name":"Bash"');
+const BASH_SPACED = Buffer.from('"name": "Bash"');
+const TASK_NOTIF_BUF = Buffer.from('<task-notification>');
 const MAX_EVENTS = 200;
 const MAX_LINKS = 50;
 const MAX_KEPT = 500; // per file: remembered tool calls, results and messages
@@ -41,10 +45,16 @@ const HANDBACK_TOOLS = new Set(['SubagentHandback', 'StructuredOutput']);
 const COMMAND_ECHO = /^\s*<(command-(name|message|args)|local-command-[a-z-]+|bash-(input|stdout|stderr))>/;
 const INTERRUPTED = /^\s*\[Request interrupted by user/;
 const SYNTHETIC = '<synthetic>';
+const MAX_TOKENS = 1e12;
+const PROBE_PROMPT = /^reply with ready only[.!]?$/i;
+const GENERIC_HEADING = /^(?:agents\.md|claude\.md|instructions|context|findings|disputes|rules|notes|summary|status|overview|scope|output|task|prompt|review|checklist|background)$/i;
+const GENERIC_DIRS = new Set(['temp', 'tmp', 'appdata', 'local', 'roaming', 'users', 'home', 'projects', 'code', 'repos', 'work', 'src', 'test', 'tests', 'release']);
+const LAB_DIRS = new Set(['claude', 'codex', 'grok', 'antigravity']);
 // The permission modes Claude Code writes on each turn (permissionMode), for Roll over to keep.
 const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions', 'dontAsk']);
 
-export function createClaudeSource({ root, desktopRoot = null, localAppData = null, settings = DEFAULTS, now = Date.now } = {}) {
+export function createClaudeSource({ root, extraRoots = [], desktopRoot = null, localAppData = null, settings = DEFAULTS, now = Date.now } = {}) {
+  const rootEntries = buildRootEntries(root, extraRoots);
   const files = new Map();        // transcript path -> FileState
   const journals = new Map();     // workflow journal path -> JournalState
   const desktopFiles = new Map(); // desktop metadata path -> { mtimeMs, info }
@@ -55,11 +65,12 @@ export function createClaudeSource({ root, desktopRoot = null, localAppData = nu
   let found = true;
   let sessions = [];
 
-  const reply = (ok, error, list) => ({ ok, error, root: isText(root) ? root : null, sessions: list });
+  const shownRoot = isText(root) ? root : (rootEntries[0]?.path ?? null);
+  const reply = (ok, error, list) => ({ ok, error, root: shownRoot, sessions: list });
 
   function poll() {
     try {
-      if (!isText(root)) return reply(false, 'No Claude Code folder is set.', []);
+      if (rootEntries.length === 0) return reply(false, 'No Claude Code folder is set.', []);
       const t = now();
       if (isDue(listedAt, t, LIST_EVERY_MS)) {
         found = discover(t);
@@ -93,35 +104,40 @@ export function createClaudeSource({ root, desktopRoot = null, localAppData = nu
   // ---- discovery ----
 
   function discover(t) {
-    const projects = path.join(root, 'projects');
-    if (!isDirectory(projects)) {
+    const cutoff = t - windowOf(settings).recentMs;
+    const seen = new Set();
+    let anyProjects = false;
+    for (const rootInfo of rootEntries) {
+      const projects = path.join(rootInfo.path, 'projects');
+      if (!isDirectory(projects)) continue;
+      anyProjects = true;
+      for (const dir of readDir(projects)) {
+        if (!dir.isDirectory()) continue;
+        const projectDir = path.join(projects, dir.name);
+        for (const entry of readDir(projectDir)) {
+          const m = entry.isFile() && SESSION_FILE.exec(entry.name);
+          if (!m) continue;
+          const file = path.join(projectDir, entry.name);
+          if (!isRecent(file, cutoff)) continue;
+          track(file, { sessionId: m[1], agentId: null, runId: null, metaFile: null, rootInfo }, seen);
+          listAgents(path.join(projectDir, m[1], 'subagents'), m[1], null, cutoff, seen, rootInfo);
+        }
+      }
+    }
+    if (!anyProjects) {
       files.clear();
       journals.clear();
       return false;
-    }
-    const cutoff = t - windowOf(settings).recentMs;
-    const seen = new Set();
-    for (const dir of readDir(projects)) {
-      if (!dir.isDirectory()) continue;
-      const projectDir = path.join(projects, dir.name);
-      for (const entry of readDir(projectDir)) {
-        const m = entry.isFile() && SESSION_FILE.exec(entry.name);
-        if (!m) continue;
-        const file = path.join(projectDir, entry.name);
-        if (!isRecent(file, cutoff)) continue;
-        track(file, { sessionId: m[1], agentId: null, runId: null, metaFile: null }, seen);
-        listAgents(path.join(projectDir, m[1], 'subagents'), m[1], null, cutoff, seen);
-      }
     }
     for (const file of files.keys()) if (!seen.has(file)) files.delete(file);
     for (const file of journals.keys()) if (!seen.has(file)) journals.delete(file);
     return true;
   }
 
-  function listAgents(dir, sessionId, runId, cutoff, seen) {
+  function listAgents(dir, sessionId, runId, cutoff, seen, rootInfo) {
     for (const entry of readDir(dir)) {
       if (entry.isDirectory()) {
-        if (runId === null && entry.name === 'workflows') listWorkflows(path.join(dir, entry.name), sessionId, cutoff, seen);
+        if (runId === null && entry.name === 'workflows') listWorkflows(path.join(dir, entry.name), sessionId, cutoff, seen, rootInfo);
         continue;
       }
       if (!entry.isFile()) continue;
@@ -134,13 +150,13 @@ export function createClaudeSource({ root, desktopRoot = null, localAppData = nu
       const m = AGENT_FILE.exec(entry.name);
       if (!m || !isRecent(file, cutoff)) continue;
       const metaFile = path.join(dir, `agent-${m[1]}.meta.json`);
-      refreshMeta(track(file, { sessionId, agentId: m[1], runId, metaFile }, seen));
+      refreshMeta(track(file, { sessionId, agentId: m[1], runId, metaFile, rootInfo }, seen));
     }
   }
 
-  function listWorkflows(dir, sessionId, cutoff, seen) {
+  function listWorkflows(dir, sessionId, cutoff, seen, rootInfo) {
     for (const run of readDir(dir)) {
-      if (run.isDirectory()) listAgents(path.join(dir, run.name), sessionId, run.name, cutoff, seen);
+      if (run.isDirectory()) listAgents(path.join(dir, run.name), sessionId, run.name, cutoff, seen, rootInfo);
     }
   }
 
@@ -150,6 +166,8 @@ export function createClaudeSource({ root, desktopRoot = null, localAppData = nu
     if (!state) {
       state = newFileState(file, info);
       files.set(file, state);
+    } else {
+      state.rootInfo = info.rootInfo;
     }
     return state;
   }
@@ -166,6 +184,10 @@ export function createClaudeSource({ root, desktopRoot = null, localAppData = nu
     }
     s.started = true;
     if (res.reset) Object.assign(s, freshParse());
+    if (!s.headDone && res.size > TAIL_BYTES) {
+      const tailCwd = res.records.find((r) => isText(r.cwd))?.cwd;
+      scanSpawnsBeforeTail(s, res.size - TAIL_BYTES, isText(tailCwd) ? cleanPath(tailCwd) : s.cwd);
+    }
     for (const record of res.records) applyRecord(s, record);
     if (!s.headDone && res.size > 0) {
       s.headDone = true;
@@ -253,8 +275,11 @@ export function createClaudeSource({ root, desktopRoot = null, localAppData = nu
     for (const s of files.values()) {
       let g = groups.get(s.sessionId);
       if (!g) groups.set(s.sessionId, (g = { main: null, agents: new Map() }));
-      if (s.agentId === null) g.main = s;
-      else if (!g.agents.has(s.agentId)) g.agents.set(s.agentId, s);
+      if (s.agentId === null) {
+        if (!g.main || (s.lastAt ?? 0) > (g.main.lastAt ?? 0)) g.main = s;
+      } else if (!g.agents.has(s.agentId)) {
+        g.agents.set(s.agentId, s);
+      }
     }
     const out = [];
     for (const [sessionId, g] of groups) {
@@ -273,13 +298,14 @@ export function createClaudeSource({ root, desktopRoot = null, localAppData = nu
 
 // ---- per-file state ----
 
-function newFileState(file, { sessionId, agentId, runId, metaFile }) {
+function newFileState(file, { sessionId, agentId, runId, metaFile, rootInfo }) {
   return {
     file,
     sessionId,
     agentId,
     runId,
     metaFile,
+    rootInfo,
     key: agentId === null ? `claude:${sessionId}` : `claude:${sessionId}/${agentId}`,
     tail: new JsonlTail(file, { maxInitialBytes: TAIL_BYTES }),
     started: false, // the tail has been read at least once
@@ -297,12 +323,15 @@ function freshParse() {
     entrypoint: null,
     model: null,
     effort: null,
+    reqModel: null,
+    reqEffort: null,
     mode: null,          // the permission mode of the newest turn
     startedAt: null,
     lastAt: null,
     customTitle: null,
     customSource: null,
     aiTitle: null,
+    firstPrompt: null,
     lastKind: null,      // 'user' | 'assistant' | 'interrupted' | 'handback': the last record that moved a turn
     msgId: null,         // the API message the last assistant line belongs to
     msgText: [],
@@ -319,6 +348,10 @@ function freshParse() {
     ccdSends: [],        // Claude Desktop side-session messages: { at, localId, label }
     shellSpawns: [],     // CLI worker launches seen in Bash commands
     used: null,          // tokens the newest answer read: how full the context (memory) is
+    usageBase: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    usageMsgs: new Map(),
+    costTokens: null,
+    costUsd: null,
     ceiling: null,       // tokens at the newest automatic squeeze: where the next one comes
     squeezes: 0,         // squeezes (compactions) in the whole history, from the newest record's totals
     squeezeTotal: false, // the count came from a running total, so it covers the part not read
@@ -377,18 +410,25 @@ function restart(s) {
     entrypoint: s.entrypoint,
     model: s.model,
     effort: s.effort,
+    reqModel: s.reqModel,
+    reqEffort: s.reqEffort,
     mode: s.mode,
     startedAt: s.startedAt,
     lastAt: s.lastAt,
     customTitle: s.customTitle,
     customSource: s.customSource,
     aiTitle: s.aiTitle,
+    firstPrompt: s.firstPrompt,
     calls: s.calls,
     results: s.results,
     sends: s.sends,
     ccdSends: s.ccdSends,
     shellSpawns: s.shellSpawns,
     used: s.used,
+    usageBase: s.usageBase,
+    usageMsgs: s.usageMsgs,
+    costTokens: s.costTokens,
+    costUsd: s.costUsd,
     ceiling: s.ceiling,
     squeezes: s.squeezes,
     squeezeTotal: s.squeezeTotal,
@@ -403,19 +443,116 @@ function restart(s) {
 // A long file is read from its end, so its title and start time may only be near the head.
 function scanHeadOnce(s) {
   let first = null;
+  let firstUser = null;
   const titles = scanHead(s.file, HEAD_BYTES, (r) => {
     if (TITLE_TYPES.has(r.type)) return true;
     if (first === null && CONVERSATION.has(r.type) && parseTime(r.timestamp) !== null) first = r;
+    if (firstUser === null && r.type === 'user' && r.isMeta !== true) {
+      const prompt = extractUserPrompt(r);
+      if (prompt) firstUser = prompt;
+    }
     return false;
   });
   if (first) s.startedAt = minTime(s.startedAt, parseTime(first.timestamp));
+  if (s.firstPrompt === null && firstUser) s.firstPrompt = firstUser;
   if (s.customTitle || s.aiTitle) return;
   for (const r of titles) applyTitle(s, r);
+}
+
+// Long lead sessions (> 4 MiB) often launch CLI workers earlier in the file. Scan up to 32 MiB
+// before the tail using a raw-byte prefilter so non-Bash lines are skipped without JSON.parse.
+function scanSpawnsBeforeTail(s, tailStart, fallbackCwd) {
+  if (tailStart <= 0) return;
+  const openIds = new Map();
+  const openTasks = new Set();
+  let lastCwd = fallbackCwd;
+
+  const pruneOpen = () => {
+    const activeIds = new Set();
+    const activeTasks = new Set();
+    for (const sp of s.shellSpawns) {
+      if (sp.endAt !== null) continue;
+      if (sp.taskId) activeTasks.add(sp.taskId);
+      else if (sp.callId) activeIds.add(sp.callId);
+    }
+    for (const id of openIds.keys()) if (!activeIds.has(id)) openIds.delete(id);
+    for (const tid of openTasks) if (!activeTasks.has(tid)) openTasks.delete(tid);
+  };
+
+  const prefilter = (buf) => {
+    if (buf.includes(BASH_COMPACT) || buf.includes(BASH_SPACED)) return true;
+    for (const idBuf of openIds.values()) if (buf.includes(idBuf)) return true;
+    if ((openTasks.size > 0 || openIds.size > 0) && buf.includes(TASK_NOTIF_BUF)) return true;
+    return false;
+  };
+
+  scanLines(s.file, { start: Math.max(0, tailStart - SPAWN_SCAN_BYTES), end: tailStart, prefilter }, (r) => {
+    if (isText(r.cwd)) lastCwd = cleanPath(r.cwd);
+    const at = parseTime(r.timestamp);
+    if (r.type === 'queue-operation' && isText(r.content) && r.content.includes('<task-notification>')) {
+      applyTaskNotifications(s, r.content, at ?? s.lastAt);
+      pruneOpen();
+      return;
+    }
+    if (r.type === 'assistant') {
+      const msg = isObject(r.message) ? r.message : {};
+      for (const block of blocks(msg.content)) {
+        if (block.type !== 'tool_use' || !isText(block.id) || textOrNull(block.name) !== 'Bash') continue;
+        const input = isObject(block.input) ? block.input : {};
+        if (!isText(input.command)) continue;
+        const added = addShellSpawn(s.shellSpawns, block.id, input.command, lastCwd, at, {
+          hint: textOrNull(input.description),
+        });
+        if (added?.callId) openIds.set(added.callId, Buffer.from(added.callId));
+      }
+      return;
+    }
+    if (r.type !== 'user' || r.isMeta === true) return;
+    const content = isObject(r.message) ? r.message.content : null;
+    if (typeof content === 'string' && content.includes('<task-notification>')) {
+      applyTaskNotifications(s, content, at ?? s.lastAt);
+      pruneOpen();
+      return;
+    }
+    for (const block of blocks(content)) {
+      if (block.type === 'tool_result' && isText(block.tool_use_id) && openIds.has(block.tool_use_id)) {
+        const id = block.tool_use_id;
+        const res = isObject(r.toolUseResult) ? r.toolUseResult : null;
+        const outText = resultText(block.content);
+        const bgTaskId = textOrNull(res?.backgroundTaskId) ?? bgTaskIdIn(outText);
+        if (bgTaskId) {
+          deferShellSpawn(s.shellSpawns, id, bgTaskId);
+          openIds.delete(id);
+          openTasks.add(bgTaskId);
+        } else {
+          closeShellSpawn(s.shellSpawns, id, at, { error: block.is_error === true });
+          openIds.delete(id);
+        }
+      } else if (block.type === 'text' && isText(block.text) && block.text.includes('<task-notification>')) {
+        applyTaskNotifications(s, block.text, at ?? s.lastAt);
+        pruneOpen();
+      }
+    }
+  });
 }
 
 function applyRecord(s, r) {
   if (TITLE_TYPES.has(r.type)) {
     applyTitle(s, r);
+    return;
+  }
+  if (r.type === 'cost-state') {
+    applyCostState(s, r);
+    return;
+  }
+  if (r.type === 'api-request') {
+    applyApiRequest(s, r);
+    return;
+  }
+  if (r.type === 'queue-operation' && isText(r.content) && r.content.includes('<task-notification>')) {
+    const qAt = parseTime(r.timestamp);
+    if (qAt !== null) s.lastAt = s.lastAt === null ? qAt : Math.max(s.lastAt, qAt);
+    applyTaskNotifications(s, r.content, qAt ?? s.lastAt);
     return;
   }
   if (!CONVERSATION.has(r.type)) return;
@@ -428,7 +565,8 @@ function applyRecord(s, r) {
   if (isText(r.cwd)) s.cwd = cleanPath(r.cwd);
   if (isText(r.gitBranch)) s.branch = r.gitBranch;
   if (isText(r.entrypoint)) s.entrypoint = r.entrypoint;
-  if (isText(r.effort)) s.effort = r.effort;
+  const effort = textOrNull(r.effort) ?? textOrNull(r.perTurnEffort);
+  if (effort) s.effort = effort;
   if (PERMISSION_MODES.has(r.permissionMode)) s.mode = r.permissionMode;
   if (r.type === 'assistant') applyAssistant(s, r, at);
   else if (r.type === 'user') applyUser(s, r, at);
@@ -464,6 +602,7 @@ function applyAssistant(s, r, at) {
     const u = msg.usage;
     const used = count(u.input_tokens) + count(u.cache_creation_input_tokens) + count(u.cache_read_input_tokens);
     if (used > 0) s.used = used;
+    recordUsage(s, id ?? textOrNull(r.uuid), u);
   }
   for (const block of blocks(msg.content)) {
     if (block.type === 'text' && isText(block.text)) {
@@ -499,6 +638,79 @@ function count(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
+function tok(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_TOKENS ? Math.round(value) : 0;
+}
+
+function recordUsage(s, key, u) {
+  if (!key) return;
+  const next = [tok(u.input_tokens), tok(u.output_tokens), tok(u.cache_read_input_tokens), tok(u.cache_creation_input_tokens)];
+  const prev = s.usageMsgs.get(key);
+  if (prev) {
+    for (let i = 0; i < 4; i++) prev[i] = Math.max(prev[i], next[i]);
+    return;
+  }
+  if (s.usageMsgs.size >= MAX_KEPT) {
+    const oldestKey = s.usageMsgs.keys().next().value;
+    const old = s.usageMsgs.get(oldestKey);
+    s.usageMsgs.delete(oldestKey);
+    s.usageBase.input += old[0];
+    s.usageBase.output += old[1];
+    s.usageBase.cacheRead += old[2];
+    s.usageBase.cacheWrite += old[3];
+  }
+  s.usageMsgs.set(key, next);
+}
+
+function applyCostState(s, r) {
+  if (typeof r.totalCostUSD === 'number' && Number.isFinite(r.totalCostUSD) && r.totalCostUSD >= 0 && r.totalCostUSD <= 1e6) {
+    s.costUsd = Math.round(r.totalCostUSD * 1e6) / 1e6;
+  }
+  if (!isObject(r.modelUsage)) return;
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let any = false;
+  for (const m of Object.values(r.modelUsage)) {
+    if (!isObject(m)) continue;
+    any = true;
+    input += tok(m.inputTokens);
+    output += tok(m.outputTokens);
+    cacheRead += tok(m.cacheReadInputTokens);
+    cacheWrite += tok(m.cacheCreationInputTokens);
+  }
+  if (any) s.costTokens = { input, output, cacheRead, cacheWrite };
+}
+
+function applyApiRequest(s, r) {
+  const params = isObject(r.params) ? r.params : null;
+  if (!params) return;
+  if (isText(params.model) && params.model !== SYNTHETIC) s.reqModel = params.model;
+  const effort = isObject(params.output_config) ? textOrNull(params.output_config.effort) : null;
+  if (effort) s.reqEffort = effort;
+}
+
+function tokensOf(s) {
+  let input = s.usageBase.input;
+  let output = s.usageBase.output;
+  let cacheRead = s.usageBase.cacheRead;
+  let cacheWrite = s.usageBase.cacheWrite;
+  for (const [i, o, cr, cw] of s.usageMsgs.values()) {
+    input += i;
+    output += o;
+    cacheRead += cr;
+    cacheWrite += cw;
+  }
+  if (s.costTokens) {
+    input = Math.max(input, s.costTokens.input);
+    output = Math.max(output, s.costTokens.output);
+    cacheRead = Math.max(cacheRead, s.costTokens.cacheRead);
+    cacheWrite = Math.max(cacheWrite, s.costTokens.cacheWrite);
+  }
+  return { input, output, cacheRead, cacheWrite, total: input + output + cacheWrite };
+}
+
 function addToolUse(s, block, at) {
   const name = textOrNull(block.name);
   const input = isObject(block.input) ? block.input : {};
@@ -506,7 +718,9 @@ function addToolUse(s, block, at) {
   if (AGENT_TOOLS.has(name)) {
     remember(s.calls, block.id, { at, description: textOrNull(input.description), background: input.run_in_background === true });
   } else if (name === 'Bash' && isText(input.command)) {
-    addShellSpawn(s.shellSpawns, block.id, input.command, s.cwd, at);
+    addShellSpawn(s.shellSpawns, block.id, input.command, s.cwd, at, {
+      hint: textOrNull(input.description),
+    });
   } else if (name === 'SendMessage') {
     const to = textOrNull(input.to) ?? textOrNull(input.recipient);
     const label = textOrNull(input.summary) ?? firstLine(input.message) ?? firstLine(input.content);
@@ -538,10 +752,20 @@ function applyUser(s, r, at) {
     }
   }
   let interrupted = false;
+  const promptTexts = [];
   for (const text of texts) {
-    if (typeof text !== 'string' || COMMAND_ECHO.test(text)) continue;
+    if (typeof text !== 'string') continue;
+    if (text.includes('<task-notification>')) applyTaskNotifications(s, text, at ?? s.lastAt);
+    if (COMMAND_ECHO.test(text)) continue;
     if (INTERRUPTED.test(text)) interrupted = true;
-    else prompt = true;
+    else {
+      prompt = true;
+      promptTexts.push(text);
+    }
+  }
+  if (s.firstPrompt === null && promptTexts.length) {
+    const first = clipBlock(promptTexts.join('\n'), 2000);
+    if (first) s.firstPrompt = first;
   }
   if (interrupted) {
     s.lastKind = 'interrupted';
@@ -560,17 +784,44 @@ function closeToolUse(s, block, r, at) {
   if (!isText(id)) return null;
   const name = s.open.get(id)?.name ?? null;
   s.open.delete(id);
-  closeShellSpawn(s.shellSpawns, id, at);
   const res = isObject(r.toolUseResult) ? r.toolUseResult : null;
+  const outText = resultText(block.content);
+  const bgTaskId = textOrNull(res?.backgroundTaskId) ?? bgTaskIdIn(outText);
+  if (bgTaskId) {
+    deferShellSpawn(s.shellSpawns, id, bgTaskId);
+  } else {
+    closeShellSpawn(s.shellSpawns, id, at, { error: block.is_error === true });
+  }
   const agentId = res && isText(res.agentId) && AGENT_ID.test(res.agentId) ? res.agentId : null;
   if (!s.calls.has(id) && !(agentId && isText(res.status))) return name;
   remember(s.results, id, {
     at,
     agentId,
     async: res?.status === 'async_launched' || res?.isAsync === true,
-    text: clip(collapse(resultText(block.content)), 280),
+    text: clip(collapse(outText), 280),
   });
   return name;
+}
+
+function bgTaskIdIn(text) {
+  if (!isText(text)) return null;
+  const m = /Command running in background with ID:\s*([A-Za-z0-9_-]+)/i.exec(text);
+  return m ? m[1] : null;
+}
+
+function applyTaskNotifications(s, content, at) {
+  if (!isText(content) || !Number.isFinite(at)) return;
+  const re = /<task-notification>([\s\S]*?)<\/task-notification>/gi;
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    const body = m[1];
+    const taskId = /<task-id>\s*([^<\s]+)\s*<\/task-id>/i.exec(body)?.[1] ?? null;
+    const toolUseId = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/i.exec(body)?.[1] ?? null;
+    const status = /<status>\s*([^<\s]+)\s*<\/status>/i.exec(body)?.[1]?.toLowerCase() ?? '';
+    const error = status === 'failed' || status === 'error' || status === 'killed' || status === 'cancelled' || status === 'canceled';
+    if (taskId) closeShellSpawnByTask(s.shellSpawns, taskId, at, { error });
+    if (toolUseId) closeShellSpawn(s.shellSpawns, toolUseId, at, { error, force: true });
+  }
 }
 
 // ---- links, titles, status ----
@@ -581,7 +832,7 @@ function linkGroup({ sessionId, g, desk, journalIndex, snippets }) {
   for (const s of nodes) {
     const journal = s.runId === null ? null : journalIndex.get(`${sessionId}/${s.runId}`) ?? null;
     const workflowLabel = journal?.labels.get(s.agentId) ?? null;
-    const [title, titleSource] = titleOf(s, s.agentId === null ? desk : null, workflowLabel);
+    const [title, titleSource] = titleOf(s, s.agentId === null ? desk : null, workflowLabel, snippets);
     views.set(s.key, { s, journal, title, titleSource, parentKey: parentKeyOf(s), links: [], finishedAt: null, done: false });
   }
   const byToolUse = new Map();
@@ -653,6 +904,7 @@ function addLink(view, at, dir, child, label) {
 function toSession(view, desk, t, win, snippets) {
   const s = view.s;
   const agent = s.agentId !== null;
+  const rootInfo = s.rootInfo ?? { label: CLAUDE_LABELS.plan, billing: 'plan', primary: true };
   return {
     platform: 'claude',
     key: s.key,
@@ -660,13 +912,16 @@ function toSession(view, desk, t, win, snippets) {
     parentKey: view.parentKey,
     kind: agent ? 'agent' : 'session',
     spawned: agent, // started by its parent session; chain rules leave it there
+    accountLabel: rootInfo.label,
+    billing: rootInfo.billing,
+    readOnly: rootInfo.primary === false,
     title: view.title,
     titleSource: view.titleSource,
     cwd: s.cwd ?? desk?.cwd ?? null,
     branch: s.branch,
     entrypoint: s.entrypoint,
-    model: s.model ?? (agent ? (s.meta?.model === FORK_MODEL ? null : s.meta?.model) : desk?.model) ?? null,
-    effort: s.effort ?? (agent ? null : desk?.effort) ?? null,
+    model: s.model ?? s.reqModel ?? (agent ? (s.meta?.model === FORK_MODEL ? null : s.meta?.model) : desk?.model) ?? null,
+    effort: s.effort ?? s.reqEffort ?? (agent ? null : desk?.effort) ?? null,
     workerType: agent ? s.meta?.agentType ?? null : null,
     chosen: agent ? chosenOf(s.meta) : null,
     mode: agent ? null : s.mode,
@@ -679,11 +934,13 @@ function toSession(view, desk, t, win, snippets) {
     links: view.links.sort((a, b) => a.at - b.at).slice(-MAX_LINKS),
     shellSpawns: publicShellSpawns(s.shellSpawns),
     archived: desk?.isArchived === true,
+    tokens: tokensOf(s),
+    costUsd: s.costUsd,
     context: agent ? null : { used: s.used, size: s.ceiling, squeezes: s.squeezes, squeezesAtLeast: s.partial && !s.squeezeTotal, squeezedAt: s.squeezedAt },
   };
 }
 
-function titleOf(s, desk, workflowLabel) {
+function titleOf(s, desk, workflowLabel, snippets) {
   const choices = [
     [s.customTitle, s.customSource],
     [s.aiTitle, 'ai-title'],
@@ -695,7 +952,112 @@ function titleOf(s, desk, workflowLabel) {
     const title = isText(text) ? clip(collapse(text), 120) : '';
     if (title) return [title, source];
   }
+  if (s.agentId === null && snippets && (s.entrypoint === 'sdk-cli' || s.rootInfo?.primary === false)) {
+    const derived = claudePromptTitle(s.firstPrompt, s.cwd ?? desk?.cwd ?? null);
+    if (derived) return [derived, 'first-prompt'];
+  }
   return [null, null];
+}
+
+function extractUserPrompt(r) {
+  const content = isObject(r.message) ? r.message.content : null;
+  const texts = typeof content === 'string'
+    ? [content]
+    : blocks(content).filter((b) => b.type === 'text' && typeof b.text === 'string').map((b) => b.text);
+  const kept = texts.filter((t) => !COMMAND_ECHO.test(t) && !INTERRUPTED.test(t));
+  return kept.length ? clipBlock(kept.join('\n'), 2000) : null;
+}
+
+function claudePromptTitle(raw, cwd) {
+  const { slice, folder } = folderContext(cwd);
+  if (!isText(raw)) return slice || folder ? clip(`Headless run · ${slice || folder}`, 120) : null;
+  const collapsed = collapse(raw);
+  if (!collapsed || PROBE_PROMPT.test(collapsed)) return null;
+  const fileMatch = /^read\s+and\s+follow\s+["'`]?([^\s"'`]+?\.md)\b/i.exec(collapsed);
+  if (fileMatch) {
+    const stem = (fileMatch[1].split(/[\\/]+/).pop() || '').replace(/\.md$/i, '');
+    const sliceBrief = /^(.+?)-brief(?:-(\d+))?$/i.exec(stem);
+    const base = sliceBrief ? (sliceBrief[2] ? `${sliceBrief[1]} #${sliceBrief[2]}` : sliceBrief[1]) : stem;
+    if (base) return clip(withPlace(base, slice), 120);
+  }
+  for (const line of raw.split('\n')) {
+    const hm = /^\s*#{1,3}\s+(.+)$/.exec(line);
+    if (!hm) continue;
+    const heading = collapse(hm[1].replace(/^\s*(?:[-*+]\s+)+/, ''));
+    if (heading && !GENERIC_HEADING.test(heading)) return clip(withPlace(heading, slice), 120);
+  }
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('<')) continue;
+    const roleMatch = /^you\s+are\s+(?:the\s+|a\s+|an\s+)?([^.\n]{3,90})/i.exec(trimmed);
+    if (roleMatch) {
+      const role = collapse(roleMatch[1]);
+      const capRole = role ? role[0].toUpperCase() + role.slice(1) : '';
+      if (capRole) return clip(withPlace(capRole, slice || folder), 120);
+    }
+    const clean = collapse(trimmed.replace(/^\s*#{1,6}\s*/, '').replace(/^\s*(?:[-*+]\s+)+/, ''));
+    if (clean) return clip(withPlace(clean, slice), 120);
+  }
+  return slice || folder ? clip(`Headless run · ${slice || folder}`, 120) : null;
+}
+
+function withPlace(title, place) {
+  if (!place) return title;
+  const norm = (v) => v.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (norm(title).includes(norm(place))) return title;
+  return `${title} · ${place}`;
+}
+
+function folderContext(cwd) {
+  if (!isText(cwd)) return { slice: null, folder: null };
+  const parts = cleanPath(cwd).replace(/\\/g, '/').split('/').filter((p) => p && p !== '.');
+  const lower = parts.map((p) => p.toLowerCase());
+  for (let i = 0; i < parts.length; i++) {
+    if (lower[i] === '.claude' && lower[i + 1] === 'worktrees' && parts[i + 2]) {
+      return { slice: parts[i + 2], folder: i > 0 ? parts[i - 1] : null };
+    }
+    if (lower[i] === '_worktrees' && parts[i + 1]) {
+      const sub = LAB_DIRS.has(lower[i + 1]) ? parts[i + 2] : parts[i + 1];
+      return { slice: sub || null, folder: null };
+    }
+  }
+  const last = parts.at(-1);
+  if (last && !/^[a-z]:$/i.test(last) && !GENERIC_DIRS.has(last.toLowerCase())) return { slice: null, folder: last };
+  return { slice: null, folder: null };
+}
+
+function buildRootEntries(root, extraRoots) {
+  const out = [];
+  const seen = new Set();
+  const norm = (dir) => {
+    const resolved = path.resolve(dir);
+    return process.platform === 'win32' || process.platform === 'darwin' || /^[a-z]:/i.test(resolved)
+      ? resolved.toLowerCase()
+      : resolved;
+  };
+  if (isText(root)) {
+    const consoleDir = /^\.claude[-_]?api$/i.test(baseName(root) || '');
+    seen.add(norm(root));
+    out.push({
+      path: root,
+      label: consoleDir ? CLAUDE_LABELS.api : CLAUDE_LABELS.plan,
+      billing: consoleDir ? 'api' : 'plan',
+      primary: !consoleDir,
+    });
+  }
+  for (const item of Array.isArray(extraRoots) ? extraRoots : []) {
+    const rawPath = isObject(item) ? item.path : item;
+    if (!isText(rawPath)) continue;
+    const key = norm(rawPath);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const billing = isObject(item) && item.billing === 'plan' ? 'plan' : 'api';
+    const custom = isObject(item) && isText(item.label) ? clip(collapse(item.label), 40) : '';
+    const base = baseName(rawPath) || 'extra';
+    const label = custom || (billing === 'plan' ? CLAUDE_LABELS.plan : /^\.claude[-_]?api$/i.test(base) ? CLAUDE_LABELS.api : `Console (${base})`);
+    out.push({ path: rawPath, label, billing, primary: false });
+  }
+  return out;
 }
 
 function parentKeyOf(s) {
@@ -753,8 +1115,11 @@ function linkDesktopSessions(sessions, groups, desktop, desktopByLocal, snippets
     if (s.kind !== 'session' || s.parentKey) continue;
     const desk = desktop.get(s.id);
     const parentCliId = desk?.spawnedFrom ? desktopByLocal.get(desk.spawnedFrom) : null;
-    if (!parentCliId || parentCliId === s.id || desktop.get(parentCliId)?.isArchived === true) continue;
+    if (!parentCliId || parentCliId === s.id) continue;
+    const parentDesk = desktop.get(parentCliId);
     s.parentKey = `claude:${parentCliId}`;
+    if (parentDesk?.title) s.parentTitle = parentDesk.title;
+    if (parentDesk?.isArchived === true) continue;
     s.spawned = true;
     const parent = byKey.get(s.parentKey);
     const main = groups.get(s.id)?.main ?? null;
@@ -785,7 +1150,7 @@ function rollUpWorking(sessions) {
     if (x.status !== 'working' || x.archived) continue;
     const seen = new Set([x.key]);
     let parent = x.parentKey ? byKey.get(x.parentKey) : null;
-    while (parent && !seen.has(parent.key) && (parent.status === 'ready' || parent.status === 'idle')) {
+    while (parent && !parent.archived && !seen.has(parent.key) && (parent.status === 'ready' || parent.status === 'idle')) {
       seen.add(parent.key);
       parent.status = 'working';
       parent = parent.parentKey ? byKey.get(parent.parentKey) : null;

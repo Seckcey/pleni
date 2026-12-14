@@ -16,11 +16,13 @@ export const DEFAULTS = deepFreeze({
   mapDensity: 'detailed',
   // The Map's AI tools button: a tile for each AI tool, with its sessions under it.
   toolTiles: false,
+  // Watch-only mode: hides task dispatch, messaging, terminal launch, and merge controls.
+  watchOnly: false,
   window: { activeMinutes: 10, recentHours: 24, staleMinutes: 30 },
   showReviewers: false,
   modelTiers: { senior: ['opus', 'fable', 'astra'], junior: ['sonnet', 'haiku', 'sol', 'luna', 'mini'] },
   sources: {
-    claude: { enabled: true, root: null },
+    claude: { enabled: true, root: null, roots: null },
     claudeDesktop: { enabled: true, root: null },
     codex: { enabled: true, root: null },
     grok: { enabled: true, root: null },
@@ -81,6 +83,12 @@ const MAX_PROJECT_REPOS = 20;
 const MAX_ALL_FOLDERS = 100;
 const MAX_ALL_REPOS = 100;
 const MAX_PART_LABEL = 40;
+const MAX_CLAUDE_EXTRA_ROOTS = 10;
+const CLAUDE_BILLINGS = ['api', 'plan'];
+export const CLAUDE_LABELS = Object.freeze({
+  plan: 'Ultra plan',
+  api: 'Console (API credits)',
+});
 export const PROJECT_LIMITS = deepFreeze({
   projects: MAX_PROJECT_LIST,
   folders: MAX_PROJECT_FOLDERS,
@@ -129,8 +137,10 @@ export function resolveRoots(settings, env = process.env, home = os.homedir(), p
   const p = pathFor(plat);
   const sources = isObject(settings?.sources) ? settings.sources : {};
   const pick = (name, fallback) => rootFor(sources[name]?.root, p) ?? fallback;
+  const claude = pick('claude', envPath(env, 'CLAUDE_CONFIG_DIR', p) || p.join(homeDir, '.claude'));
   return {
-    claude: pick('claude', envPath(env, 'CLAUDE_CONFIG_DIR', p) || p.join(homeDir, '.claude')),
+    claude,
+    claudeExtra: resolveClaudeExtra(sources, env, homeDir, plat, p, claude),
     claudeDesktop: pick('claudeDesktop', desktopRoot(env, plat, homeDir, p)),
     codex: pick('codex', envPath(env, 'CODEX_HOME', p) || p.join(homeDir, '.codex')),
     grok: pick('grok', envPath(env, 'GROK_HOME', p) || p.join(homeDir, '.grok')),
@@ -162,6 +172,7 @@ export function cleanSettings(raw) {
     groupBy: oneOf(r.groupBy, GROUP_BY, DEFAULTS.groupBy),
     mapDensity: oneOf(r.mapDensity, MAP_DENSITY, DEFAULTS.mapDensity),
     toolTiles: cleanBool(r.toolTiles, DEFAULTS.toolTiles),
+    watchOnly: cleanBool(r.watchOnly, DEFAULTS.watchOnly),
     window: cleanWindow(r.window),
     showReviewers: cleanBool(r.showReviewers, DEFAULTS.showReviewers),
     modelTiers: cleanTiers(r.modelTiers),
@@ -244,12 +255,32 @@ function cleanSources(raw) {
   for (const name of ['claude', 'claudeDesktop', 'codex', 'grok', 'antigravity']) {
     const src = isObject(s[name]) ? s[name] : {};
     out[name] = { enabled: cleanBool(src.enabled, DEFAULTS.sources[name].enabled), root: cleanRoot(src.root) };
+    if (name === 'claude') out.claude.roots = cleanClaudeRoots(src.roots);
   }
   const m = isObject(s.mailbox) ? s.mailbox : {};
   out.mailbox = {
     enabled: cleanBool(m.enabled, DEFAULTS.sources.mailbox.enabled),
     root: cleanRoot(m.root),
   };
+  return out;
+}
+
+function cleanClaudeRoots(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (out.length >= MAX_CLAUDE_EXTRA_ROOTS) break;
+    const rawPath = isObject(item) ? item.path : item;
+    const folder = cleanRoot(rawPath, MAX_PROJECT_FOLDER);
+    if (!folder) continue;
+    const key = process.platform === 'win32' || process.platform === 'darwin' || /^[a-z]:/i.test(folder) ? folder.toLowerCase() : folder;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const billing = isObject(item) && CLAUDE_BILLINGS.includes(item.billing) ? item.billing : 'api';
+    const label = (isObject(item) && cleanText(item.label, MAX_PART_LABEL)) || null;
+    out.push({ path: folder, label, billing });
+  }
   return out;
 }
 
@@ -487,6 +518,41 @@ function rootFor(value, p) {
   if (typeof value !== 'string') return null;
   const root = value.trim();
   return root && p.isAbsolute(root) ? root : null;
+}
+
+function resolveClaudeExtra(sources, env, homeDir, plat, p, primaryRoot) {
+  const nocase = plat === 'win32' || plat === 'darwin';
+  const norm = (dir) => {
+    const resolved = p.resolve(dir);
+    return nocase || /^[a-z]:/i.test(resolved) ? resolved.toLowerCase() : resolved;
+  };
+  const seen = new Set(primaryRoot ? [norm(primaryRoot)] : []);
+  const configured = sources.claude?.roots;
+  let rawList;
+  if (Array.isArray(configured)) {
+    rawList = configured;
+  } else if (typeof env?.PLENI_CLAUDE_ROOTS === 'string' && env.PLENI_CLAUDE_ROOTS.trim()) {
+    const sep = plat === 'win32' || env.PLENI_CLAUDE_ROOTS.includes(';') ? ';' : ':';
+    rawList = env.PLENI_CLAUDE_ROOTS.split(sep).map((s) => ({ path: s.trim(), label: null, billing: 'api' }));
+  } else {
+    rawList = [{ path: p.join(homeDir, '.claude-api'), label: CLAUDE_LABELS.api, billing: 'api' }];
+  }
+  const out = [];
+  for (const item of rawList) {
+    if (out.length >= MAX_CLAUDE_EXTRA_ROOTS) break;
+    const rawPath = isObject(item) ? item.path : item;
+    const folder = rootFor(rawPath, p);
+    if (!folder) continue;
+    const key = norm(folder);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const billing = isObject(item) && item.billing === 'plan' ? 'plan' : 'api';
+    const custom = isObject(item) ? cleanText(item.label, MAX_PART_LABEL) : '';
+    const base = p.basename(folder);
+    const label = custom || (billing === 'plan' ? CLAUDE_LABELS.plan : /^\.claude[-_]?api$/i.test(base) ? CLAUDE_LABELS.api : `Console (${base})`);
+    out.push({ path: folder, label, billing });
+  }
+  return out;
 }
 
 // ---- file helpers ----

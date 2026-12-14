@@ -3,6 +3,7 @@
 // any server. Only numbers and de-duplication keys are kept in memory, never text from a session.
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { CLAUDE_LABELS } from './config.js';
 import { stripBom } from './jsonl.js';
 
 const MiB = 1024 * 1024;
@@ -270,6 +271,80 @@ function claudeLine(ledger, win) {
   };
 }
 
+function newApiCostData() {
+  return { lastTs: null, lastCost: 0, costDays: new Map() };
+}
+
+function costNum(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e6 ? value : null;
+}
+
+function claudeApiLine(ledger, win, fallbackTs) {
+  const onTokens = claudeLine(ledger, win);
+  return (rec, state) => {
+    const d = (state.data ??= newApiCostData());
+    if (rec.type === 'assistant') {
+      const ts = millis(rec.timestamp);
+      if (Number.isFinite(ts)) d.lastTs = ts;
+      onTokens(rec);
+      return;
+    }
+    if (rec.type === 'cost-state') {
+      const cur = costNum(rec.totalCostUSD);
+      if (cur === null) return;
+      const delta = cur < d.lastCost ? cur : cur - d.lastCost;
+      d.lastCost = cur;
+      if (delta <= 0) return;
+      const i = dayIndex(win, d.lastTs ?? fallbackTs);
+      if (i < 0) return;
+      const key = win.keys[i];
+      d.costDays.set(key, (d.costDays.get(key) ?? 0) + delta);
+    }
+  };
+}
+
+function apiCosts(files, win) {
+  let week = 0;
+  let today = 0;
+  const todayKey = win.keys[DAY_COUNT - 1];
+  for (const state of files) {
+    for (const [key, val] of state?.data?.costDays ?? []) {
+      if (win.keys.includes(key)) week += val;
+      if (key === todayKey) today += val;
+    }
+  }
+  return {
+    costToday: Math.round(today * 1e6) / 1e6,
+    costWeek: Math.round(week * 1e6) / 1e6,
+  };
+}
+
+function accountAnswer({ label, billing, win, buckets = null, atLeast = false, costToday = null, costWeek = null }) {
+  const base = toolAnswer({ on: true, win, buckets, atLeast });
+  return { label, billing, today: base.today, week: base.week, days: base.days, atLeast: base.atLeast, costToday, costWeek };
+}
+
+function groupClaudeExtra(raw) {
+  const planFolders = [];
+  const byLabel = new Map();
+  if (!Array.isArray(raw)) return { planFolders, apiGroups: [] };
+  for (const item of raw) {
+    if (!isObject(item) || typeof item.path !== 'string' || !item.path) continue;
+    if (item.billing === 'plan') {
+      planFolders.push(item.path);
+      continue;
+    }
+    const label = text(item.label) ?? CLAUDE_LABELS.api;
+    if (!byLabel.has(label)) byLabel.set(label, []);
+    const list = byLabel.get(label);
+    if (!list.includes(item.path)) list.push(item.path);
+  }
+  return {
+    planFolders,
+    apiGroups: [...byLabel.entries()].map(([label, folders]) => ({ label, folders })),
+  };
+}
+
 async function claudeFiles(roots, win, budget, limits) {
   const found = [];
   for (const root of roots) {
@@ -487,6 +562,7 @@ async function followGrok(cand, state, budget, ledger, win) {
 export function createUsage({ getRoots, getSettings, now = Date.now, claudeLimits = null, maxBytes = MAX_BYTES, maxFiles = MAX_FILES } = {}) {
   const limits = { maxFiles };
   const state = Object.fromEntries(TOOLS.map((name) => [name, { rootKey: null, files: new Map(), ledger: createLedger() }]));
+  const apiState = new Map();
   let cache = null;
   let running = null;
 
@@ -531,11 +607,14 @@ export function createUsage({ getRoots, getSettings, now = Date.now, claudeLimit
     const on = enabled(settings, name);
     const counted = !UNCOUNTED.has(name);
     if (!on) return toolAnswer({ on, win, counted });
+    const extra = name === 'claude' ? groupClaudeExtra(roots.claudeExtra) : { planFolders: [], apiGroups: [] };
     const folders = name === 'claude'
-      ? [roots.claude, enabled(settings, 'claudeDesktop') ? roots.claudeDesktop : null]
+      ? [roots.claude, enabled(settings, 'claudeDesktop') ? roots.claudeDesktop : null, ...extra.planFolders]
       : [roots[name]];
     const known = [...new Set(folders.filter((f) => typeof f === 'string' && f))];
-    if (known.length === 0) return toolAnswer({ on, win, counted, error: `Pleni does not know where ${NAMES[name]} keeps its files.` });
+    if (known.length === 0 && extra.apiGroups.length === 0) {
+      return toolAnswer({ on, win, counted, error: `Pleni does not know where ${NAMES[name]} keeps its files.` });
+    }
     const mine = state[name];
     const rootKey = JSON.stringify(known);
     if (mine.rootKey !== rootKey) {
@@ -543,13 +622,69 @@ export function createUsage({ getRoots, getSettings, now = Date.now, claudeLimit
       mine.files = new Map();
       mine.ledger = createLedger();
     }
+    const apiAccounts = name === 'claude' ? await readClaudeApiAccounts(extra.apiGroups, settings, win) : null;
     const budget = { bytes: maxBytes, cut: false };
     mine.ledger.prune(win.start);
-    const buckets = await collectTool(name, known, mine, win, budget);
+    let buckets = known.length > 0 ? await collectTool(name, known, mine, win, budget) : null;
+    if (buckets === null && apiAccounts?.length) buckets = emptyBuckets();
     // Claude Code's limits do not come from its session files, so they show even without them.
     const found = name === 'claude' ? await claudeHook() : name === 'codex' && buckets ? codexLimits(mine.files.values()) : null;
     if (buckets === null) return toolAnswer({ on, win, counted, limits: found, error: `Pleni could not find the ${NAMES[name]} files on this computer.` });
-    return toolAnswer({ on, win, counted, buckets, atLeast: budget.cut, limits: found });
+    const base = toolAnswer({ on, win, counted, buckets, atLeast: budget.cut, limits: found });
+    if (name !== 'claude') return base;
+    const ultra = {
+      label: CLAUDE_LABELS.plan,
+      billing: 'plan',
+      today: base.today,
+      week: base.week,
+      days: base.days,
+      atLeast: base.atLeast,
+      costToday: null,
+      costWeek: null,
+    };
+    return { ...base, accounts: [ultra, ...(apiAccounts ?? [])] };
+  }
+
+  async function readClaudeApiAccounts(apiGroups, settings, win) {
+    const keepLabels = new Set(apiGroups.map((g) => g.label));
+    for (const label of apiState.keys()) if (!keepLabels.has(label)) apiState.delete(label);
+    const configured = Array.isArray(settings?.sources?.claude?.roots);
+    const out = [];
+    for (const group of apiGroups) {
+      const exists = await anyFolder(group.folders);
+      if (!exists && !configured) continue;
+      let groupState = apiState.get(group.label);
+      const rootKey = JSON.stringify(group.folders);
+      if (!groupState || groupState.rootKey !== rootKey) {
+        groupState = { rootKey, files: new Map(), ledger: createLedger() };
+        apiState.set(group.label, groupState);
+      }
+      groupState.ledger.prune(win.start);
+      if (!exists) {
+        out.push(accountAnswer({ label: group.label, billing: 'api', win, costToday: 0, costWeek: 0 }));
+        continue;
+      }
+      const apiBudget = { bytes: maxBytes, cut: false };
+      const cands = await claudeFiles(group.folders, win, apiBudget, limits);
+      await follow(cands, groupState, apiBudget, (cand, file) => followLines(
+        cand,
+        file,
+        apiBudget,
+        (l) => l.includes('"usage"') || l.includes('"cost-state"'),
+        claudeApiLine(groupState.ledger, win, cand.mtimeMs),
+      ));
+      const costs = apiCosts(cands.map((c) => groupState.files.get(c.file)), win);
+      out.push(accountAnswer({
+        label: group.label,
+        billing: 'api',
+        win,
+        buckets: groupState.ledger.buckets(win),
+        atLeast: apiBudget.cut,
+        costToday: costs.costToday,
+        costWeek: costs.costWeek,
+      }));
+    }
+    return out;
   }
 
   // The hook never stops a read: if it fails, Claude Code simply has no limits to show.

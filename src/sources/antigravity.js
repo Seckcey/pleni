@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { JsonlTail, readJsonFile, scanHead, stripBom } from '../jsonl.js';
+import { addShellSpawn, closeShellSpawn, publicShellSpawns } from '../spawn.js';
 
 const MiB = 1024 * 1024;
 const SECOND = 1000;
@@ -53,7 +54,15 @@ const LOGS = ['.system_generated', 'logs'];
 const TRANSCRIPTS = ['transcript_full.jsonl', 'transcript.jsonl'];
 const INVOKE = 'INVOKE_SUBAGENT';
 const INVOKE_HINT = Buffer.from(INVOKE);
+const SUBAGENT_HINT = Buffer.from('Created the following subagent');
 const INVOKE_TOOL = 'invoke_subagent';
+const SHELL_TOOLS = new Set(['run_command', 'bash', 'exec', 'exec_command', 'shell']);
+const COMPLETED_AT_RE = /^Completed At:\s*([^\r\n]+)/m;
+const BG_TASK_START_RE = /Tool is running as a background task with task id:\s*([^\s|]+)/i;
+const BG_TASK_STATUS_RE = /(?:^|\n)Task:\s*([^\s|]+)\s*\r?\nStatus:\s*([A-Z_]+)/i;
+const BG_SYS_FINISH_RE = /Task id "([^"]+)" (finished|completed|failed|terminated|was killed)/i;
+const BG_SYS_TIME_RE = /\[Message\]\s+timestamp=([^\s]+)/;
+const NONZERO_EXIT_RE = /Command exited with code (?!0\b)\d+/i;
 const REPLY_HINT = Buffer.from('PLANNER_RESPONSE');
 const ASK_TOOL = 'ask_question'; // waits for the person's answer, not for leave to run a tool
 // The note Antigravity CLI puts in a helper's first steps, to tell it that it is a helper.
@@ -534,7 +543,7 @@ function scanCalls(entry, end) {
     while (pos < stop && (nl = data.indexOf(NEWLINE, pos)) !== -1) {
       const line = data.subarray(pos, nl);
       pos = nl + 1;
-      if (!line.includes(INVOKE_HINT) && !line.includes(REPLY_HINT)) continue;
+      if (!line.includes(INVOKE_HINT) && !line.includes(SUBAGENT_HINT) && !line.includes(REPLY_HINT)) continue;
       const step = slimStep(parseLine(line), POLL_KEEP);
       if (step) walkCalls(entry, step);
     }
@@ -567,7 +576,7 @@ function walkCalls(entry, step) {
     walk.reply = { calls: invokeCalls(step) };
     walk.n = 0;
     if (index !== null) remember(walk.replies, index, walk.reply);
-  } else if (step.type === INVOKE) {
+  } else if (step.isInvoke) {
     let at = index === null ? undefined : walk.starts.get(index);
     if (!at) {
       at = { reply: walk.reply, n: walk.n++ };
@@ -630,6 +639,12 @@ function slimStep(rec, keep) {
     reminder: false,
     caller: null, // the id a helper's reminder gives for the conversation that started it
     children: NONE,
+    isInvoke: false,
+    completedAt: null,
+    bgTaskId: null,
+    exitError: false,
+    taskStatus: null,
+    taskFinished: null,
   };
   step.kind = kindOf(step);
   const content = textOf(rec.content);
@@ -642,12 +657,53 @@ function slimStep(rec, keep) {
     step.thought = hasWords(rec.thinking);
   } else if (step.kind === 'note') {
     step.reminder = content !== null && content.includes(REMINDER);
+    step.taskFinished = bgTaskSystemFinishedIn(content, step.at);
   } else {
     if (keep.results) step.result = keepText(resultText(content), keep.text);
-    if (type === INVOKE) step.children = childrenIn(content);
+    step.completedAt = completedTimeIn(content) ?? step.at;
+    step.bgTaskId = bgTaskStartedIn(content);
+    step.exitError = FAILED.has(step.status) || (content !== null && NONZERO_EXIT_RE.test(content));
+    step.taskStatus = bgTaskManagedIn(content);
+    if (type === INVOKE || (content !== null && /Created the following subagent/i.test(content))) {
+      step.children = childrenIn(content, type === INVOKE);
+    }
+    step.isInvoke = type === INVOKE || step.children.length > 0;
   }
   if (step.reminder) step.caller = callerIn(content);
   return step;
+}
+
+function completedTimeIn(content) {
+  if (typeof content !== 'string') return null;
+  const m = COMPLETED_AT_RE.exec(content);
+  return m ? time(m[1].trim()) : null;
+}
+
+function bgTaskStartedIn(content) {
+  if (typeof content !== 'string') return null;
+  const m = BG_TASK_START_RE.exec(content);
+  return m ? m[1].trim() : null;
+}
+
+function bgTaskManagedIn(content) {
+  if (typeof content !== 'string') return null;
+  const m = BG_TASK_STATUS_RE.exec(content);
+  if (!m) return null;
+  const st = m[2].toUpperCase();
+  const done = st === 'DONE' || st === 'COMPLETED' || st === 'SUCCEEDED' || st === 'FINISHED';
+  const failed = st === 'FAILED' || st === 'ERROR' || st === 'KILLED' || st === 'CANCELED' || st === 'CANCELLED' || st === 'STOPPED';
+  return done || failed ? { taskId: m[1].trim(), failed } : null;
+}
+
+function bgTaskSystemFinishedIn(content, fallbackAt) {
+  if (typeof content !== 'string') return null;
+  const m = BG_SYS_FINISH_RE.exec(content);
+  if (!m) return null;
+  const verb = m[2].toLowerCase();
+  const tm = BG_SYS_TIME_RE.exec(content);
+  const at = (tm ? time(tm[1].trim()) : null) ?? fallbackAt;
+  const error = verb === 'failed' || verb === 'terminated' || verb === 'was killed' || NONZERO_EXIT_RE.test(content);
+  return { taskId: m[1].trim(), at, error };
 }
 
 // The conversation that started a helper, from its <subagent_reminder>: the id on the line that
@@ -729,7 +785,15 @@ function callsOf(raw) {
     if (!isObject(call)) continue;
     const args = argsOf(call.args ?? call.arguments);
     const name = flat(str(call.name), 80) ?? 'tool';
-    out.push({ name, detail: toolDetail(args), folder: toolFolderOf(args), roles: name === INVOKE_TOOL ? rolesOf(args) : NONE });
+    const isShell = SHELL_TOOLS.has(name.toLowerCase());
+    out.push({
+      name,
+      detail: toolDetail(args),
+      folder: toolFolderOf(args),
+      roles: name === INVOKE_TOOL ? rolesOf(args) : NONE,
+      command: isShell ? keepText(argText(args?.CommandLine ?? args?.command), 4000) : null,
+      summary: isShell ? flat(argText(args?.toolSummary ?? args?.description), 120) : null,
+    });
   }
   return out;
 }
@@ -812,23 +876,29 @@ function firstQuestion(args) {
 function rolesOf(args) {
   let list = args?.Subagents ?? args?.subagents;
   if (typeof list === 'string') list = parseJson(argText(list));
-  if (!Array.isArray(list)) return NONE;
-  return list.slice(0, MAX_ROLES).map((spec) => (isObject(spec)
-    ? flat(argText(spec.Role) ?? argText(spec.role) ?? argText(spec.TypeName) ?? argText(spec.typeName), 80)
-    : null));
+  if (Array.isArray(list)) {
+    return list.slice(0, MAX_ROLES).map((spec) => (isObject(spec)
+      ? flat(argText(spec.Role) ?? argText(spec.role) ?? argText(spec.TypeName) ?? argText(spec.typeName), 80)
+      : null));
+  }
+  const single = flat(argText(args?.Role) ?? argText(args?.role) ?? argText(args?.TypeName) ?? argText(args?.typeName), 80);
+  return single ? [single] : NONE;
 }
 
 // The helpers an INVOKE_SUBAGENT step started, with the role each was given when the result says
 // so. The ids come from where the result labels them: its JSON id fields, or the text right after
 // a conversationId or conversation_id label. Only a result with no labeled id is searched for any
 // conversation id, so an id that the helper's task only mentions makes no helper.
-function childrenIn(content) {
+function childrenIn(content, allowBare = true) {
   if (typeof content !== 'string' || !content) return NONE;
   const found = new Map();
   const body = resultText(content);
-  if (body && /^[[{]/.test(body)) walkIds(parseJson(body), found, 0);
+  if (body) {
+    const jsonIdx = /^[[{]/.test(body) ? 0 : body.search(/[[{]/);
+    if (jsonIdx >= 0) walkIds(parseJson(body.slice(jsonIdx)), found, 0);
+  }
   for (const match of content.matchAll(LABELED_IDS)) addId(found, match[1]);
-  if (!found.size) for (const match of content.matchAll(UUIDS)) addId(found, match[0]);
+  if (allowBare && !found.size) for (const match of content.matchAll(UUIDS)) addId(found, match[0]);
   return [...found].map(([id, role]) => ({ id, role }));
 }
 
@@ -895,7 +965,10 @@ function factsOf(entry) {
   let lastText = null;
   let prompt = null;
   let cwd = null;
+  const finishedTasks = new Map();
   for (const s of steps) {
+    if (s.taskFinished) finishedTasks.set(s.taskFinished.taskId, { at: s.taskFinished.at ?? s.at, error: s.taskFinished.error });
+    if (s.taskStatus) finishedTasks.set(s.taskStatus.taskId, { at: s.completedAt ?? s.at, error: s.taskStatus.failed || s.exitError });
     if (s.kind === 'note') continue;
     talked = true;
     if (s.model) model = s.model;
@@ -905,13 +978,15 @@ function factsOf(entry) {
       if (cwd === null) cwd = s.calls.find((call) => call.folder)?.folder ?? null;
     }
   }
-  const { pairs, waiting } = pairCalls(steps);
+  const { pairs, callAt, waiting } = pairCalls(steps);
   entry.facts = {
     talked, // a conversation where nothing was said yet is left out
     turn: turnOf(steps),
-    running: steps.filter((s) => s.kind !== 'note' && RUNNING.has(s.status)),
+    running: steps.filter((s) => s.kind !== 'note' && RUNNING.has(s.status) && !(s.bgTaskId && finishedTasks.has(s.bgTaskId))),
+    finishedTasks,
     current: steps.slice(steps.findLastIndex((s) => s.kind === 'prompt') + 1), // since the newest request
     pairs,
+    callAt,
     waiting,
     model,
     cwd,
@@ -957,19 +1032,47 @@ function turnOf(steps) {
 // what is left of the newest reply's calls.
 function pairCalls(steps) {
   const pairs = new Map();
+  const callAt = new Map();
   let waiting = [];
   for (const s of steps) {
     if (s.kind === 'prompt') waiting = [];
     else if (s.kind === 'reply') waiting = s.calls.map((call) => ({ call, at: s.at }));
     if (s.kind !== 'tool') continue;
     const type = squash(s.type);
-    let i = waiting.findIndex((w) => sameTool(squash(w.call.name), type));
+    let i = s.isInvoke ? waiting.findIndex((w) => w.call.name === INVOKE_TOOL) : -1;
+    if (i === -1) i = waiting.findIndex((w) => sameTool(squash(w.call.name), type));
     if (i === -1 && waiting.length) i = 0;
     if (i === -1) continue;
     pairs.set(s, waiting[i].call);
+    callAt.set(s, waiting[i].at);
     waiting.splice(i, 1);
   }
-  return { pairs, waiting };
+  return { pairs, callAt, waiting };
+}
+
+function shellSpawnsOf(f, sessionCwd) {
+  const list = [];
+  for (const [step, call] of f.pairs) {
+    if (!call.command) continue;
+    const cid = `s${step.index ?? list.length}`;
+    const startAt = f.callAt?.get(step) ?? step.at ?? f.lastAt;
+    const item = addShellSpawn(list, cid, call.command, call.folder ?? sessionCwd, startAt, { hint: call.summary });
+    if (!item) continue;
+    if (step.bgTaskId) {
+      const fin = f.finishedTasks.get(step.bgTaskId);
+      if (fin) closeShellSpawn(list, cid, fin.at ?? step.completedAt ?? step.at, { error: fin.error, force: true });
+    } else if (!RUNNING.has(step.status)) {
+      closeShellSpawn(list, cid, step.completedAt ?? step.at ?? startAt, { error: step.exitError });
+    }
+  }
+  if (f.turn.open) {
+    for (let i = 0; i < f.waiting.length; i++) {
+      const { call, at } = f.waiting[i];
+      if (!call.command) continue;
+      addShellSpawn(list, `w${i}`, call.command, call.folder ?? sessionCwd, at ?? f.lastAt, { hint: call.summary });
+    }
+  }
+  return list;
 }
 
 function squash(name) {
@@ -986,6 +1089,8 @@ function toSession(entry, parents, chosen, places, t, w, snippets) {
   const helper = parentId !== null || entry.head.helper;
   const role = parentId ? chosen.get(parentId).children.get(entry.id) ?? null : null;
   const title = titleOf(entry.id, role, f, places, snippets);
+  const cwd = cwdOf(entry.id, parents, places, chosen);
+  const shellSpawns = publicShellSpawns(shellSpawnsOf(f, cwd));
   return {
     platform: 'antigravity',
     key: keyOf(entry.id),
@@ -996,7 +1101,7 @@ function toSession(entry, parents, chosen, places, t, w, snippets) {
     role: null,
     title: title.text,
     titleSource: title.source,
-    cwd: cwdOf(entry.id, parents, places, chosen),
+    cwd,
     branch: null,
     entrypoint: null,
     model: f.model,
@@ -1008,6 +1113,7 @@ function toSession(entry, parents, chosen, places, t, w, snippets) {
     lastText: snippets ? f.lastText : null,
     needs: needsOf(f, snippets, t),
     links: [],
+    ...(shellSpawns.length ? { shellSpawns } : {}),
     archived: false,
   };
 }

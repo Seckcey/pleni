@@ -44,11 +44,11 @@ function claudeRoot(t, entries = []) {
   return root;
 }
 
-function fakeStore({ key = KEY, cwd, status = 'idle', entrypoint = 'cli', kind = 'session', listed = true, demo = false } = {}) {
+function fakeStore({ key = KEY, cwd, status = 'idle', entrypoint = 'cli', kind = 'session', readOnly = false, listed = true, demo = false } = {}) {
   return {
     demo,
     snapshot: () => ({ nodes: listed ? [{ key: 'you' }, { key }] : [{ key: 'you' }] }),
-    session: (asked) => (asked === key ? { id: ID, cwd, status, entrypoint, kind } : null),
+    session: (asked) => (asked === key ? { id: ID, cwd, status, entrypoint, kind, ...(readOnly ? { readOnly: true } : {}) } : null),
   };
 }
 
@@ -420,6 +420,16 @@ test('a Codex thread that another program has open, or that is working, is refus
   // The app or VS Code may hold a Codex thread too, but Codex's own lock covers that case.
   const vscode = await open(t, { store: fakeStore({ key: CODEX_KEY, cwd: folder, entrypoint: 'codex_vscode' }), args: { key: CODEX_KEY } });
   assert.deepEqual(vscode.result, { ok: true });
+});
+
+test('a read-only Console session is refused without reading process files or starting PowerShell', async (t) => {
+  const folder = tempDir(t);
+  const root = claudeRoot(t, [{ pid: 1234, sessionId: ID, kind: 'interactive', entrypoint: 'cli' }]);
+  const readdir = t.mock.method(fs, 'readdirSync');
+  const { result, spawn } = await open(t, { root, store: fakeStore({ cwd: folder, readOnly: true }) });
+  assertRefused(result, 409, OPEN_MESSAGES.readOnlyRoot);
+  assert.equal(spawn.calls.length, 0);
+  assert.equal(readdir.mock.callCount(), 0);
 });
 
 test('codexProblem refuses a locked thread first, then a working one', () => {

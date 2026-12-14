@@ -1049,9 +1049,9 @@ test('records CLI workers started or resumed via Bash tool calls', (t) => {
   ]);
   const s = env.get(keyOf(SID));
   assert.deepEqual(s.shellSpawns, [
-    { tool: 'codex', targetId: null, cwd: WT, at: t1, endAt: t2 },
-    { tool: 'codex', targetId: null, cwd: WT, at: t1, endAt: null },
-    { tool: 'codex', targetId: CODEX_ID, cwd: WT, at: t3, endAt: null },
+    { tool: 'codex', targetId: null, cwd: WT, model: 'gpt-6.2-astra', at: t1, endAt: t2 },
+    { tool: 'codex', targetId: null, cwd: WT, model: 'gpt-6.2-astra', at: t1, endAt: null },
+    { tool: 'codex', targetId: CODEX_ID, cwd: WT, model: 'gpt-6.2-astra', at: t3, endAt: null },
     { tool: 'claude', targetId: CLAUDE_W, cwd: CWD, at: t3, endAt: t4 },
   ]);
 });
@@ -1123,6 +1123,7 @@ test('reads Claude-Data desktop sessions, links spawned side-sessions, and track
   assert.equal(get(SID).title, 'Release coordinator');
   assert.equal(get(SID).status, 'working', 'working spawned side-session lifts idle coordinator');
   assert.equal(get(SID2).parentKey, keyOf(SID));
+  assert.equal(get(SID2).parentTitle, 'Release coordinator');
   assert.equal(get(SID2).kind, 'session', 'keeps main session kind for Lead rank and memory');
   assert.equal(get(SID2).spawned, true);
   assert.equal(get(SID3).parentKey, null, 'lineageDetached leaves side-session detached');
@@ -1155,4 +1156,338 @@ test('reads Claude-Data desktop sessions, links spawned side-sessions, and track
   // With content = 'none', cross-session link labels are hidden.
   const quiet = createClaudeSource({ root, desktopRoot, localAppData, settings: NONE, now: () => time }).poll();
   assert.ok(quiet.sessions.find((s) => s.id === SID).links.every((l) => l.label === null));
+
+  // Even when the parent desktop session is archived, its child keeps parentKey and parentTitle.
+  putDesk('local_coord', {
+    cliSessionId: SID,
+    title: 'Release coordinator',
+    isArchived: true,
+    lastActivityAt: ago(MIN),
+  });
+  const bump = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(storeDir, 'local_coord.json'), bump, bump);
+  time += 35_000;
+  const archivedChild = source.poll().sessions.find((s) => s.id === SID2);
+  assert.equal(archivedChild.parentKey, keyOf(SID));
+  assert.equal(archivedChild.parentTitle, 'Release coordinator');
+  assert.equal(archivedChild.spawned, false);
+});
+
+test('reads multiple Claude roots (Ultra plan + Console API + third root), derives headless titles, tracks tokens/cost, and never touches credentials', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pleni-claude-multi-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ultraRoot = path.join(dir, '.claude');
+  const apiRoot = path.join(dir, '.claude-api');
+  const thirdRoot = path.join(dir, '.claude-client');
+  const SID_ULTRA = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const SID_API_TEMP = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const SID_API_WT = 'cccccccc-3333-4333-8333-333333333333';
+  const SID_THIRD = 'dddddddd-4444-4444-8444-444444444444';
+  const SID_GROWING = 'eeeeeeee-5555-4555-8555-555555555555';
+  let time = Date.now();
+  const ago = (ms) => time - ms;
+  const assistantU = (at, content, { usage, ...opts } = {}) => {
+    const r = assistant(at, content, opts);
+    if (usage) r.message.usage = usage;
+    return r;
+  };
+
+  // Sensitive files inside .claude-api that Pleni must NEVER read or touch.
+  fs.mkdirSync(path.join(apiRoot, 'sessions'), { recursive: true });
+  fs.mkdirSync(path.join(apiRoot, 'session-env'), { recursive: true });
+  fs.writeFileSync(path.join(apiRoot, '.credentials.json'), '{"claudeAiOauth":{"accessToken":"TOP-SECRET-KEY"}}');
+  fs.writeFileSync(path.join(apiRoot, 'settings.json'), '{"apiKeyHelper":"SECRET-HELPER"}');
+  fs.writeFileSync(path.join(apiRoot, 'history.jsonl'), '{"display":"SECRET-HISTORY"}\n');
+  fs.writeFileSync(path.join(apiRoot, 'sessions', '9999.json'), JSON.stringify({ pid: 9999, sessionId: SID_API_TEMP }));
+
+  // 1) Ultra plan interactive session in ~/.claude/projects
+  write(path.join(ultraRoot, 'projects', '-home-ada-app', `${SID_ULTRA}.jsonl`), [
+    { type: 'ai-title', aiTitle: 'Fix billing page', sessionId: SID_ULTRA },
+    user(ago(5 * MIN), 'Fix billing page', { sessionId: SID_ULTRA, cwd: '/home/ada/app' }),
+    assistantU(ago(4 * MIN), [text('Fixed.')], {
+      id: 'm_ultra',
+      sessionId: SID_ULTRA,
+      cwd: '/home/ada/app',
+      model: 'claude-opus-5-5',
+      usage: { input_tokens: 200, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 300 },
+    }),
+  ]);
+
+  // 2) Console headless run in Temp that hit an API error after api-request named claude-fable-5-2
+  write(path.join(apiRoot, 'projects', 'C--Users-ada-AppData-Local-Temp', `${SID_API_TEMP}.jsonl`), [
+    user(ago(3 * MIN), 'Smoke test Console: reply OK', { sessionId: SID_API_TEMP, cwd: 'C:\\Users\\ada\\AppData\\Local\\Temp', entrypoint: 'sdk-cli' }),
+    {
+      type: 'api-request',
+      sessionId: SID_API_TEMP,
+      timestamp: iso(ago(3 * MIN)),
+      params: { model: 'claude-fable-5-2', output_config: { effort: 'high' } },
+    },
+    assistant(ago(2 * MIN), [text('API Error: credit check')], {
+      id: 'm_err',
+      sessionId: SID_API_TEMP,
+      cwd: 'C:\\Users\\ada\\AppData\\Local\\Temp',
+      entrypoint: 'sdk-cli',
+      model: '<synthetic>',
+      stop: 'stop_sequence',
+      isApiErrorMessage: true,
+    }),
+    { type: 'cost-state', sessionId: SID_API_TEMP, totalCostUSD: 0 },
+  ]);
+
+  // 3) Console headless Fable review run in a milepost worktree with multi-line "You are..." brief, multi-chunk usage, and cost-state
+  write(path.join(apiRoot, 'projects', 'D--projects--worktrees-claude-agent-install-s5', `${SID_API_WT}.jsonl`), [
+    user(
+      ago(10 * MIN),
+      'You are the Fable review lead.\n\n# Context\nIgnore.\n\n## Direct MSI and token exchange\nReview all files carefully.',
+      { sessionId: SID_API_WT, cwd: 'D:\\projects\\_worktrees\\claude\\agent-install-s5', gitBranch: 'claude/agent-install-s5', entrypoint: 'sdk-cli' },
+    ),
+    assistantU(ago(9 * MIN), [thinking('checking')], {
+      id: 'm_wt_1',
+      sessionId: SID_API_WT,
+      cwd: 'D:\\projects\\_worktrees\\claude\\agent-install-s5',
+      entrypoint: 'sdk-cli',
+      model: 'claude-fable-5-2',
+      perTurnEffort: 'high',
+      stop: null,
+      usage: { input_tokens: 1200, output_tokens: 20, cache_read_input_tokens: 5000, cache_creation_input_tokens: 400 },
+    }),
+    assistantU(ago(8 * MIN), [text('All checks pass.')], {
+      id: 'm_wt_1',
+      sessionId: SID_API_WT,
+      cwd: 'D:\\projects\\_worktrees\\claude\\agent-install-s5',
+      entrypoint: 'sdk-cli',
+      model: 'claude-fable-5-2',
+      perTurnEffort: 'high',
+      stop: 'end_turn',
+      usage: { input_tokens: 1200, output_tokens: 350, cache_read_input_tokens: 5000, cache_creation_input_tokens: 400 },
+    }),
+    { type: 'cost-state', sessionId: SID_API_WT, totalCostUSD: 0.425 },
+  ]);
+
+  // 4) Third configurable root
+  write(path.join(thirdRoot, 'projects', '-home-ada-milepost', `${SID_THIRD}.jsonl`), [
+    user(ago(2 * MIN), 'You are a senior code reviewer.\nCheck the auth middleware.', { sessionId: SID_THIRD, cwd: '/home/ada/projects/milepost', entrypoint: 'sdk-cli' }),
+    assistantU(ago(MIN), [text('Looks good.')], {
+      id: 'm_third',
+      sessionId: SID_THIRD,
+      cwd: '/home/ada/projects/milepost',
+      entrypoint: 'sdk-cli',
+      model: 'claude-sonnet-5-5',
+      usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    }),
+  ]);
+
+  const extraRoots = [
+    { path: apiRoot, label: 'Console (API credits)', billing: 'api' },
+    { path: thirdRoot, label: 'Client Console', billing: 'api' },
+  ];
+
+  const opened = [];
+  const origOpen = fs.openSync;
+  const origRead = fs.readFileSync;
+  const openSpy = t.mock.method(fs, 'openSync', (...args) => {
+    opened.push(String(args[0]));
+    return origOpen.apply(fs, args);
+  });
+  const readSpy = t.mock.method(fs, 'readFileSync', (...args) => {
+    opened.push(String(args[0]));
+    return origRead.apply(fs, args);
+  });
+  const writeSpy = t.mock.method(fs, 'writeFileSync');
+
+  const source = createClaudeSource({ root: ultraRoot, extraRoots, settings: DEFAULTS, now: () => time });
+  const first = source.poll();
+  assert.equal(first.ok, true);
+  const by = (sid) => first.sessions.find((s) => s.id === sid);
+
+  // Ultra plan session looks the same and is labelled Ultra plan
+  assert.equal(by(SID_ULTRA).accountLabel, 'Ultra plan');
+  assert.equal(by(SID_ULTRA).billing, 'plan');
+  assert.equal(by(SID_ULTRA).readOnly, false);
+  assert.equal(by(SID_ULTRA).title, 'Fix billing page');
+  assert.deepEqual(by(SID_ULTRA).tokens, { input: 200, output: 50, cacheRead: 1000, cacheWrite: 300, total: 550 });
+
+  // Console Temp session recovers model + effort from api-request and clean prompt title without "Temp"
+  assert.equal(by(SID_API_TEMP).accountLabel, 'Console (API credits)');
+  assert.equal(by(SID_API_TEMP).billing, 'api');
+  assert.equal(by(SID_API_TEMP).readOnly, true);
+  assert.equal(by(SID_API_TEMP).model, 'claude-fable-5-2');
+  assert.equal(by(SID_API_TEMP).effort, 'high');
+  assert.equal(by(SID_API_TEMP).title, 'Smoke test Console: reply OK');
+  assert.equal(by(SID_API_TEMP).titleSource, 'first-prompt');
+  assert.equal(by(SID_API_TEMP).status, 'error');
+
+  // Console worktree session extracts heading, deduplicates streaming tokens, and keeps costUsd
+  assert.equal(by(SID_API_WT).accountLabel, 'Console (API credits)');
+  assert.equal(by(SID_API_WT).billing, 'api');
+  assert.equal(by(SID_API_WT).title, 'Direct MSI and token exchange · agent-install-s5');
+  assert.equal(by(SID_API_WT).model, 'claude-fable-5-2');
+  assert.equal(by(SID_API_WT).effort, 'high');
+  assert.deepEqual(by(SID_API_WT).tokens, { input: 1200, output: 350, cacheRead: 5000, cacheWrite: 400, total: 1950 });
+  assert.equal(by(SID_API_WT).costUsd, 0.425);
+
+  // Third root session combines generic "You are..." role with project folder name
+  assert.equal(by(SID_THIRD).accountLabel, 'Client Console');
+  assert.equal(by(SID_THIRD).billing, 'api');
+  assert.equal(by(SID_THIRD).title, 'Senior code reviewer · milepost');
+
+  // Detail works for sessions in extra roots too
+  const det = source.detail(`claude:${SID_API_WT}`);
+  assert.ok(det.events.some((e) => e.kind === 'assistant' && e.text === 'All checks pass.'));
+
+  // Verify strict read-only & credential safety before writing the next test fixture
+  assert.equal(writeSpy.mock.callCount(), 0, 'source never writes');
+  for (const bad of ['.credentials.json', 'settings.json', 'history.jsonl', '9999.json']) {
+    assert.equal(opened.some((f) => f.endsWith(bad)), false, `never reads ${bad}`);
+  }
+  assert.equal(JSON.stringify(first).includes('TOP-SECRET-KEY'), false);
+  openSpy.mock.restore();
+  readSpy.mock.restore();
+  writeSpy.mock.restore();
+
+  // Watch new and growing .jsonl files in .claude-api on the 15-second refresh and subsequent polls
+  const growFile = path.join(apiRoot, 'projects', '-home-ada-milepost', `${SID_GROWING}.jsonl`);
+  write(growFile, [
+    user(time, 'Audit token refresh flow', { sessionId: SID_GROWING, cwd: '/home/ada/projects/milepost', entrypoint: 'sdk-cli' }),
+  ]);
+  time += 15_000;
+  let grown = source.poll().sessions.find((s) => s.id === SID_GROWING);
+  assert.ok(grown, 'new Console run appears on the 15s refresh');
+  assert.equal(grown.status, 'working');
+  assert.equal(grown.title, 'Audit token refresh flow');
+  assert.equal(grown.accountLabel, 'Console (API credits)');
+
+  append(growFile, [
+    assistantU(time + 1000, [text('Token refresh audited.')], {
+      id: 'm_grow',
+      sessionId: SID_GROWING,
+      cwd: '/home/ada/projects/milepost',
+      entrypoint: 'sdk-cli',
+      model: 'claude-fable-5-2',
+      usage: { input_tokens: 500, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    }),
+  ]);
+  time += 2000;
+  grown = source.poll().sessions.find((s) => s.id === SID_GROWING);
+  assert.equal(grown.status, 'ready', 'growing Console .jsonl updates on the next poll');
+  assert.equal(grown.tokens.total, 600);
+
+  // With content = 'none', prompt-derived titles are hidden while accountLabel and token counts remain
+  const quiet = createClaudeSource({ root: ultraRoot, extraRoots, settings: NONE, now: () => time }).poll();
+  const quietWt = quiet.sessions.find((s) => s.id === SID_API_WT);
+  assert.equal(quietWt.title, null);
+  assert.equal(quietWt.accountLabel, 'Console (API credits)');
+  assert.equal(quietWt.tokens.total, 1950);
+});
+
+test('keeps background Bash shellSpawns open across immediate tool_result until task-notification arrives', (t) => {
+  const env = setup(t);
+  let time = env.now();
+  const t0 = time - 5 * MIN;
+  const file = path.join(env.root, 'projects', '-home-ada-kalshi', `${SID}.jsonl`);
+  write(file, [
+    user(t0, 'Run background Astra review', { sessionId: SID, cwd: '/home/ada/kalshi' }),
+    assistant(t0 + 1000, [
+      {
+        type: 'tool_use',
+        id: 'toolu_bg_1',
+        name: 'Bash',
+        input: {
+          command: 'codex exec -m gpt-6.3-astra --ephemeral - < review-brief.md',
+          description: 'Run Astra 6.3 code review',
+          run_in_background: true,
+        },
+      },
+    ], { sessionId: SID, cwd: '/home/ada/kalshi' }),
+    {
+      ...user(t0 + 1200, [{ type: 'tool_result', tool_use_id: 'toolu_bg_1', content: 'Command running in background with ID: b99review' }], { sessionId: SID, cwd: '/home/ada/kalshi' }),
+      toolUseResult: { stdout: '', stderr: '', backgroundTaskId: 'b99review' },
+    },
+    assistant(t0 + 2000, [text('Astra review is running in the background.')], { sessionId: SID, cwd: '/home/ada/kalshi' }),
+  ]);
+
+  const source = createClaudeSource({ root: env.root, settings: DEFAULTS, now: () => time });
+  let s = source.poll().sessions.find((x) => x.id === SID);
+  assert.equal(s.shellSpawns.length, 1);
+  assert.equal(s.shellSpawns[0].model, 'gpt-6.3-astra');
+  assert.equal(s.shellSpawns[0].ephemeral, true);
+  assert.equal(s.shellSpawns[0].label, 'Astra 6.3 code review');
+  assert.equal(s.shellSpawns[0].endAt, null, 'still running in background');
+
+  const doneAt = t0 + 90_000;
+  append(file, [
+    {
+      type: 'queue-operation',
+      operation: 'enqueue',
+      timestamp: iso(doneAt),
+      sessionId: SID,
+      content: '<task-notification>\n<task-id>b99review</task-id>\n<tool-use-id>toolu_bg_1</tool-use-id>\n<status>completed</status>\n</task-notification>',
+    },
+  ]);
+  time = doneAt + 1000;
+  s = source.poll().sessions.find((x) => x.id === SID);
+  assert.equal(s.shellSpawns[0].endAt, doneAt);
+});
+
+test('scans shellSpawns before the 4 MiB tail in long transcripts and closes them in the tail', (t) => {
+  const env = setup(t);
+  const t0 = env.ago(20 * MIN);
+  const file = sessionPath(env.root, SID);
+  const pad = 'x'.repeat(256 * 1024);
+  const records = [
+    user(t0, 'Run workers across a long session'),
+    // Pre-tail synchronous worker (finishes before the 4 MiB tail)
+    assistant(t0 + 1000, [
+      toolUse('toolu_early_sync', 'Bash', {
+        command: 'codex exec -C /home/ada/project -m gpt-6.3-astra - < early-brief.md',
+        description: 'Early Astra pass',
+      }),
+    ]),
+    resultRecord(t0 + 20_000, 'toolu_early_sync', 'Done.'),
+    // Pre-tail background worker (closed only inside the tail)
+    assistant(t0 + 25_000, [
+      toolUse('toolu_early_bg', 'Bash', {
+        command: 'codex exec -C /home/ada/project -m gpt-6.3-astra --ephemeral - < long-review.md',
+        description: 'Long Astra review',
+        run_in_background: true,
+      }),
+    ]),
+    {
+      ...resultRecord(t0 + 26_000, 'toolu_early_bg', 'Command running in background with ID: bg_long_1'),
+      toolUseResult: { stdout: '', stderr: '', backgroundTaskId: 'bg_long_1' },
+    },
+  ];
+  // Push those early spawns > 4 MiB before EOF.
+  for (let i = 0; i < 20; i++) {
+    records.push(assistant(t0 + 30_000 + i * 1000, [text(`Turn ${i}: ${pad}`)], { id: `msg_pad_${i}` }));
+  }
+  // Inside the tail: close the early background worker, then spawn one more worker.
+  const bgDoneAt = t0 + 10 * MIN;
+  records.push({
+    type: 'queue-operation',
+    operation: 'enqueue',
+    timestamp: iso(bgDoneAt),
+    sessionId: SID,
+    content: '<task-notification><task-id>bg_long_1</task-id><tool-use-id>toolu_early_bg</tool-use-id><status>completed</status></task-notification>',
+  });
+  records.push(
+    assistant(t0 + 11 * MIN, [
+      toolUse('toolu_tail_sync', 'Bash', {
+        command: 'codex exec -C /home/ada/project -m gpt-6.3-astra - < tail-brief.md',
+        description: 'Tail Astra pass',
+      }),
+    ]),
+    resultRecord(t0 + 12 * MIN, 'toolu_tail_sync', 'Done.'),
+  );
+  write(file, records);
+  assert.ok(fs.statSync(file).size > 4 * MiB, 'fixture exceeds TAIL_BYTES');
+
+  const s = env.get(keyOf(SID));
+  assert.equal(s.shellSpawns.length, 3);
+  assert.equal(s.shellSpawns[0].label, 'Early Astra pass');
+  assert.equal(s.shellSpawns[0].endAt, t0 + 20_000);
+  assert.equal(s.shellSpawns[1].label, 'Long Astra review');
+  assert.equal(s.shellSpawns[1].endAt, bgDoneAt);
+  assert.equal(s.shellSpawns[2].label, 'Tail Astra pass');
+  assert.equal(s.shellSpawns[2].endAt, t0 + 12 * MIN);
 });

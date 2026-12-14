@@ -144,10 +144,11 @@ test('the snapshot carries a weak ETag of its JSON without the time', () => {
   assert.equal(json.includes('etag'), false);
   assert.deepEqual(
     Object.keys(snap).sort(),
-    ['version', 'now', 'demo', 'sources', 'nodes', 'edges', 'events', 'counts', 'attention', 'asks', 'tasks', 'hiddenSessions', 'projects', 'actions', 'toolTiles', 'mapDensity'].sort(),
+    ['version', 'now', 'demo', 'sources', 'nodes', 'edges', 'events', 'counts', 'attention', 'asks', 'tasks', 'hiddenSessions', 'projects', 'actions', 'toolTiles', 'mapDensity', 'watchOnly'].sort(),
   );
   assert.equal(snap.toolTiles, false);
   assert.equal(snap.mapDensity, 'detailed');
+  assert.equal(snap.watchOnly, false);
   assert.equal(snap.nodes.some((n) => n.kind === 'project'), false);
   assert.equal(snap.nodes.find((n) => n.key === CLAUDE_KEY).parent, 'you');
   assert.ok(snap.nodes.some((n) => n.key === CLAUDE_KEY));
@@ -395,4 +396,67 @@ test('the demo has no real sessions to open', () => {
   assert.equal(store.demo, true);
   for (const key of Object.values(DEMO_KEYS)) assert.equal(store.session(key), null);
   assert.equal(store.session(CLAUDE_KEY), null);
+});
+
+test('passes claudeExtra roots to the Claude source and marks readOnly sessions on session()', () => {
+  const extra = [{ path: '/home/ada/.claude-api', label: 'Console (API credits)', billing: 'api' }];
+  const f = fakes();
+  const orig = f.factories.claude;
+  f.factories.claude = (opts) => {
+    const src = orig(opts);
+    const pollOrig = src.poll.bind(src);
+    src.poll = () => {
+      const res = pollOrig();
+      res.sessions[0].readOnly = true;
+      return res;
+    };
+    return src;
+  };
+  const store = createStore({ settings: cleanSettings({}), roots: { ...ROOTS, claudeExtra: extra }, now: clock(), factories: f.factories });
+  assert.deepEqual(f.made[0].options.extraRoots, extra);
+  assert.equal(store.session(CLAUDE_KEY).readOnly, true);
+});
+
+test('detail() returns synthetic status events for background ephemeral CLI workers instead of null', () => {
+  const f = fakes();
+  const orig = f.factories.claude;
+  f.factories.claude = (opts) => {
+    const src = orig(opts);
+    const pollOrig = src.poll.bind(src);
+    src.poll = () => {
+      const res = pollOrig();
+      res.sessions[0].shellSpawns = [
+        {
+          tool: 'codex',
+          targetId: null,
+          cwd: '/home/ada/code/alpha',
+          model: 'gpt-6.3-astra',
+          effort: 'max',
+          ephemeral: true,
+          label: 'Astra 6.3 Round 5 review',
+          at: NOW - 30_000,
+          endAt: null,
+        },
+      ];
+      return res;
+    };
+    return src;
+  };
+  const store = createStore({ settings: cleanSettings({}), roots: ROOTS, now: clock(), factories: f.factories });
+  const snap = store.snapshot();
+  const synth = snap.nodes.find((n) => n.key.includes('/spawn-'));
+  assert.ok(synth);
+  const det = store.detail(synth.key, null);
+  assert.ok(det);
+  assert.equal(det.events.length, 2);
+  assert.equal(det.events[0].kind, 'user');
+  assert.equal(det.events[0].text, 'Astra 6.3 Round 5 review');
+  assert.equal(det.events[1].kind, 'tool');
+  assert.deepEqual(store.detail(synth.key, det.next), { events: [], next: det.next });
+
+  // content: 'none' hides text on synthetic worker details too
+  store.reload(cleanSettings({ content: 'none' }), ROOTS);
+  const quiet = store.detail(synth.key, null);
+  assert.equal(quiet.events[0].text, null);
+  assert.equal(quiet.events[1].text, null);
 });

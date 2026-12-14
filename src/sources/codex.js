@@ -2,8 +2,15 @@
 // Read-only: files are tailed incrementally and nothing is ever written.
 import fs from 'node:fs';
 import path from 'node:path';
-import { JsonlTail, readHeadLine, readJsonFile, scanHead } from '../jsonl.js';
-import { addShellSpawn, closeShellSpawn, publicShellSpawns } from '../spawn.js';
+import { JsonlTail, readHeadLine, readJsonFile, scanHead, scanLines } from '../jsonl.js';
+import {
+  addShellSpawn,
+  closeShellSpawn,
+  closeShellSpawnByTask,
+  deferShellSpawn,
+  publicShellSpawns,
+  redeferShellSpawn,
+} from '../spawn.js';
 
 // node:sqlite reads the coordinator registry. It is missing on some Node.js builds; then workers
 // simply show without their coordinator.
@@ -21,8 +28,16 @@ const TAIL_BYTES = 4 * MiB;
 const CATCH_UP_BYTES = 16 * MiB; // more unread bytes than this: start again near the end
 const HEAD_BYTES = 16 * MiB;
 const HEAD_SCAN_BYTES = 4 * MiB;
+const SPAWN_SCAN_BYTES = 32 * MiB; // how far before the tail to look for earlier exec/shell CLI spawns
 const INDEX_BYTES = 16 * MiB;
 const DETAIL_BYTES = 2 * MiB;
+const TURN_CTX_BUF = Buffer.from('"turn_context"');
+const EXEC_NAME_BUF = Buffer.from('"exec');
+const SHELL_NAME_BUF = Buffer.from('"shell"');
+const WAIT_NAME_BUF = Buffer.from('"wait"');
+const STDIN_NAME_BUF = Buffer.from('"write_stdin"');
+const CMD_EXEC_BUF = Buffer.from('"CommandExecution"');
+const CMD_SESS_BUF = Buffer.from('"command_sessions"');
 const ROOT_AGENT = '/root';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLLOUT = /^rollout-.*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
@@ -154,6 +169,7 @@ export function createCodexSource({ root, settings, now = Date.now } = {}) {
     const ownParent = parentIdOf(meta);
     const boss = registry.workers.get(thread.id);
     const parentId = ownParent ?? (boss && boss !== thread.id ? boss : null);
+    const parentTitle = parentId ? titles.get(parentId) ?? null : null;
     const status = statusOf(s, ownParent ? ctx.done.get(thread.id) : undefined, t, windowOf(settings));
     const title = titleOf(thread, snippets);
     const startedAt = time(meta.timestamp) ?? s.firstAt;
@@ -163,6 +179,7 @@ export function createCodexSource({ root, settings, now = Date.now } = {}) {
       key: `codex:${thread.id}`,
       id: thread.id,
       parentKey: parentId ? `codex:${parentId}` : null,
+      ...(parentTitle ? { parentTitle } : {}),
       kind: isReviewer(meta, s) ? 'reviewer' : parentId ? 'agent' : 'session',
       // A sub-agent its parent thread started itself. Chain rules leave those where they are.
       spawned: Boolean(ownParent),
@@ -391,6 +408,9 @@ function newState() {
     completed: new Map(), // child thread id -> time its completion was recorded here
     received: [], // { at, from, label } for messages other threads sent here, oldest first
     shellSpawns: [], // CLI worker launches seen in exec/shell commands
+    stdinSessions: new Map(), // write_stdin call_id -> background PTY session_id
+    waitCells: new Map(), // wait call_id -> code-mode background cell_id
+    codeStore: new Map(), // code-mode store(key, template) definitions
     used: null, // tokens in the context (memory) after the newest model call
     size: null, // how many tokens the model's context holds
     squeezes: 0, // "compacted" records Pleni has read; a long file is read from its end, so maybe more
@@ -416,6 +436,7 @@ function refresh(thread, snippets) {
       thread.started = true;
       thread.partial = out.size > TAIL_BYTES;
     }
+    if (fresh && thread.partial) scanSpawnsBeforeTail(thread, out.size - TAIL_BYTES);
     for (const rec of out.records) apply(thread, rec, snippets);
     if (fresh && thread.partial && (!thread.state.model || thread.state.firstPrompt === null)) scanHeadFacts(thread);
     thread.size = st.size;
@@ -442,6 +463,7 @@ function restart(thread) {
     completed: old.completed,
     received: old.received,
     shellSpawns: old.shellSpawns,
+    codeStore: old.codeStore,
     used: old.used,
     size: old.size,
     squeezes: old.squeezes,
@@ -504,12 +526,15 @@ function scanHeadFacts(thread) {
   const s = thread.state;
   const needModel = !s.model;
   const needPrompt = s.firstPrompt === null;
-  if (!needModel && !needPrompt) return;
   let promptDone = !needPrompt;
   let lastCtx = null;
+  const headStores = new Map();
   scanHead(thread.file, HEAD_SCAN_BYTES, (rec) => {
     if (isInherited(thread.meta, rec)) return false;
     if (needModel && rec.type === 'turn_context' && str(rec.payload?.model)) lastCtx = rec;
+    if (rec.type === 'response_item' && rec.payload?.type === 'custom_tool_call' && rec.payload?.name === 'exec') {
+      collectCodeStores(rec.payload.input, headStores);
+    }
     if (!promptDone && rec.type === 'response_item' && rec.payload?.type === 'message' && rec.payload?.role === 'user') {
       const raw = messageText(rec.payload.content).trim();
       if (raw && !INJECTED.test(raw)) {
@@ -519,10 +544,110 @@ function scanHeadFacts(thread) {
     }
     return false;
   });
+  for (const [k, v] of headStores) {
+    if (!s.codeStore.has(k)) s.codeStore.set(k, v);
+  }
   if (lastCtx) {
     s.model = lastCtx.payload.model;
     s.effort = str(lastCtx.payload.effort);
   }
+}
+
+// Long Codex rollouts (> 4 MiB) can launch CLI workers before the tail window. Scan up to 32 MiB
+// before the tail using a raw-byte prefilter so non-exec lines are skipped without JSON.parse.
+function scanSpawnsBeforeTail(thread, tailStart) {
+  if (tailStart <= 0) return;
+  const s = thread.state;
+  const openCallIds = new Map();
+  const pendingAuxIds = new Map();
+  let openPtys = 0;
+  let openCells = 0;
+
+  const recount = () => {
+    openPtys = 0;
+    openCells = 0;
+    for (const sp of s.shellSpawns) {
+      if (sp.endAt !== null || typeof sp.taskId !== 'string') continue;
+      if (sp.taskId.startsWith('pty:')) openPtys++;
+      else if (sp.taskId.startsWith('cell:')) openCells++;
+    }
+  };
+
+  const prefilter = (buf) => {
+    if (buf.includes(TURN_CTX_BUF) || buf.includes(EXEC_NAME_BUF) || buf.includes(SHELL_NAME_BUF)) return true;
+    for (const idBuf of openCallIds.values()) if (buf.includes(idBuf)) return true;
+    for (const idBuf of pendingAuxIds.values()) if (buf.includes(idBuf)) return true;
+    if (openCells > 0 && buf.includes(WAIT_NAME_BUF)) return true;
+    if (openPtys > 0 && (buf.includes(CMD_EXEC_BUF) || buf.includes(CMD_SESS_BUF) || buf.includes(STDIN_NAME_BUF))) return true;
+    return false;
+  };
+
+  scanLines(thread.file, { start: Math.max(0, tailStart - SPAWN_SCAN_BYTES), end: tailStart, prefilter }, (rec) => {
+    if (isInherited(thread.meta, rec)) return;
+    const p = isObject(rec.payload) ? rec.payload : {};
+    const at = time(rec.timestamp);
+    if (rec.type === 'turn_context') {
+      s.cwd = str(p.cwd) ?? s.cwd;
+      return;
+    }
+    if (rec.type === 'world_state') {
+      onWorldState(s, p, at);
+      recount();
+      return;
+    }
+    if (rec.type === 'event_msg' && p.type === 'item_completed' && isObject(p.item)
+      && p.item.type === 'CommandExecution' && p.item.process_id !== undefined && p.item.process_id !== null) {
+      const stamp = at ?? s.lastAt;
+      if (stamp !== null) {
+        const code = typeof p.item.exit_code === 'number' ? p.item.exit_code : 0;
+        const failed = code !== 0 || p.item.status === 'failed';
+        closeShellSpawnByTask(s.shellSpawns, `pty:${p.item.process_id}`, stamp, { error: failed });
+        recount();
+      }
+      return;
+    }
+    if (rec.type !== 'response_item') return;
+    if (CALLS.has(p.type)) {
+      const name = str(p.name);
+      const callId = str(p.call_id);
+      const args = p.type === 'function_call' ? parseObject(p.arguments) : null;
+      if (name === 'exec' || name === 'exec_command' || name === 'shell') {
+        const direct = commandText(args?.cmd ?? args?.command);
+        const resolved = direct ? { cmd: direct, hint: null } : resolveCodeModeExec(p.input, s.codeStore);
+        if (resolved?.cmd) {
+          const added = addShellSpawn(
+            s.shellSpawns,
+            callId,
+            resolved.cmd,
+            s.cwd ?? normalizePath(str(thread.meta?.cwd)),
+            at,
+            resolved.hint ? { hint: resolved.hint } : undefined,
+          );
+          if (added?.callId) openCallIds.set(added.callId, Buffer.from(added.callId));
+        }
+      } else if (name === 'wait' && openCells > 0) {
+        const cellId = str(args?.cell_id);
+        if (callId && cellId) {
+          s.waitCells.set(callId, cellId);
+          pendingAuxIds.set(callId, Buffer.from(callId));
+        }
+      } else if (name === 'write_stdin' && openPtys > 0) {
+        if (callId && args?.session_id !== undefined && args?.session_id !== null) {
+          s.stdinSessions.set(callId, String(args.session_id));
+          pendingAuxIds.set(callId, Buffer.from(callId));
+        }
+      }
+      return;
+    }
+    if (OUTPUTS.has(p.type)) {
+      const callId = str(p.call_id);
+      if (!callId || (!openCallIds.has(callId) && !pendingAuxIds.has(callId))) return;
+      applyShellOutput(s, callId, outputText(p.output) ?? '', at ?? s.lastAt);
+      openCallIds.delete(callId);
+      pendingAuxIds.delete(callId);
+      recount();
+    }
+  });
 }
 
 function apply(thread, rec, snippets) {
@@ -545,6 +670,10 @@ function apply(thread, rec, snippets) {
     case 'event_msg':
       touch(s, at);
       onEvent(s, payload, at);
+      return;
+    case 'world_state':
+      touch(s, at);
+      onWorldState(s, payload, at);
       return;
     case 'compacted':
       touch(s, at);
@@ -571,7 +700,17 @@ function onEvent(s, p, at) {
       closeTurn(s, str(p.turn_id), at, false);
       return;
     case 'item_completed':
-      if (isObject(p.item) && p.item.type === 'SubAgentActivity') onSubAgent(s, p.item, at);
+      if (isObject(p.item)) {
+        if (p.item.type === 'SubAgentActivity') onSubAgent(s, p.item, at);
+        else if (p.item.type === 'CommandExecution' && p.item.process_id !== undefined && p.item.process_id !== null) {
+          const stamp = at ?? s.lastAt;
+          if (stamp !== null) {
+            const code = typeof p.item.exit_code === 'number' ? p.item.exit_code : 0;
+            const failed = code !== 0 || p.item.status === 'failed';
+            closeShellSpawnByTask(s.shellSpawns, `pty:${p.item.process_id}`, stamp, { error: failed });
+          }
+        }
+      }
       return;
     case 'token_count':
       onTokens(s, p.info);
@@ -636,11 +775,265 @@ function onCall(thread, p, at) {
     const link = addLink(s, { at, dir: 'down', id: null, path: task ? fullAgentPath(own, task) : null, label: task ? clip(task, 140) : null });
     if (callId) s.spawns.set(callId, link);
   } else if (name === 'exec' || name === 'exec_command' || name === 'shell') {
-    const cmd = commandText(args?.cmd ?? args?.command) ?? (typeof p.input === 'string' ? p.input : null);
-    if (cmd) addShellSpawn(s.shellSpawns, callId, cmd, s.cwd ?? normalizePath(str(thread.meta?.cwd)), at);
+    const direct = commandText(args?.cmd ?? args?.command);
+    const resolved = direct ? { cmd: direct, hint: null } : resolveCodeModeExec(p.input, s.codeStore);
+    if (resolved?.cmd) {
+      addShellSpawn(
+        s.shellSpawns,
+        callId,
+        resolved.cmd,
+        s.cwd ?? normalizePath(str(thread.meta?.cwd)),
+        at,
+        resolved.hint ? { hint: resolved.hint } : undefined,
+      );
+    }
+  } else if (name === 'wait') {
+    const cellId = str(args?.cell_id);
+    if (callId && cellId) {
+      s.waitCells.set(callId, cellId);
+      if (s.waitCells.size > 200) s.waitCells.delete(s.waitCells.keys().next().value);
+    }
+  } else if (name === 'write_stdin') {
+    if (callId && args?.session_id !== undefined && args?.session_id !== null) {
+      s.stdinSessions.set(callId, String(args.session_id));
+      if (s.stdinSessions.size > 200) s.stdinSessions.delete(s.stdinSessions.keys().next().value);
+    }
   } else if (MESSAGE_TOOLS.has(name)) {
     const target = str(args?.target);
     if (target) addLink(s, messageLink(own, parentIdOf(thread.meta), target, at));
+  }
+}
+
+function onWorldState(s, payload, at) {
+  const sessions = payload?.state?.command_sessions?.sessions;
+  if (!isObject(sessions)) return;
+  const stamp = at ?? s.lastAt;
+  if (stamp === null) return;
+  for (const [sid, info] of Object.entries(sessions)) {
+    if (info === null || (isObject(info) && typeof info.status === 'string' && info.status !== 'Running')) {
+      const code = isObject(info) && typeof info.exit_code === 'number' ? info.exit_code : 0;
+      closeShellSpawnByTask(s.shellSpawns, `pty:${sid}`, stamp, { error: code !== 0 });
+    }
+  }
+  if (payload.full === true) {
+    for (const sp of s.shellSpawns) {
+      if (sp.endAt === null && typeof sp.taskId === 'string' && sp.taskId.startsWith('pty:')) {
+        const info = sessions[sp.taskId.slice(4)];
+        if (!isObject(info) || (typeof info.status === 'string' && info.status !== 'Running')) {
+          closeShellSpawnByTask(s.shellSpawns, sp.taskId, stamp);
+        }
+      }
+    }
+  }
+}
+
+function resolveCodeModeExec(input, codeStore) {
+  if (typeof input !== 'string' || !input) return null;
+  const active = collectCodeStores(input, codeStore).trim();
+  if (!active) return null;
+
+  // Check stored helper invocations: e.g. await eval(load("opus"))("opus-native-c", "$panel", ...)
+  const loadRe = /(?:eval\s*\(\s*)?\bload\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*\)\s*\)?\s*\(/g;
+  let m;
+  while ((m = loadRe.exec(active)) !== null) {
+    const key = m[2];
+    const stored = codeStore?.get(key);
+    if (!stored) continue;
+    const callArgs = parseCallArgs(active, loadRe.lastIndex);
+    const expanded = expandStoredHelper(key, stored, callArgs, codeStore);
+    if (expanded) return expanded;
+  }
+
+  // Direct tools.exec_command({ cmd: ... })
+  const cmdField = /\bexec_command\s*\(\s*\{[\s\S]*?\bcmd\s*:\s*/.exec(active);
+  if (cmdField) {
+    const lit = scanJsString(active, cmdField.index + cmdField[0].length);
+    if (lit) {
+      const envPrefix = codeStore?.get('env') ? `${codeStore.get('env')}\n` : '';
+      return { cmd: `${envPrefix}${lit.value}`, hint: null };
+    }
+  }
+  return { cmd: active, hint: null };
+}
+
+function collectCodeStores(input, codeStore) {
+  if (typeof input !== 'string' || !input) return '';
+  const ranges = [];
+  const storeRe = /\bstore\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*,/g;
+  let m;
+  while ((m = storeRe.exec(input)) !== null) {
+    const lit = scanJsString(input, storeRe.lastIndex);
+    if (!lit) continue;
+    if (codeStore) {
+      codeStore.delete(m[2]);
+      codeStore.set(m[2], lit.value.slice(0, 32768));
+      if (codeStore.size > 32) codeStore.delete(codeStore.keys().next().value);
+    }
+    let end = lit.end;
+    while (end < input.length && /\s/.test(input[end])) end++;
+    if (input[end] === ')') end++;
+    ranges.push([m.index, end]);
+    storeRe.lastIndex = end;
+  }
+  if (!ranges.length) return input;
+  let out = '';
+  let pos = 0;
+  for (const [s, e] of ranges) {
+    out += input.slice(pos, s);
+    pos = e;
+  }
+  out += input.slice(pos);
+  return out;
+}
+
+function expandStoredHelper(key, stored, callArgs, codeStore) {
+  const envPrefix = codeStore?.get('env') ? `${codeStore.get('env')}\n` : '';
+  const fnMatch = /^\s*(?:async\s*)?\(([^)]*)\)\s*=>/.exec(stored);
+  const params = fnMatch
+    ? fnMatch[1].split(',').map((p) => p.split('=')[0].trim()).filter(Boolean)
+    : [];
+
+  // Wrapper like load("ps")(cmd): first call argument IS the shell script
+  if (params.length > 0 && /^(?:cmd|command|script)$/i.test(params[0]) && typeof callArgs[0] === 'string') {
+    return { cmd: `${envPrefix}${callArgs[0]}`, hint: null };
+  }
+
+  let body = stored;
+  const innerTpl = /\b(?:cmd|script|command)\s*=\s*(?=String\.raw\s*`|[`'"])/.exec(stored);
+  if (innerTpl) {
+    const eqPos = stored.indexOf('=', innerTpl.index) + 1;
+    const parsedBody = scanJsString(stored, eqPos);
+    if (parsedBody) body = parsedBody.value;
+  }
+
+  let hint = null;
+  for (let i = 0; i < params.length && i < callArgs.length; i++) {
+    const val = callArgs[i];
+    if (typeof val !== 'string') continue;
+    body = body.split(`\${${params[i]}}`).join(val);
+    if (!hint && /^(?:name|slice|job|label|task_name|id)$/i.test(params[i]) && val.trim()) {
+      hint = val.trim();
+    }
+  }
+  if (!hint && typeof callArgs[0] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{1,80}$/.test(callArgs[0])) {
+    hint = callArgs[0];
+  }
+  return { cmd: `${envPrefix}${body}`, hint };
+}
+
+function parseCallArgs(src, start) {
+  const args = [];
+  let i = start;
+  while (i < src.length) {
+    while (i < src.length && /\s/.test(src[i])) i++;
+    if (i >= src.length || src[i] === ')') break;
+    const lit = scanJsString(src, i);
+    if (lit) {
+      args.push(lit.value);
+      i = lit.end;
+    } else {
+      let depth = 0;
+      while (i < src.length) {
+        const ch = src[i];
+        if (ch === '(' || ch === '[' || ch === '{') depth++;
+        else if (ch === ')' || ch === ']' || ch === '}') {
+          if (depth === 0) break;
+          depth--;
+        } else if (ch === ',' && depth === 0) break;
+        i++;
+      }
+      args.push(null);
+    }
+    while (i < src.length && /\s/.test(src[i])) i++;
+    if (src[i] === ',') i++;
+  }
+  return args;
+}
+
+function scanJsString(src, start) {
+  let i = start;
+  while (i < src.length && /\s/.test(src[i])) i++;
+  let raw = false;
+  if (src.startsWith('String.raw', i) && /[\s`]/.test(src[i + 10] || '')) {
+    raw = true;
+    i += 10;
+    while (i < src.length && /\s/.test(src[i])) i++;
+  }
+  const quote = src[i];
+  if (quote !== '"' && quote !== "'" && quote !== '`') return null;
+  i++;
+  let out = '';
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\' && i + 1 < src.length) {
+      const next = src[++i];
+      if (raw) {
+        out += `\\${next}`;
+      } else if (next === 'n') out += '\n';
+      else if (next === 'r') out += '\r';
+      else if (next === 't') out += '\t';
+      else out += next;
+      i++;
+      continue;
+    }
+    if (ch === quote) {
+      return { value: out, end: i + 1 };
+    }
+    if (quote === '`' && ch === '$' && src[i + 1] === '{') {
+      out += '${';
+      i += 2;
+      let depth = 1;
+      while (i < src.length && depth > 0) {
+        if (src[i] === '{') depth++;
+        else if (src[i] === '}') depth--;
+        out += src[i++];
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return null;
+}
+
+function extractRunningSessionId(outText) {
+  const classic = /Process running with session ID (\d+)/.exec(outText);
+  if (classic && !/Process exited with code \d+/.test(outText)) return classic[1];
+  const jsonSid = /"session_id"\s*:\s*(\d+)/.exec(outText);
+  if (jsonSid && !/"exit_code"\s*:\s*-?\d+/.test(outText)) return jsonSid[1];
+  return null;
+}
+
+function applyShellOutput(s, callId, outText, stamp) {
+  if (s.stdinSessions.has(callId)) {
+    const sid = s.stdinSessions.get(callId);
+    s.stdinSessions.delete(callId);
+    const exitMatch = /Process exited with code (\d+)/.exec(outText);
+    if (exitMatch && stamp !== null) {
+      closeShellSpawnByTask(s.shellSpawns, `pty:${sid}`, stamp, { error: Number(exitMatch[1]) !== 0 });
+    }
+  } else if (s.waitCells.has(callId)) {
+    const cellId = s.waitCells.get(callId);
+    s.waitCells.delete(callId);
+    const runningCell = /Script running with cell ID ([A-Za-z0-9_.:-]+)/.exec(outText);
+    const ptySid = extractRunningSessionId(outText);
+    if (ptySid) {
+      redeferShellSpawn(s.shellSpawns, `cell:${cellId}`, `pty:${ptySid}`);
+    } else if (!runningCell && stamp !== null && /Script (?:completed|failed|aborted|terminated)/i.test(outText)) {
+      const failed = /Script (?:failed|aborted|terminated)/i.test(outText);
+      closeShellSpawnByTask(s.shellSpawns, `cell:${cellId}`, stamp, { error: failed });
+    }
+  } else {
+    const runningCell = /Script running with cell ID ([A-Za-z0-9_.:-]+)/.exec(outText);
+    const ptySid = extractRunningSessionId(outText);
+    const exitMatch = /Process exited with code (\d+)/.exec(outText);
+    if (ptySid) {
+      deferShellSpawn(s.shellSpawns, callId, `pty:${ptySid}`);
+    } else if (runningCell) {
+      deferShellSpawn(s.shellSpawns, callId, `cell:${runningCell[1]}`);
+    } else if (stamp !== null) {
+      closeShellSpawn(s.shellSpawns, callId, stamp, { error: exitMatch ? Number(exitMatch[1]) !== 0 : false });
+    }
   }
 }
 
@@ -648,7 +1041,9 @@ function onOutput(s, p, at) {
   const callId = str(p.call_id);
   if (!callId) return;
   s.pending.delete(callId);
-  closeShellSpawn(s.shellSpawns, callId, at);
+  const outText = outputText(p.output) ?? '';
+  const stamp = at ?? s.lastAt;
+  applyShellOutput(s, callId, outText, stamp);
   const link = s.spawns.get(callId);
   if (!link) return;
   s.spawns.delete(callId);
