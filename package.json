@@ -1,7 +1,7 @@
 {
   "name": "pleni",
-  "version": "0.3.0",
-  "description": "Plenipo Browser: a local-first command center and live org map for your OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build sessions. See every agent, sub-agent and hand-off live, dispatch tasks, and run a mailbox relay on the plans you already pay for, with no API keys. Zero dependencies, no build step, private by default.",
+  "version": "0.4.0",
+  "description": "Plenipo Browser: a local-first live org map and command center for your OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build sessions. See every hidden sub-agent, background CLI worker, chain of command, and hand-off live — watch-only or with full steering — on your own plans, with zero dependencies.",
   "license": "Elastic-2.0",
   "author": "8 West Ventures, LLC",
   "homepage": "https://getplenipo.com",

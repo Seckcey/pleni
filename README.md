@@ -9,7 +9,7 @@
 
 <p align="center">
   One live map and command center for your OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build agents.
-  Watch them work together, hand them tasks, and answer their questions, all in your browser, on the plans you already pay for.
+  See every hidden sub-agent, background CLI worker, chain of command, and live hand-off in your browser — watch-only or with full steering — on the plans you already pay for.
 </p>
 
 <p align="center">
@@ -35,29 +35,41 @@
 
 ## What Pleni is
 
-AI coding agents now start helpers of their own (sub-agents) and hand work to each other. Run a
-few at once, across a few AI tools, and it gets hard to tell who is doing what.
+Modern AI coding agents rarely work alone. One session you can see in your terminal or desktop app
+often starts half a dozen hidden helpers behind the scenes — sub-agents, background `codex exec` or
+`claude -p` runs, and cross-tool workers in separate Git worktrees. Normally those hidden sessions
+are invisible until something breaks, stalls, or finishes.
 
-Pleni shows you, and lets you steer. It is a **local-first command center and live org map** for
-your **OpenAI Codex**, **Claude Code**, **Antigravity Gemini** and **Grok Build** sessions.
-"Local-first" means it runs on your own computer, not on someone's server.
+Pleni makes the whole team visible. It is a **local-first live org map and command center** for your
+**OpenAI Codex**, **Claude Code**, **Antigravity Gemini** and **Grok Build** sessions. "Local-first"
+means it runs on your own computer, not on someone's server.
 
-- **One clone, a whole team.** Clone this repository and run `node bin/pleni.js`. Pleni sets up a
-  `./mailboxes/` folder with five mailboxes (`hq`, `codex`, `claude`, `antigravity`, `grok`) and
-  hooks up its built-in **Relay** manager. A mailbox is a folder of plain text task files that
-  your agents share. Then you start the relay with one click. (The relay runs on Windows
-  PowerShell. The map and everything else work on Windows, macOS and Linux.)
-- **Your plans, zero API keys.** Pleni uses the plans you already have, through the tools you
-  already signed in to: `codex`, `claude`, `agy` and `grok`. An API key is a secret code that bills
-  you for each use. When Pleni starts relay workers, it takes the API key settings out of their
-  environment first, so they run on your plan and never on a pay-per-use key.
-- **It finds every session.** Pleni picks up the sessions of all four AI tools on your computer on
-  its own, whether Pleni started them or you opened them in another terminal, an editor, or a
-  desktop app.
-- **Zero dependencies.** You need only Node.js. Pleni installs nothing else from npm and has
-  nothing to build.
-- **Private by default.** It opens only on your own computer (`127.0.0.1`) until you choose
-  otherwise. No account, no tracking, and no network calls of its own.
+## What Pleni is good for
+
+- **Seeing the hidden agents your sessions spawn.** Every visible session and every sub-agent or
+  background CLI worker it launches shows up on one live tree — even short-lived `--ephemeral` runs
+  that write no saved session file. Each tile shows **who started it** (`Started by …`), which repo
+  and branch it works in, its model, how long it has been running, and its last message or tool call.
+- **Spotting problems early.** Catch a sub-agent stuck in a loop (`2/3 runs`), a worker running
+  longer than usual (live amber runtime badge), a question waiting on you (**Needs you**), or two
+  active sessions from different chains editing the **Same folder** at the same time before they
+  overwrite each other's files.
+- **Watching hand-offs live on a second screen.** Pop out the map or hit **Full screen** (`F` or
+  `F11`) to fill an entire monitor with the org chart and the collapsible **Stream** ticker. Click
+  any glowing line between two tiles to inspect the exact work handed down and report coming back.
+- **Pure watch-only observability (zero clutter).** Don't want Pleni to start tasks or message
+  agents? Turn on **Watch-only mode** in **Settings → Basics**. Pleni hides Tasks, Dispatch, Chat,
+  Open in PowerShell, New agent, Answer questions, and Merge buttons so it works purely as a
+  read-only radar over your agents.
+- **Optional full workspace and relay steering.** When you do want Pleni to help steer, run it from
+  a clone to get five ready-made mailboxes (`hq`, `codex`, `claude`, `antigravity`, `grok`), a
+  Windows PowerShell **Relay** manager, task dispatch, Claude Code question hooks, and in-browser
+  chat — all on the plans you already pay for, with API billing keys stripped out automatically.
+- **Zero dependencies and private by default.** You need only Node.js 22.12 or newer. Pleni
+  installs nothing from npm, has nothing to build, makes no network calls of its own, and listens
+  only on `127.0.0.1` until you choose otherwise. It can also read extra Claude Code folders such as
+  `~/.claude-api` (strictly read-only, keeping Console API token and cost totals separate from your
+  plan).
 
 <p align="center"><img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png" alt="Pleni's map in the demo: you on the left, then sessions, their helpers and a relay, with teal and purple lines for work going down and reports coming up." width="900"></p>
 
@@ -176,16 +188,36 @@ If you close Pleni, it also ends the relay programs it started.
     sessions and their helpers: Claude Code is orange, OpenAI Codex is emerald green, Antigravity
     Gemini is blue, and Grok Build is violet-magenta. The HQ relay is the Pleni relay, with a
     purple dashed edge. So you can tell the labs apart at a glance.
-  - **Repo badges.** Each session and agent card shows which repository or project folder it works
-    in, and its branch when Pleni knows it. A card with none says so.
-  - **Working / Everyone** shows only busy sessions, or all of them. In **Working**, a session
-    that has done nothing for 5 minutes hides on its own. Its parent card then shows a small
-    **+N quiet** tag, such as **+3 quiet**, to say how many are hidden. Choose **Everyone** to see
-    them all.
-  - **Detailed / Compact** picks the card size. Detailed cards show the repo, branch and more.
-    Compact cards fit many more agents on the screen.
+  - **Repo badges and starter lineage.** Each session and agent card shows which repository or
+    project folder it works in, its branch or worktree slice, and **Started by …** so you can see
+    which session spawned it (highlighted in amber if it sits outside its starter's chain or its
+    starter is unknown). Parent sessions also show a helper rollup badge (such as `4 helpers · 2
+    working`).
+  - **Runtime, retry, and same-folder warnings.** Working sub-agents show how long they have been
+    running (turning amber past your alert threshold). Multiple sibling runs on the same branch or
+    worktree slice show a round counter (`2/3 runs`). If two active working sessions from different
+    chains touch the exact same folder, both cards show a **Same folder** warning badge (without
+    exposing local folder paths).
+  - **Clickable `+N quiet` tags.** In **Working** mode, sessions quiet for 5 minutes fold into a
+    clickable **+N quiet** button on their parent tile. Click it to expand just that parent's quiet
+    helpers (and **Hide N quiet** to fold them back) without switching the whole map to **Everyone**.
+  - **Filter map (`/`), Focus this chain, and Unplaced tray.** Press `/` to search tiles live by
+    name, tool, repo, branch, model, starter, or last text — even matching quiet helpers pop into
+    view. Open any tile's side panel and click the crosshair **Focus this chain** icon to spotlight
+    just its ancestors and spawned helpers. When headless workers are unlinked, an **N unplaced**
+    button offers one-click **Move under `<lead>`** placement with Undo.
+  - **Clickable hand-off lines and live `Stream` ticker.** Click any connecting line (or live flow
+    chip above the map) to open the **Hand-off Inspector** with work handed down, reports coming
+    back, and recent messages between those two tiles. Click **Stream** to dock a live scrolling
+    feed of spawned agents, reports, and **Needs you** alerts right inside the map canvas (also
+    toggleable inside full screen).
+  - **Detailed / Compact** picks the card size. Detailed cards show the repo, branch, starter,
+    helper rollups, and last text. Compact cards fit many more agents on the screen.
   - **AI tools** gives each AI tool a tile of its own, with its sessions under it.
-  - **Full screen** (or press `F`) shows only the map. Esc leaves it.
+  - **Full screen** (the **Full screen** button, `F`, or `F11`) fills the entire monitor screen with
+    the map canvas and shows a small `Press Esc to exit full screen` note. Esc leaves it.
+  - **Watch-only mode** (**Settings → Basics**) hides Tasks, Dispatch, Chat, Open in PowerShell, New
+    agent, Answer questions, and Merge buttons when you only want to observe your sessions.
 - **List** — the same sessions as a table, grouped by project, with filters. It works well with a
   screen reader.
 - **Projects** — your projects, each with its folders and GitHub repositories. See
@@ -209,7 +241,9 @@ If you close Pleni, it also ends the relay programs it started.
   **Devices** (passwords, phones, Wi-Fi and Tailscale). Type in **Find a setting** to find one by
   name.
 
-Click any tile to see more about it, with its recent steps. Press Esc to close it.
+Click any tile to see its chain-of-command breadcrumb (`You › Project › Coordinator › Lead ›
+Helper`), any same-folder warning, its spawned helpers rollup, **Started by** link, and live recent
+steps. Press Esc to close it.
 
 Each tile says what the session is doing:
 

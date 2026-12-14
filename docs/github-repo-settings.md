@@ -9,7 +9,7 @@ result on GitHub.
 Description (under 350 characters):
 
 ```text
-Local-first command center for your OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build sessions. See every agent and hand-off live, dispatch tasks, and steer them from your browser. Subscription-only: no API keys. Zero dependencies. Plenipo's browser edition, by 8 West Ventures, LLC.
+Local-first live org map and command center for OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build. See every hidden sub-agent, background CLI worker, chain of command, and hand-off live — watch-only or with steering. Zero dependencies. Plenipo's browser edition, by 8 West Ventures, LLC.
 ```
 
 Name the same four labs, in this order, everywhere Pleni describes itself: OpenAI Codex, Claude
@@ -37,7 +37,7 @@ topics, so adding the new ones first could go over that limit and fail.
 gh repo edit Seckcey/pleni \
   --remove-topic kimi-code,gemini-cli,browser,anthropic,llm-tools,agent-monitoring
 gh repo edit Seckcey/pleni \
-  --description "Local-first command center for your OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build sessions. See every agent and hand-off live, dispatch tasks, and steer them from your browser. Subscription-only: no API keys. Zero dependencies. Plenipo's browser edition, by 8 West Ventures, LLC." \
+  --description "Local-first live org map and command center for OpenAI Codex, Claude Code, Antigravity Gemini and Grok Build. See every hidden sub-agent, background CLI worker, chain of command, and hand-off live — watch-only or with steering. Zero dependencies. Plenipo's browser edition, by 8 West Ventures, LLC." \
   --homepage "https://getplenipo.com" \
   --add-topic plenipo,ai-agents,multi-agent,agent-orchestration,agent-swarm,coding-agents,ai-coding,claude-code,openai-codex,codex \
   --add-topic grok,antigravity-cli,gemini,dashboard,local-first,zero-dependencies,developer-tools,observability,sub-agents,nodejs

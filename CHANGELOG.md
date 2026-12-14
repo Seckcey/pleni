@@ -4,13 +4,60 @@ All notable changes to Pleni are listed here, newest first. The format is based 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.4.0 (2026-12-14)
 
-Pleni v2 turns Pleni into one workspace for the plans you already pay for. It watches four AI
-labs, sets up a mailbox for each one, and runs a relay (a small program that passes tasks between
-them) from its own folder.
+Pleni 0.4.0 turns Pleni into a full live radar for every visible session and every hidden sub-agent
+or background CLI worker it spawns across OpenAI Codex, Claude Code, Antigravity Gemini and Grok
+Build — with optional Watch-only mode, full-screen monitoring, live hand-off inspection, collision
+warnings, and a built-in four-lab subscription workspace and relay.
 
 ### Added
+
+- **True full-screen map and full-bleed pop-out.** Pop-out map windows (`#/map?popout`) now fill
+  the whole window, and **Full screen** (the header button, the map button, `F`, or `F11`) expands
+  the map canvas across the entire monitor (`100vw × 100dvh`) with a small top-right note (`Press
+  Esc to exit full screen`).
+- **`Started by …` lineage and stronger chain-of-command linking.** Every session and helper tile
+  now shows which session spawned it (`Started by …` in Detailed, `From …` in Compact), highlighted
+  in amber when a tile sits outside its starter's chain or when a headless worker's starter is
+  unknown. The drawer's **Details** tab adds a clickable **Started by** link, and drag/Reports-to
+  puts the spawner first as `Started it`. Shell spawn parsing now strips Bash heredocs, unwraps
+  subshells, prefers live listed leads over archived leads, matches worktree subdirectories, keeps
+  up to 120 spawns per lead, and scans up to 32 MiB before the 4 MiB tail on long Claude Code and
+  Codex transcripts so earlier worker launches stay linked.
+- **Background and `--ephemeral` CLI worker nodes.** Cross-tool CLI launches (`codex exec`,
+  `claude -p`, `agy -p`, `grok -p`, `runcodex*.sh`, Codex code-mode helpers, and Antigravity
+  `run_command` background tasks) stay open across background task IDs/PTYs until completion, and
+  `--ephemeral` or not-yet-indexed runs show as read-only live helper tiles under their lead.
+- **Same-folder collision warnings.** When two active working non-read-only sessions from different
+  chains share the exact same tidied folder, Pleni flags both with a **Same folder** (`Conflict` in
+  Compact) tile badge and a warning banner with clickable session links in the drawer, keeping all
+  raw folder paths strictly server-side.
+- **Watch-only mode.** Turn on **Watch-only mode** (`settings.watchOnly`) in **Settings → Basics**
+  to hide Tasks, the setup guide, Dispatch, Chat, Open in PowerShell, New agent, Answer questions,
+  and PR Merge buttons when you only want to watch your sessions and spawned helpers.
+- **Clickable `+N quiet` expansion, Focus this chain, and Map search (`/`).** Click any `+N quiet`
+  tag to expand just that parent's quiet helpers in Working mode (`Hide N quiet` folds them back).
+  Click the crosshair **Focus this chain** button in any tile's drawer to spotlight its ancestors
+  and spawned helpers, or press `/` to filter the map live (matching quiet helpers pop into view
+  automatically).
+- **Clickable Hand-off Inspector.** Click any connecting line between two tiles (or any live flow
+  chip above the map) to open a popover showing clickable From → To links, latest work handed down,
+  latest report coming up, and recent messages between those two tiles.
+- **Elapsed runtime pill, retry counter, and Unplaced workers tray.** Working sub-agents show a
+  live runtime badge (turning amber past `alerts.stoppedMinutes`), repeated sibling runs on the same
+  branch/slice show a round counter (`2/3 runs` / `×3`), and unlinked headless/off-chain workers
+  collect in an **N unplaced** tray with one-click **Move under `<lead>`** (with Undo).
+- **Drawer chain breadcrumb and parent helper rollups.** Every drawer shows a clickable
+  chain-of-command breadcrumb (`You › Project › Coordinator › Lead › Helper`). Parent sessions show
+  a helper rollup chip on their tile and a **Spawned helpers** rollup and list in the Now tab.
+- **Live Spawned-Agent Ticker (`Stream`).** A collapsible right-side **Stream** panel docked inside
+  the map canvas (toggleable from both the Map toolbar and the full-screen controls) shows live
+  **Needs you** notices and the newest spawn, report, message, and error events with model pills.
+- **Extra read-only Claude Code folders (such as `~/.claude-api`).** Pleni automatically reads
+  `~/.claude-api` (or custom folders configured in Settings → Sources / `PLENI_CLAUDE_ROOTS`) as
+  strictly read-only accounts (`Console (API credits)`), keeping token and API USD cost totals
+  separate from your Ultra plan and never opening or messaging sessions in those folders.
 
 - **A four-lab subscription workspace.** Pleni now covers OpenAI Codex, Claude Code, Antigravity
   Gemini and Grok Build. When you run Pleni from a clone, it keeps a `./mailboxes/` folder ready
