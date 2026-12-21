@@ -268,6 +268,20 @@ export function readJsonFile(file, maxBytes = 16 * MiB) {
   }
 }
 
+// On Windows NTFS, a writer keeping a file open (such as Codex) often updates ctime and size on
+// every write while leaving mtime stuck at when the file opened. Count ctime too when the file
+// is genuinely older than its last metadata change and mtime was not backdated before creation
+// (as happens when a file is copied or aged in a test).
+export function fileActivityMs(st) {
+  const mtime = Number.isFinite(st?.mtimeMs) ? st.mtimeMs : 0;
+  const ctime = Number.isFinite(st?.ctimeMs) ? st.ctimeMs : 0;
+  const birth = Number.isFinite(st?.birthtimeMs) ? st.birthtimeMs : 0;
+  if (ctime > mtime && birth > 0 && ctime - birth > 5000 && mtime >= birth - 5000) {
+    return ctime;
+  }
+  return mtime;
+}
+
 // Returns the parsed object, null for a bad line, or BLANK for an empty line.
 function parseLine(buf) {
   let end = buf.length;

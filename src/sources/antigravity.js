@@ -9,7 +9,7 @@
 // conversation databases (the .db and -wal files).
 import fs from 'node:fs';
 import path from 'node:path';
-import { JsonlTail, readJsonFile, scanHead, stripBom } from '../jsonl.js';
+import { fileActivityMs, JsonlTail, readJsonFile, scanHead, stripBom } from '../jsonl.js';
 import { addShellSpawn, closeShellSpawn, publicShellSpawns } from '../spawn.js';
 
 const MiB = 1024 * 1024;
@@ -218,7 +218,7 @@ function transcriptOf(dir) {
     const file = path.join(dir, ...LOGS, name);
     try {
       const st = fs.statSync(file);
-      if (st.isFile()) return { file, mtimeMs: st.mtimeMs };
+      if (st.isFile()) return { file, mtimeMs: fileActivityMs(st) };
     } catch {
       // Not there: try the other name.
     }
@@ -252,6 +252,7 @@ function newEntry(id, file, old) {
     file,
     size: -1,
     mtimeMs: -1,
+    ctimeMs: -1,
     started: false,
     fromStart: false, // the part being read began at the start of the file
     scanned: false, // a transcript read from near its end had its start looked through
@@ -397,10 +398,12 @@ function readHistory(file, places) {
 function refresh(entry) {
   try {
     const st = fs.statSync(entry.file);
-    if (st.size === entry.size && st.mtimeMs === entry.mtimeMs) return false;
+    const mtimeMs = fileActivityMs(st);
+    if (st.size === entry.size && mtimeMs === entry.mtimeMs && st.ctimeMs === entry.ctimeMs) return false;
     readTail(entry, st.size);
     entry.size = st.size;
-    entry.mtimeMs = st.mtimeMs;
+    entry.mtimeMs = mtimeMs;
+    entry.ctimeMs = st.ctimeMs;
     entry.version++;
     return true;
   } catch {

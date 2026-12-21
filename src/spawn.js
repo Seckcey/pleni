@@ -16,29 +16,76 @@ const CODEX_VALUE_FLAGS = new Set([
 ]);
 const CLAUDE_VALUE_FLAGS = new Set([
   '--model', '-m', '--effort', '--resume', '-r', '--session-id', '--permission-mode',
-  '--output-format', '--input-format', '--max-turns', '--allowedTools', '--disallowedTools',
+  '--output-format', '--input-format', '--max-turns', '--max-budget-usd', '--allowedTools', '--disallowedTools',
   '--tools', '--mcp-config', '--agents', '--agent', '--betas', '--fallback-model',
   '--json-schema', '--plugin-dir', '--settings', '--setting-sources',
   '--add-dir', '--system-prompt', '--append-system-prompt',
 ]);
+const NON_WRAPPER_CMDS = new Set([
+  'git', 'rg', 'grep', 'select-string', 'findstr', 'echo', 'write-output', 'write-host',
+  'printf', 'curl', 'wget', 'sed', 'awk', 'jq', 'node', 'python', 'python3', 'py', 'npm',
+  'npx', 'gh', 'docker', 'ssh', 'scp', 'tar', 'zip', 'unzip', 'cp', 'mv', 'rm', 'mkdir',
+  'ls', 'dir', 'get-childitem', 'set-content', 'add-content', 'out-file', 'test-path',
+  'get-command', 'gcm',
+]);
+const CLAUDE_WRAPPER_FLAGS = new Set([
+  '--allowedtools', '--disallowedtools', '--permission-mode',
+  '--no-session-persistence', '--mcp-config', '--append-system-prompt',
+]);
+const READER_VALUE_FLAGS = new Set([
+  '-encoding', '-tail', '-totalcount', '-head', '-first', '-last', '-readcount', '-delimiter',
+]);
 const SLASH_PROBE = /^\/[a-z][\w-]*$/i;
 const REDIRECT_TOK = /^(?:\d*>>?|\d*>&\d+|<\S*)/;
 const PIPE_READERS = new Set(['get-content', 'gc', 'cat', 'type']);
+const INLINE_CMD_RHS = new Set(['&', 'get-content', 'gc', 'cat', 'type', 'claude', 'ccrun', 'codex', 'agy', 'grok', 'start-process', 'saps']);
 
 export function parseShellSpawn(command, defaultCwd = null, options = {}) {
-  if (typeof command !== 'string' || !command.trim()) return null;
+  return parseShellSpawns(command, defaultCwd, options)[0] ?? null;
+}
+
+export function parseShellSpawns(command, defaultCwd = null, options = {}) {
+  if (typeof command !== 'string' || !command.trim()) return [];
   const hint = typeof options?.hint === 'string' ? options.hint : null;
   const clauses = flattenClauses(splitClauses(stripHereStrings(command)));
   const vars = new Map();
   const arrayVars = new Map();
+  const psi = new Map();
+  const results = [];
   let cwd = cleanWinPrefix(defaultCwd);
   const winDrive = /^[a-z]:(?:[\\/]|$)/i.test(cwd || '') || /\b[a-z]:[\\/]/i.test(command);
   cwd = normalizeMsys(cwd, winDrive);
   let pipedFile = null;
 
+  const pushParsed = (parsed) => {
+    if (!parsed) return;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) if (item) results.push(item);
+    } else {
+      results.push(parsed);
+    }
+  };
+
   for (const clause of clauses) {
     if (!clause.pipedIn) pipedFile = null;
-    const arrMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*@\(([\s\S]*)\)\s*$/.exec(clause.text.trim());
+    const trimmed = clause.text.trim();
+    const psiMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)\.(FileName|Arguments|WorkingDirectory)\s*=\s*([\s\S]+)$/i.exec(trimmed);
+    if (psiMatch) {
+      const varKey = psiMatch[1].toLowerCase();
+      const prop = psiMatch[2].toLowerCase();
+      const rhs = psiMatch[3].trim();
+      let entry = psi.get(varKey);
+      if (!entry) psi.set(varKey, (entry = { fileName: null, args: null, cwd: null }));
+      if (prop === 'filename') entry.fileName = psExeName(rhs, vars);
+      else if (prop === 'arguments') entry.args = psArgList(rhs, vars, arrayVars);
+      else if (prop === 'workingdirectory') {
+        const toks = tokenize(rhs);
+        const wd = toks.length === 1 ? expandToken(toks[0], vars) : expandToken(rhs, vars);
+        if (wd) entry.cwd = resolveDir(cwd, wd, winDrive);
+      }
+      continue;
+    }
+    const arrMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*@\(([\s\S]*)\)\s*$/.exec(trimmed);
     if (arrMatch) {
       arrayVars.set(arrMatch[1].toLowerCase(), parseArrayItems(arrMatch[2], vars));
       continue;
@@ -46,6 +93,13 @@ export function parseShellSpawn(command, defaultCwd = null, options = {}) {
     const tokens = tokenize(clause.text);
     let idx = 0;
     while (idx < tokens.length) {
+      // Handle compact PowerShell assignments like `$raw=Get-Content ...` or `$out=& ...`
+      // without consuming the command name as a variable value.
+      const inlineCmd = tokens.length > idx + 1 ? /^\$[A-Za-z_][A-Za-z0-9_]*=(.+)$/.exec(tokens[idx]) : null;
+      if (inlineCmd && INLINE_CMD_RHS.has(commandBase(inlineCmd[1]))) {
+        tokens[idx] = inlineCmd[1];
+        break;
+      }
       const assign = consumeAssign(tokens, idx, vars);
       if (!assign) break;
       if (assign.name) vars.set(assign.name, assign.value);
@@ -60,7 +114,7 @@ export function parseShellSpawn(command, defaultCwd = null, options = {}) {
         args.push(expandToken(tok, vars));
       }
     }
-    args = unwrapPrefix(args, vars);
+    args = unwrapCallExpr(unwrapPrefix(args, vars), vars);
     if (args.length === 0) continue;
     const cmd = commandBase(args[0]);
     if (cmd === 'cd' || cmd === 'pushd' || cmd === 'set-location') {
@@ -72,77 +126,252 @@ export function parseShellSpawn(command, defaultCwd = null, options = {}) {
       pipedFile = readerTarget(args.slice(1));
       continue;
     }
-    if (cmd === 'codex') {
-      const parsed = parseCodexExec(args.slice(1), cwd, winDrive, hint, pipedFile);
-      if (parsed) return parsed;
+    if (cmd === 'start-process' || cmd === 'saps') {
+      pushParsed(parseStartProcess(args.slice(1), cwd, winDrive, hint, pipedFile, options, vars, arrayVars));
+      continue;
     }
-    if (cmd === 'claude') {
-      const parsed = parseClaudePrint(args.slice(1), cwd, winDrive, hint, pipedFile);
-      if (parsed) return parsed;
+    pushParsed(dispatchCommand(cmd, args.slice(1), cwd, winDrive, hint, pipedFile, options));
+  }
+  for (const entry of psi.values()) {
+    if (!entry.fileName || !entry.args?.length) continue;
+    pushParsed(dispatchCommand(commandBase(entry.fileName), entry.args, entry.cwd || cwd, winDrive, hint, pipedFile, options));
+  }
+  return results;
+}
+
+// Collapses PowerShell call expressions like `& (Join-Path $bin 'ccrun.cmd') -p ...` or
+// `& (Get-Command ccrun).Source -p ...` into `[resolvedPath, ...remainingArgs]`.
+function unwrapCallExpr(args, vars) {
+  if (!args.length) return args;
+  const first = args[0];
+  if (!first.startsWith('(') && !first.startsWith('$(')) return args;
+  let depth = 0;
+  let end = -1;
+  const parts = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i];
+    parts.push(t);
+    for (const ch of t) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
     }
-    if (cmd === 'agy') {
-      const parsed = parseSimplePrint('antigravity', args.slice(1), cwd, winDrive, hint, pipedFile);
-      if (parsed) return parsed;
-    }
-    if (cmd === 'grok') {
-      const parsed = parseSimplePrint('grok', args.slice(1), cwd, winDrive, hint, pipedFile);
-      if (parsed) return parsed;
-    }
-    if (cmd === 'bash' || cmd === 'sh' || cmd === 'powershell' || cmd === 'pwsh' || cmd === 'cmd') {
-      const parsed = parseShellRunner(cmd, args.slice(1), cwd, winDrive, options);
-      if (parsed) return parsed;
-    }
-    if (RUNCODEX_SCRIPT.test(cmd)) {
-      const parsed = parseRunCodex(args.slice(1), cwd, winDrive, hint);
-      if (parsed) return parsed;
+    if (depth <= 0) {
+      end = i;
+      break;
     }
   }
+  if (end < 0) return args;
+  let expr = parts.join(' ').trim();
+  if (expr.startsWith('$(')) expr = expr.slice(2);
+  else if (expr.startsWith('(')) expr = expr.slice(1);
+  expr = expr.replace(/\)(?:\.(?:Source|Path|Definition))?$/i, '').trim();
+  let resolved = null;
+  if (/\b(?:get-command|gcm)\b/i.test(expr)) {
+    resolved = psExeName(expr, vars);
+  } else if (/^join-path\b/i.test(expr)) {
+    resolved = tryJoinPath(tokenize(expr), vars);
+  } else {
+    const toks = tokenize(expr);
+    if (toks.length === 1) resolved = expandToken(toks[0], vars);
+  }
+  if (!resolved) return args;
+  return [resolved, ...args.slice(end + 1)];
+}
+
+function dispatchCommand(cmd, args, cwd, winDrive, hint, pipedFile, options) {
+  if (cmd === 'codex') return parseCodexExec(args, cwd, winDrive, hint, pipedFile);
+  if (cmd === 'claude' || cmd === 'ccrun') return parseClaudePrint(args, cwd, winDrive, hint, pipedFile);
+  if (cmd === 'agy') return parseSimplePrint('antigravity', args, cwd, winDrive, hint, pipedFile);
+  if (cmd === 'grok') return parseSimplePrint('grok', args, cwd, winDrive, hint, pipedFile);
+  if (cmd === 'bash' || cmd === 'sh' || cmd === 'powershell' || cmd === 'pwsh' || cmd === 'cmd') {
+    return parseShellRunner(cmd, args, cwd, winDrive, options);
+  }
+  if (RUNCODEX_SCRIPT.test(cmd)) return parseRunCodex(args, cwd, winDrive, hint);
+  return parseWrapper(cmd, args, cwd, winDrive, hint, pipedFile);
+}
+
+// Recognizes user wrapper scripts (such as a .cmd/.ps1/.sh front-end) that pass through
+// unambiguous AI CLI flags or model names. Standard system/search utilities are excluded.
+function parseWrapper(cmd, args, cwd, winDrive, hint, pipedFile) {
+  if (!cmd || NON_WRAPPER_CMDS.has(cmd) || !args.length) return null;
+  const claude = parseClaudePrint(args, cwd, winDrive, hint, pipedFile);
+  if (claude && (/^claude-/i.test(claude.model || '') || hasClaudeWrapperFlag(args))) return claude;
+  const codex = parseCodexExec(args, cwd, winDrive, hint, pipedFile);
+  if (codex && (/^gpt-/i.test(codex.model || '') || codex.ephemeral || hasCodexWrapperFlag(args))) return codex;
+  const grok = parseSimplePrint('grok', args, cwd, winDrive, hint, pipedFile);
+  if (grok && /^grok-/i.test(grok.model || '')) return grok;
+  const agy = parseSimplePrint('antigravity', args, cwd, winDrive, hint, pipedFile);
+  if (agy && /^gemini-/i.test(agy.model || '')) return agy;
   return null;
 }
 
-export function addShellSpawn(list, callId, command, cwd, at, optionsOrMax = MAX_SHELL_SPAWNS) {
-  if (!Number.isFinite(at)) return null;
+function hasClaudeWrapperFlag(args) {
+  for (const a of args) {
+    const low = a.toLowerCase();
+    const name = low.includes('=') ? low.slice(0, low.indexOf('=')) : low;
+    if (CLAUDE_WRAPPER_FLAGS.has(name)) return true;
+  }
+  return false;
+}
+
+function hasCodexWrapperFlag(args) {
+  for (const a of args) {
+    const low = a.toLowerCase();
+    if (low === '--output-last-message' || low.startsWith('--output-last-message=')) return true;
+    if (low === '--ask-for-approval' || low.startsWith('--ask-for-approval=')) return true;
+    if (low.includes('model_reasoning_effort=')) return true;
+  }
+  return false;
+}
+
+function psExeName(rhs, vars) {
+  const getCmd = /\b(?:get-command|gcm)\s+(?:-name\s+)?(['"]?)([^\s'")]+)\1/i.exec(rhs);
+  if (getCmd) return expandToken(getCmd[2], vars);
+  const toks = tokenize(rhs);
+  if (!toks.length) return null;
+  return expandToken(toks[0], vars);
+}
+
+function psArgList(rhs, vars, arrayVars) {
+  const trimmed = rhs.trim();
+  const arr = /^@\(([\s\S]*)\)$/.exec(trimmed);
+  if (arr) return parseArrayItems(arr[1], vars);
+  const splat = /^@([A-Za-z_][A-Za-z0-9_]*)$/.exec(trimmed);
+  if (splat && arrayVars.has(splat[1].toLowerCase())) return [...arrayVars.get(splat[1].toLowerCase())];
+  const toks = tokenize(trimmed);
+  if (toks.length === 1) return tokenize(expandToken(toks[0], vars));
+  return toks.map((t) => expandToken(t, vars));
+}
+
+function parseStartProcess(args, cwd, winDrive, hint, pipedFile, options, vars, arrayVars) {
+  let filePath = null;
+  let argTokens = [];
+  let workDir = cwd;
+
+  const takeValue = (i) => {
+    let val = args[i];
+    if (val.startsWith('(') && !val.includes(')')) {
+      const parts = [val];
+      let depth = (val.match(/\(/g) || []).length - (val.match(/\)/g) || []).length;
+      while (depth > 0 && i + 1 < args.length) {
+        val = args[++i];
+        parts.push(val);
+        depth += (val.match(/\(/g) || []).length - (val.match(/\)/g) || []).length;
+      }
+      return { value: parts.join(' '), next: i };
+    }
+    return { value: val, next: i };
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const low = a.toLowerCase();
+    if ((low === '-filepath' || low === '-file') && i + 1 < args.length) {
+      const taken = takeValue(++i);
+      i = taken.next;
+      filePath = psExeName(taken.value, vars);
+      continue;
+    }
+    if ((low === '-workingdirectory' || low === '-wd') && i + 1 < args.length) {
+      const taken = takeValue(++i);
+      i = taken.next;
+      workDir = resolveDir(workDir, expandToken(taken.value, vars), winDrive);
+      continue;
+    }
+    if ((low === '-argumentlist' || low === '-args') && i + 1 < args.length) {
+      const rawParts = [];
+      while (i + 1 < args.length && !/^-[a-z]/i.test(args[i + 1])) {
+        rawParts.push(args[++i]);
+      }
+      for (const part of rawParts) {
+        for (const piece of part.split(',')) {
+          const p = piece.trim();
+          if (!p) continue;
+          const splat = /^@([A-Za-z_][A-Za-z0-9_]*)$/.exec(p);
+          if (splat && arrayVars.has(splat[1].toLowerCase())) {
+            argTokens.push(...arrayVars.get(splat[1].toLowerCase()));
+          } else if (/\s/.test(p)) {
+            argTokens.push(...tokenize(expandToken(p, vars)));
+          } else {
+            argTokens.push(expandToken(p, vars));
+          }
+        }
+      }
+      continue;
+    }
+    if (!filePath && !a.startsWith('-')) {
+      const taken = takeValue(i);
+      i = taken.next;
+      filePath = psExeName(taken.value, vars);
+    }
+  }
+  if (!filePath || !argTokens.length) return null;
+  return dispatchCommand(commandBase(filePath), argTokens, workDir, winDrive, hint, pipedFile, options);
+}
+
+export function addParsedShellSpawn(list, callId, parsed, at, optionsOrMax = MAX_SHELL_SPAWNS) {
+  if (!parsed || !Number.isFinite(at)) return null;
   const opts = typeof optionsOrMax === 'number' ? { max: optionsOrMax } : (optionsOrMax || {});
   const max = Number.isSafeInteger(opts.max) && opts.max > 0 ? opts.max : MAX_SHELL_SPAWNS;
-  const parsed = parseShellSpawn(command, cwd, opts);
-  if (!parsed) return null;
   const item = {
     callId: callId || null,
     taskId: typeof opts.taskId === 'string' && opts.taskId ? opts.taskId : null,
     tool: parsed.tool,
-    targetId: parsed.targetId,
-    cwd: parsed.cwd,
+    targetId: parsed.targetId ?? null,
+    cwd: parsed.cwd ?? null,
     at,
-    endAt: null,
+    endAt: Number.isFinite(opts.endAt) ? opts.endAt : null,
   };
   if (parsed.slice) item.slice = parsed.slice;
   if (parsed.model) item.model = parsed.model;
   if (parsed.effort) item.effort = parsed.effort;
   if (parsed.ephemeral) item.ephemeral = true;
   if (parsed.label) item.label = parsed.label;
+  if (opts.error) item.error = true;
   list.push(item);
   if (list.length > max) list.shift();
   return item;
 }
 
-export function deferShellSpawn(list, callId, taskId) {
-  if (!callId || typeof taskId !== 'string' || !taskId) return false;
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].callId === callId && list[i].endAt === null) {
-      list[i].taskId = taskId;
-      return true;
-    }
+export function addShellSpawns(list, callId, command, cwd, at, optionsOrMax = MAX_SHELL_SPAWNS) {
+  if (!Number.isFinite(at)) return [];
+  const opts = typeof optionsOrMax === 'number' ? { max: optionsOrMax } : (optionsOrMax || {});
+  const found = parseShellSpawns(command, cwd, opts);
+  const added = [];
+  for (const parsed of found) {
+    const item = addParsedShellSpawn(list, callId, parsed, at, opts);
+    if (item) added.push(item);
   }
-  return false;
+  return added;
 }
 
-export function redeferShellSpawn(list, oldTaskId, newTaskId) {
+export function addShellSpawn(list, callId, command, cwd, at, optionsOrMax = MAX_SHELL_SPAWNS) {
+  return addShellSpawns(list, callId, command, cwd, at, optionsOrMax)[0] ?? null;
+}
+
+export function deferShellSpawn(list, callId, taskId, { tool = null } = {}) {
+  if (!callId || typeof taskId !== 'string' || !taskId) return false;
+  let updated = false;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].callId === callId && list[i].endAt === null && !list[i].taskId) {
+      if (tool && list[i].tool !== tool) continue;
+      list[i].taskId = taskId;
+      updated = true;
+      if (tool) return true;
+    }
+  }
+  return updated;
+}
+
+export function redeferShellSpawn(list, oldTaskId, newTaskId, { tool = null } = {}) {
   if (typeof oldTaskId !== 'string' || !oldTaskId || typeof newTaskId !== 'string' || !newTaskId) return false;
   let updated = false;
   for (let i = list.length - 1; i >= 0; i--) {
     if (list[i].taskId === oldTaskId && list[i].endAt === null) {
+      if (tool && list[i].tool !== tool) continue;
       list[i].taskId = newTaskId;
       updated = true;
+      if (tool) return true;
     }
   }
   return updated;
@@ -150,15 +379,16 @@ export function redeferShellSpawn(list, oldTaskId, newTaskId) {
 
 export function closeShellSpawn(list, callId, at, { error = false, force = false } = {}) {
   if (!callId || !Number.isFinite(at)) return false;
+  let closed = false;
   for (let i = list.length - 1; i >= 0; i--) {
     if (list[i].callId === callId && list[i].endAt === null) {
-      if (list[i].taskId && !force) return false;
+      if (list[i].taskId && !force) continue;
       list[i].endAt = at;
       if (error) list[i].error = true;
-      return true;
+      closed = true;
     }
   }
-  return false;
+  return closed;
 }
 
 export function closeShellSpawnByTask(list, taskId, at, { error = false } = {}) {
@@ -235,20 +465,28 @@ function unwrapPrefix(args, vars) {
 }
 
 function readerTarget(args) {
+  let fallback = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (!a || a.startsWith('-')) continue;
-    return a;
+    if (!a) continue;
+    const low = a.toLowerCase();
+    if ((low === '-path' || low === '-literalpath') && i + 1 < args.length) return args[i + 1];
+    if (READER_VALUE_FLAGS.has(low)) {
+      i++;
+      continue;
+    }
+    if (a.startsWith('-')) continue;
+    if (!fallback) fallback = a;
   }
-  return null;
+  return fallback;
 }
 
 function parseShellRunner(cmd, args, baseCwd, winDrive, options) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const lower = a.toLowerCase();
-    if ((lower === '-c' || lower === '-command' || lower === '/c') && i + 1 < args.length) {
-      return parseShellSpawn(args[i + 1], baseCwd, options);
+    if ((lower === '-c' || lower === '-lc' || lower === '-command' || lower === '/c') && i + 1 < args.length) {
+      return parseShellSpawns(args[i + 1], baseCwd, options);
     }
     if (!a || a.startsWith('-') || a.startsWith('<') || a.startsWith('>')) continue;
     if ((cmd === 'bash' || cmd === 'sh') && RUNCODEX_SCRIPT.test(commandBase(a))) {
@@ -295,6 +533,7 @@ function parseCodexExec(args, baseCwd, winDrive, hint, pipedFile) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--') break;
+    if (a === '--help' || a === '-h' || a === '--version' || a === '-v') return null;
     if (a === '--ephemeral') {
       ephemeral = true;
       continue;
@@ -396,6 +635,7 @@ function parseClaudePrint(args, baseCwd, winDrive, hint, pipedFile) {
       positionals.push(...args.slice(i + 1));
       break;
     }
+    if (a === '--help' || a === '-h' || a === '--version' || a === '-v') return null;
     if (a === '-p' || a === '--print') {
       headless = true;
       continue;
@@ -471,11 +711,19 @@ function parseClaudePrint(args, baseCwd, winDrive, hint, pipedFile) {
 function parseSimplePrint(tool, args, baseCwd, winDrive, hint, pipedFile) {
   let headless = false;
   let model = null;
+  let effort = null;
+  let targetId = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--version' || a === '-v' || a === '--help' || a === '-h' || a === 'models' || a === 'auth' || a === 'login') return null;
     if (a === '-p' || a === '--prompt' || a === '--print') {
       headless = true;
+      continue;
+    }
+    if (tool === 'antigravity' && (a === '--input-format' || a === '--output-format' || a === '--print-timeout'
+      || a.startsWith('--input-format=') || a.startsWith('--output-format=') || a.startsWith('--print-timeout='))) {
+      headless = true;
+      if (!a.includes('=') && i + 1 < args.length) i++;
       continue;
     }
     if (a.startsWith('--model=')) {
@@ -484,14 +732,38 @@ function parseSimplePrint(tool, args, baseCwd, winDrive, hint, pipedFile) {
     }
     if ((a === '-m' || a === '--model') && i + 1 < args.length) {
       model = cleanModel(args[++i]) ?? model;
+      continue;
+    }
+    if (a.startsWith('--effort=')) {
+      effort = cleanEffort(a.slice('--effort='.length)) ?? effort;
+      continue;
+    }
+    if (a === '--effort' && i + 1 < args.length) {
+      effort = cleanEffort(args[++i]) ?? effort;
+      continue;
+    }
+    if ((a === '--conversation' || a === '--resume' || a === '-r') && i + 1 < args.length) {
+      const id = args[++i];
+      if (!targetId && ID_RE.test(id)) targetId = id.toLowerCase();
+      continue;
+    }
+    if (a.startsWith('--conversation=')) {
+      const id = a.slice('--conversation='.length);
+      if (!targetId && ID_RE.test(id)) targetId = id.toLowerCase();
+      continue;
+    }
+    if (a.startsWith('--resume=')) {
+      const id = a.slice('--resume='.length);
+      if (!targetId && ID_RE.test(id)) targetId = id.toLowerCase();
     }
   }
   if (!headless) return null;
   return buildParsed({
     tool,
-    targetId: null,
+    targetId,
     cwd: normalizeMsys(cleanWinPrefix(baseCwd), winDrive),
     model,
+    effort,
     label: deriveLabel(hint, pipedFile),
   });
 }
@@ -564,7 +836,7 @@ function cdTarget(args, baseCwd, winDrive) {
 
 function resolveDir(base, raw, winDrive) {
   const clean = normalizeMsys(cleanWinPrefix(raw), winDrive);
-  if (!clean || clean.startsWith('$')) return base;
+  if (!clean || clean.startsWith('$') || /(?:^|[\\/])\$[A-Za-z_]/i.test(clean)) return base;
   if (clean.startsWith('/') || clean.startsWith('\\\\') || /^[a-z]:/i.test(clean)) return clean;
   if (!base) return clean;
   const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
@@ -836,6 +1108,11 @@ function consumeAssign(tokens, idx, vars) {
         return { name: null, value: null, next: idx + 1 };
       }
       return { name: single[0], value: expandToken(tokens[idx + 1], vars), next: idx + 2 };
+    }
+    if (tok.startsWith('$') && single[1].toLowerCase() === 'join-path' && tokens.length > idx + 2) {
+      const joined = tryJoinPath([single[1], ...tokens.slice(idx + 1)], vars);
+      if (joined !== null) return { name: single[0], value: joined, next: tokens.length };
+      return { name: null, value: null, next: tokens.length };
     }
     return { name: single[0], value: single[1], next: idx + 1 };
   }

@@ -3,7 +3,7 @@
 // incrementally and nothing is ever written.
 import fs from 'node:fs';
 import path from 'node:path';
-import { JsonlTail, readJsonFile } from '../jsonl.js';
+import { fileActivityMs, JsonlTail, readJsonFile } from '../jsonl.js';
 
 const MiB = 1024 * 1024;
 const MINUTE = 60 * 1000;
@@ -185,7 +185,7 @@ function newestMtime(dir) {
   let newest = null;
   for (const name of WATCHED) {
     try {
-      const ms = fs.statSync(path.join(dir, name)).mtimeMs;
+      const ms = fileActivityMs(fs.statSync(path.join(dir, name)));
       if (newest === null || ms > newest) newest = ms;
     } catch {
       // Not written yet.

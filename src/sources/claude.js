@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CLAUDE_LABELS, DEFAULTS } from '../config.js';
-import { JsonlTail, readJsonFile, scanHead, scanLines, stripBom } from '../jsonl.js';
-import { addShellSpawn, closeShellSpawn, closeShellSpawnByTask, deferShellSpawn, publicShellSpawns } from '../spawn.js';
+import { fileActivityMs, JsonlTail, readJsonFile, scanHead, scanLines, stripBom } from '../jsonl.js';
+import { addShellSpawns, closeShellSpawn, closeShellSpawnByTask, deferShellSpawn, publicShellSpawns } from '../spawn.js';
 
 const MiB = 1024 * 1024;
 const MINUTE = 60 * 1000;
@@ -500,10 +500,10 @@ function scanSpawnsBeforeTail(s, tailStart, fallbackCwd) {
         if (block.type !== 'tool_use' || !isText(block.id) || textOrNull(block.name) !== 'Bash') continue;
         const input = isObject(block.input) ? block.input : {};
         if (!isText(input.command)) continue;
-        const added = addShellSpawn(s.shellSpawns, block.id, input.command, lastCwd, at, {
+        const added = addShellSpawns(s.shellSpawns, block.id, input.command, lastCwd, at, {
           hint: textOrNull(input.description),
         });
-        if (added?.callId) openIds.set(added.callId, Buffer.from(added.callId));
+        if (added.length && block.id) openIds.set(block.id, Buffer.from(block.id));
       }
       return;
     }
@@ -718,7 +718,7 @@ function addToolUse(s, block, at) {
   if (AGENT_TOOLS.has(name)) {
     remember(s.calls, block.id, { at, description: textOrNull(input.description), background: input.run_in_background === true });
   } else if (name === 'Bash' && isText(input.command)) {
-    addShellSpawn(s.shellSpawns, block.id, input.command, s.cwd, at, {
+    addShellSpawns(s.shellSpawns, block.id, input.command, s.cwd, at, {
       hint: textOrNull(input.description),
     });
   } else if (name === 'SendMessage') {
@@ -1369,7 +1369,7 @@ function isDirectory(dir) {
 
 function isRecent(file, cutoff) {
   try {
-    return fs.statSync(file).mtimeMs >= cutoff;
+    return fileActivityMs(fs.statSync(file)) >= cutoff;
   } catch {
     return false;
   }

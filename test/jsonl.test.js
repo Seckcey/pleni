@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { JsonlTail, readHeadLine, readJsonFile, scanHead, scanLines, stripBom } from '../src/jsonl.js';
+import { fileActivityMs, JsonlTail, readHeadLine, readJsonFile, scanHead, scanLines, stripBom } from '../src/jsonl.js';
 
 function tempFile(t, name = 'session.jsonl') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pleni-jsonl-'));
@@ -313,4 +313,42 @@ test('scanLines reads a bounded byte range, finishes a boundary-crossing line, a
   const none = [];
   scanLines(`${file}.missing`, { start: 0, end: 100 }, (r) => none.push(r));
   assert.deepEqual(none, []);
+});
+
+test('fileActivityMs catches Windows open-handle ctime updates without misclassifying backdated files', () => {
+  const H = 3600 * 1000;
+  const now = 1_800_000_000_000;
+
+  // Long-open NTFS file: created 25h ago, mtime still stuck at creation, ctime updated now.
+  assert.equal(
+    fileActivityMs({ birthtimeMs: now - 25 * H, mtimeMs: now - 25 * H, ctimeMs: now }),
+    now,
+  );
+
+  // Partially-flushed NTFS file: created 30h ago, mtime stuck at 25h ago, ctime updated now.
+  assert.equal(
+    fileActivityMs({ birthtimeMs: now - 30 * H, mtimeMs: now - 25 * H, ctimeMs: now }),
+    now,
+  );
+
+  // Newly-created file backdated via utimesSync (test fixture) or old copied file: keep mtime.
+  assert.equal(
+    fileActivityMs({ birthtimeMs: now, mtimeMs: now - 48 * H, ctimeMs: now }),
+    now - 48 * H,
+  );
+  assert.equal(
+    fileActivityMs({ birthtimeMs: now - 20_000, mtimeMs: now - 48 * H, ctimeMs: now }),
+    now - 48 * H,
+  );
+
+  // Systems without birthtime (0) or normal files where mtime >= ctime: keep mtime.
+  assert.equal(
+    fileActivityMs({ birthtimeMs: 0, mtimeMs: now - 25 * H, ctimeMs: now }),
+    now - 25 * H,
+  );
+  assert.equal(
+    fileActivityMs({ birthtimeMs: now - 2 * H, mtimeMs: now, ctimeMs: now - 1000 }),
+    now,
+  );
+  assert.equal(fileActivityMs(null), 0);
 });

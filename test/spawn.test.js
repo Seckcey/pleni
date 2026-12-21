@@ -6,6 +6,7 @@ import {
   closeShellSpawnByTask,
   deferShellSpawn,
   parseShellSpawn,
+  parseShellSpawns,
   publicShellSpawns,
   redeferShellSpawn,
 } from '../src/spawn.js';
@@ -286,4 +287,184 @@ test('parseShellSpawn strips Bash heredocs, ignores remote ssh heredocs, and unw
       model: 'gpt-6.3-astra',
     },
   );
+});
+
+test('parseShellSpawn detects PowerShell ProcessStartInfo and Start-Process CLI launches', () => {
+  const psiScript = [
+    "$base = Join-Path $env:LOCALAPPDATA 'ScratchRun'",
+    '$fb = "$base\\fable-run"',
+    '$psi = New-Object Diagnostics.ProcessStartInfo',
+    '$psi.FileName = (Get-Command claude.exe).Source',
+    '$psi.WorkingDirectory = $fb',
+    '$psi.UseShellExecute = $false',
+    "$psi.Arguments = '--print --model claude-fable-5-2 --effort high --output-format stream-json --no-session-persistence --tools \"\"'",
+    '$proc = [Diagnostics.Process]::Start($psi)',
+  ].join('\n');
+  assert.deepEqual(parseShellSpawn(psiScript, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'claude-fable-5-2',
+    effort: 'high',
+    ephemeral: true,
+  });
+
+  const psiResolvedDir = [
+    '$wt = "C:\\Users\\ada\\_worktrees\\widget-fix"',
+    '$psi = New-Object System.Diagnostics.ProcessStartInfo',
+    "$psi.FileName = 'codex.exe'",
+    "$psi.Arguments = 'exec -m gpt-6.3-astra --ephemeral -'",
+    '$psi.WorkingDirectory = $wt',
+  ].join('\n');
+  assert.deepEqual(parseShellSpawn(psiResolvedDir, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'codex',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\_worktrees\\widget-fix',
+    model: 'gpt-6.3-astra',
+    ephemeral: true,
+  });
+
+  const startProc = 'Start-Process -FilePath (Get-Command claude.exe).Source -WorkingDirectory "C:\\Users\\ada\\_worktrees\\widget-fix" -ArgumentList \'--print --model claude-fable-5-2 --effort max --no-session-persistence\' -NoNewWindow -PassThru';
+  assert.deepEqual(parseShellSpawn(startProc, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\_worktrees\\widget-fix',
+    model: 'claude-fable-5-2',
+    effort: 'max',
+    ephemeral: true,
+  });
+});
+
+test('parseShellSpawn recognizes CLI wrapper scripts with AI model or tool flags', () => {
+  const claudeWrapper = [
+    "$dir = Join-Path (Get-Location).ProviderPath 'reports\\auth-review'",
+    "$prompt = Join-Path $dir 'auth-review-prompt.md'",
+    "$cli = Join-Path $env:LOCALAPPDATA 'cli-tools\\bin'",
+    'Get-Content -Encoding utf8 -Raw -LiteralPath $prompt | & "$cli\\run-claude.cmd" -p --model claude-fable-5-2 --effort high --tools= --allowedTools= --disallowedTools \'mcp__*\' --permission-mode dontAsk --max-turns 1 --max-budget-usd 6.00 --no-session-persistence --output-format stream-json 2>&1 | ForEach-Object { $_ }',
+  ].join('\n');
+  assert.deepEqual(parseShellSpawn(claudeWrapper, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'claude-fable-5-2',
+    effort: 'high',
+    ephemeral: true,
+    label: 'auth review',
+  });
+
+  const codexWrapper = '& "$cli\\run-codex.cmd" exec -C "C:\\Users\\ada\\_worktrees\\widget-fix" --model gpt-6.3-astra --ephemeral -';
+  assert.deepEqual(parseShellSpawn(codexWrapper, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'codex',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\_worktrees\\widget-fix',
+    model: 'gpt-6.3-astra',
+    ephemeral: true,
+  });
+
+  const grokWrapper = './ask-grok.sh -p --model grok-4';
+  assert.deepEqual(parseShellSpawn(grokWrapper, '/home/ada/projects/widget'), {
+    tool: 'grok',
+    targetId: null,
+    cwd: '/home/ada/projects/widget',
+    model: 'grok-4',
+  });
+
+  // Standard search/utility commands and wrappers without recognizable AI flags must not match.
+  assert.equal(parseShellSpawn('rg -p --model claude-fable-5-2 src/', '/home/ada/projects/widget'), null);
+  assert.equal(parseShellSpawn('echo -p --model claude-fable-5-2', '/home/ada/projects/widget'), null);
+  assert.equal(parseShellSpawn('./my-tool.sh -p --model custom-local', '/home/ada/projects/widget'), null);
+});
+
+test('parseShellSpawn handles ccrun, PowerShell &(Join-Path ...) expressions, $var=Get-Content, and help probes', () => {
+  const directCcrun = 'Get-Content .\\billing-brief.md -Raw | ccrun -p --model claude-fable-5-2 --effort high --allowedTools "WebSearch,WebFetch,Read" --max-turns 60 --output-format json | Out-File -Encoding utf8 .\\output.json';
+  assert.deepEqual(parseShellSpawn(directCcrun, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'claude-fable-5-2',
+    effort: 'high',
+    label: 'billing',
+  });
+
+  // Bare ccrun -p without --model or --allowedTools still counts as Claude.
+  assert.deepEqual(parseShellSpawn('Get-Content .\\task.md -Raw | ccrun -p --max-turns 12', 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+  });
+
+  // PowerShell & (Join-Path ...) and & (Get-Command ...).Source call expressions.
+  const joinPathCall = [
+    "$bin = Join-Path $env:LOCALAPPDATA 'claude-toggle\\bin'",
+    "$packet = Join-Path $workspace 'reviews\\release-audit.md'",
+    'Get-Content -LiteralPath $packet -Encoding utf8 -Raw | & (Join-Path $bin \'ccrun.cmd\') -p --model claude-fable-5-2 --effort max --bare --allowedTools Read --tools= --permission-mode dontAsk --strict-mcp-config --no-session-persistence --max-turns 2 --max-budget-usd 15 --output-format stream-json --verbose | ForEach-Object { $_ }',
+  ].join('\n');
+  assert.deepEqual(parseShellSpawn(joinPathCall, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'claude-fable-5-2',
+    effort: 'max',
+    ephemeral: true,
+    label: 'release audit',
+  });
+
+  const getCmdCall = '& (Get-Command ccrun).Source -p --model claude-fable-5-2 --effort high';
+  assert.deepEqual(parseShellSpawn(getCmdCall, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'claude-fable-5-2',
+    effort: 'high',
+  });
+
+  // Assignment directly before Get-Content without spaces keeps the piped file hint.
+  const assignPipe = [
+    '$prompt = "C:\\Users\\ada\\Projects\\widget\\security-check.md"',
+    '$raw=Get-Content -LiteralPath $prompt -Raw -Encoding UTF8 | & "$bin\\ccrun.cmd" -p --model claude-fable-5-2 --effort high --no-session-persistence',
+  ].join('\n');
+  assert.deepEqual(parseShellSpawn(assignPipe, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'claude-fable-5-2',
+    effort: 'high',
+    ephemeral: true,
+    label: 'security check',
+  });
+
+  // Help and version probes must never be mistaken for live spawns.
+  assert.equal(parseShellSpawn('& (Join-Path $bin \'ccrun.cmd\') -p --help', 'C:\\Users\\ada\\Projects\\widget'), null);
+  assert.equal(parseShellSpawn('claude -p --version', '/home/ada/projects/widget'), null);
+  assert.equal(parseShellSpawn('codex exec --help', '/home/ada/projects/widget'), null);
+});
+
+test('parseShellSpawn handles agy stream-json headless runs, --effort, --conversation, and multi-spawn scripts', () => {
+  const agyStream = '$event | agy --model gemini-4-carbon-high --effort high --disable-slash-commands --sandbox --print-timeout 18m --input-format stream-json --output-format stream-json | ForEach-Object { $_ }';
+  assert.deepEqual(parseShellSpawn(agyStream, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'antigravity',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'gemini-4-carbon-high',
+    effort: 'high',
+  });
+
+  const CONV = '0199a000-0000-7000-8000-000000000099';
+  const agyResume = `$events | agy --conversation ${CONV} --model gemini-4-carbon-high --effort high --input-format stream-json --output-format stream-json`;
+  assert.deepEqual(parseShellSpawn(agyResume, 'C:\\Users\\ada\\Projects\\widget'), {
+    tool: 'antigravity',
+    targetId: CONV,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'gemini-4-carbon-high',
+    effort: 'high',
+  });
+
+  const twoSpawns = [
+    'Get-Content .\\a.md -Raw | ccrun -p --model claude-fable-5-2 --effort max',
+    '$event | agy --model gemini-4-carbon-high --effort high --input-format stream-json --output-format stream-json',
+  ].join('\n');
+  const all = parseShellSpawns(twoSpawns, 'C:\\Users\\ada\\Projects\\widget');
+  assert.equal(all.length, 2);
+  assert.equal(all[0].tool, 'claude');
+  assert.equal(all[1].tool, 'antigravity');
 });

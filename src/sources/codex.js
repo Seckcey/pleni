@@ -2,12 +2,14 @@
 // Read-only: files are tailed incrementally and nothing is ever written.
 import fs from 'node:fs';
 import path from 'node:path';
-import { JsonlTail, readHeadLine, readJsonFile, scanHead, scanLines } from '../jsonl.js';
+import { fileActivityMs, JsonlTail, readHeadLine, readJsonFile, scanHead, scanLines } from '../jsonl.js';
 import {
-  addShellSpawn,
+  addParsedShellSpawn,
+  addShellSpawns,
   closeShellSpawn,
   closeShellSpawnByTask,
   deferShellSpawn,
+  parseShellSpawns,
   publicShellSpawns,
   redeferShellSpawn,
 } from '../spawn.js';
@@ -38,6 +40,14 @@ const WAIT_NAME_BUF = Buffer.from('"wait"');
 const STDIN_NAME_BUF = Buffer.from('"write_stdin"');
 const CMD_EXEC_BUF = Buffer.from('"CommandExecution"');
 const CMD_SESS_BUF = Buffer.from('"command_sessions"');
+const SESSION_ID_BUF = Buffer.from('"session_id"');
+const CCRUN_TAG_BUF = Buffer.from('[ccrun]');
+const CCRUN_WORD_BUF = Buffer.from('ccrun');
+const CLAUDE_WORD_BUF = Buffer.from('claude');
+const GEMINI_WORD_BUF = Buffer.from('gemini-');
+const AGY_WORD_BUF = Buffer.from('agy');
+const CODEX_EXEC_BUF = Buffer.from('codex ');
+const GROK_WORD_BUF = Buffer.from('grok');
 const ROOT_AGENT = '/root';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLLOUT = /^rollout-.*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
@@ -63,7 +73,7 @@ const DEFAULT_BRANCHES = new Set(['main', 'master', 'head']);
 const LAB_DIRS = new Set(['claude', 'codex', 'grok', 'antigravity']);
 const WINDOW = { activeMinutes: 10, recentHours: 24, staleMinutes: 30 };
 
-export function createCodexSource({ root, settings, now = Date.now } = {}) {
+export function createCodexSource({ root, settings, now = Date.now, stat = fs.statSync } = {}) {
   let threads = new Map(); // file key -> thread
   let scannedAt = null;
   let index = null;
@@ -82,12 +92,12 @@ export function createCodexSource({ root, settings, now = Date.now } = {}) {
         registryAt = t;
       }
       if (scannedAt === null || t - scannedAt >= SCAN_MS || t < scannedAt) {
-        threads = scan(root, threads, t - windowOf(settings).recentHours * HOUR, bossesOf(registry));
+        threads = scan(root, threads, t - windowOf(settings).recentHours * HOUR, bossesOf(registry), stat);
         scannedAt = t;
       }
       readTitles();
       const snippets = settings?.content !== 'none';
-      for (const thread of threads.values()) refresh(thread, snippets);
+      for (const thread of threads.values()) refresh(thread, snippets, stat);
       return { ok: true, error: null, root, sessions: sessionsAt(t) };
     } catch {
       return fail('Pleni could not read the Codex sessions.');
@@ -255,10 +265,10 @@ function bossesOf(registry) {
   return ids;
 }
 
-function scan(root, previous, cutoff, keep = new Set()) {
+function scan(root, previous, cutoff, keep = new Set(), stat = fs.statSync) {
   const found = [];
-  collect(path.join(root, 'sessions'), false, 0, cutoff, found, keep);
-  collect(path.join(root, 'archived_sessions'), true, 0, cutoff, found, keep);
+  collect(path.join(root, 'sessions'), false, 0, cutoff, found, keep, stat);
+  collect(path.join(root, 'archived_sessions'), true, 0, cutoff, found, keep, stat);
   // Kept bosses go first, so the cap on how many files are followed never pushes them out.
   found.sort((a, b) => Number(keep.has(b.id)) - Number(keep.has(a.id)) || b.mtimeMs - a.mtimeMs || (a.file < b.file ? -1 : 1));
   const seen = new Set();
@@ -344,7 +354,7 @@ function briefSlice(meta, state) {
 }
 
 // A rollout stays in the day folder it was created in, so every day folder is walked.
-function collect(dir, archived, depth, cutoff, found, keep) {
+function collect(dir, archived, depth, cutoff, found, keep, stat = fs.statSync) {
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -354,19 +364,20 @@ function collect(dir, archived, depth, cutoff, found, keep) {
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (depth < 3 && DATE_DIR.test(entry.name)) collect(full, archived, depth + 1, cutoff, found, keep);
+      if (depth < 3 && DATE_DIR.test(entry.name)) collect(full, archived, depth + 1, cutoff, found, keep, stat);
       continue;
     }
     const match = ROLLOUT.exec(entry.name);
     if (!match || !entry.isFile()) continue;
     let st;
     try {
-      st = fs.statSync(full);
+      st = stat(full);
     } catch {
       continue;
     }
     const id = match[1].toLowerCase();
-    if (st.mtimeMs >= cutoff || keep.has(id)) found.push({ file: full, id, archived, mtimeMs: st.mtimeMs });
+    const mtimeMs = fileActivityMs(st);
+    if (mtimeMs >= cutoff || keep.has(id)) found.push({ file: full, id, archived, mtimeMs });
   }
 }
 
@@ -379,6 +390,7 @@ function newThread({ file, id, archived }) {
     headSize: -1, // file size at the last failed attempt to read the head line
     size: -1,
     mtimeMs: -1,
+    ctimeMs: -1,
     started: false,
     partial: false, // the first read began in the middle of the file
     tail: new JsonlTail(file, { maxInitialBytes: TAIL_BYTES }),
@@ -420,10 +432,11 @@ function newState() {
 
 // ---- reading ----
 
-function refresh(thread, snippets) {
+function refresh(thread, snippets, stat = fs.statSync) {
   try {
-    const st = fs.statSync(thread.file);
-    if (st.size === thread.size && st.mtimeMs === thread.mtimeMs) return;
+    const st = stat(thread.file);
+    const mtimeMs = fileActivityMs(st);
+    if (st.size === thread.size && mtimeMs === thread.mtimeMs && st.ctimeMs === thread.ctimeMs) return;
     if (!thread.meta && !loadMeta(thread, st.size)) return;
     if (thread.started && st.size - thread.tail.offset > CATCH_UP_BYTES) restart(thread);
     const out = thread.tail.read();
@@ -440,7 +453,8 @@ function refresh(thread, snippets) {
     for (const rec of out.records) apply(thread, rec, snippets);
     if (fresh && thread.partial && (!thread.state.model || thread.state.firstPrompt === null)) scanHeadFacts(thread);
     thread.size = st.size;
-    thread.mtimeMs = st.mtimeMs;
+    thread.mtimeMs = mtimeMs;
+    thread.ctimeMs = st.ctimeMs;
   } catch {
     // One unreadable file must not hide the others; try again on the next poll.
   }
@@ -573,12 +587,17 @@ function scanSpawnsBeforeTail(thread, tailStart) {
     }
   };
 
+  const hasSpawnKeyword = (buf) => buf.includes(CCRUN_WORD_BUF) || buf.includes(CLAUDE_WORD_BUF)
+    || buf.includes(AGY_WORD_BUF) || buf.includes(CODEX_EXEC_BUF) || buf.includes(GROK_WORD_BUF);
+
   const prefilter = (buf) => {
     if (buf.includes(TURN_CTX_BUF) || buf.includes(EXEC_NAME_BUF) || buf.includes(SHELL_NAME_BUF)) return true;
     for (const idBuf of openCallIds.values()) if (buf.includes(idBuf)) return true;
     for (const idBuf of pendingAuxIds.values()) if (buf.includes(idBuf)) return true;
     if (openCells > 0 && buf.includes(WAIT_NAME_BUF)) return true;
-    if (openPtys > 0 && (buf.includes(CMD_EXEC_BUF) || buf.includes(CMD_SESS_BUF) || buf.includes(STDIN_NAME_BUF))) return true;
+    if (buf.includes(CMD_EXEC_BUF) && (openPtys > 0 || hasSpawnKeyword(buf))) return true;
+    if (buf.includes(SESSION_ID_BUF) && (buf.includes(CCRUN_TAG_BUF) || buf.includes(CLAUDE_WORD_BUF) || buf.includes(GEMINI_WORD_BUF))) return true;
+    if (openPtys > 0 && (buf.includes(CMD_SESS_BUF) || buf.includes(STDIN_NAME_BUF))) return true;
     return false;
   };
 
@@ -586,6 +605,7 @@ function scanSpawnsBeforeTail(thread, tailStart) {
     if (isInherited(thread.meta, rec)) return;
     const p = isObject(rec.payload) ? rec.payload : {};
     const at = time(rec.timestamp);
+    const defaultCwd = s.cwd ?? normalizePath(str(thread.meta?.cwd));
     if (rec.type === 'turn_context') {
       s.cwd = str(p.cwd) ?? s.cwd;
       return;
@@ -599,9 +619,7 @@ function scanSpawnsBeforeTail(thread, tailStart) {
       && p.item.type === 'CommandExecution' && p.item.process_id !== undefined && p.item.process_id !== null) {
       const stamp = at ?? s.lastAt;
       if (stamp !== null) {
-        const code = typeof p.item.exit_code === 'number' ? p.item.exit_code : 0;
-        const failed = code !== 0 || p.item.status === 'failed';
-        closeShellSpawnByTask(s.shellSpawns, `pty:${p.item.process_id}`, stamp, { error: failed });
+        onCommandCompleted(s, p.item, stamp, defaultCwd);
         recount();
       }
       return;
@@ -612,18 +630,19 @@ function scanSpawnsBeforeTail(thread, tailStart) {
       const callId = str(p.call_id);
       const args = p.type === 'function_call' ? parseObject(p.arguments) : null;
       if (name === 'exec' || name === 'exec_command' || name === 'shell') {
-        const direct = commandText(args?.cmd ?? args?.command);
-        const resolved = direct ? { cmd: direct, hint: null } : resolveCodeModeExec(p.input, s.codeStore);
-        if (resolved?.cmd) {
-          const added = addShellSpawn(
+        const direct = shellCommandText(args?.cmd ?? args?.command);
+        const candidates = direct ? [{ cmd: direct, hint: null }] : resolveCodeModeExec(p.input, s.codeStore);
+        for (const resolved of candidates) {
+          if (!resolved?.cmd) continue;
+          const added = addShellSpawns(
             s.shellSpawns,
             callId,
             resolved.cmd,
-            s.cwd ?? normalizePath(str(thread.meta?.cwd)),
+            defaultCwd,
             at,
             resolved.hint ? { hint: resolved.hint } : undefined,
           );
-          if (added?.callId) openCallIds.set(added.callId, Buffer.from(added.callId));
+          if (added.length && callId) openCallIds.set(callId, Buffer.from(callId));
         }
       } else if (name === 'wait' && openCells > 0) {
         const cellId = str(args?.cell_id);
@@ -641,10 +660,14 @@ function scanSpawnsBeforeTail(thread, tailStart) {
     }
     if (OUTPUTS.has(p.type)) {
       const callId = str(p.call_id);
-      if (!callId || (!openCallIds.has(callId) && !pendingAuxIds.has(callId))) return;
-      applyShellOutput(s, callId, outputText(p.output) ?? '', at ?? s.lastAt);
-      openCallIds.delete(callId);
-      pendingAuxIds.delete(callId);
+      const outText = outputText(p.output) ?? '';
+      const tracked = callId && (openCallIds.has(callId) || pendingAuxIds.has(callId));
+      if (!tracked && !hasRuntimePtySignal(outText)) return;
+      applyShellOutput(s, callId, outText, at ?? s.lastAt, defaultCwd);
+      if (callId) {
+        openCallIds.delete(callId);
+        pendingAuxIds.delete(callId);
+      }
       recount();
     }
   });
@@ -669,7 +692,7 @@ function apply(thread, rec, snippets) {
       return;
     case 'event_msg':
       touch(s, at);
-      onEvent(s, payload, at);
+      onEvent(s, payload, at, normalizePath(str(thread.meta?.cwd)));
       return;
     case 'world_state':
       touch(s, at);
@@ -683,7 +706,7 @@ function apply(thread, rec, snippets) {
   }
 }
 
-function onEvent(s, p, at) {
+function onEvent(s, p, at, metaCwd = null) {
   switch (p.type) {
     case 'task_started':
       s.turnOpen = true;
@@ -704,11 +727,7 @@ function onEvent(s, p, at) {
         if (p.item.type === 'SubAgentActivity') onSubAgent(s, p.item, at);
         else if (p.item.type === 'CommandExecution' && p.item.process_id !== undefined && p.item.process_id !== null) {
           const stamp = at ?? s.lastAt;
-          if (stamp !== null) {
-            const code = typeof p.item.exit_code === 'number' ? p.item.exit_code : 0;
-            const failed = code !== 0 || p.item.status === 'failed';
-            closeShellSpawnByTask(s.shellSpawns, `pty:${p.item.process_id}`, stamp, { error: failed });
-          }
+          if (stamp !== null) onCommandCompleted(s, p.item, stamp, s.cwd ?? metaCwd);
         }
       }
       return;
@@ -747,7 +766,7 @@ function onItem(thread, p, at, snippets) {
   if (thread.partial && !s.sawTurn && !s.turnOpen && (CALLS.has(p.type) || p.type === 'message')) s.turnOpen = true;
   if (CALLS.has(p.type)) onCall(thread, p, at);
   else if (OUTPUTS.has(p.type)) {
-    onOutput(s, p, at);
+    onOutput(thread, p, at);
     if (p.type === 'function_call_output' && p.name === RECEIVED_TOOL) onReceived(thread, p, at, snippets);
   } else if (p.type === 'message') {
     const raw = messageText(p.content).trim();
@@ -775,14 +794,16 @@ function onCall(thread, p, at) {
     const link = addLink(s, { at, dir: 'down', id: null, path: task ? fullAgentPath(own, task) : null, label: task ? clip(task, 140) : null });
     if (callId) s.spawns.set(callId, link);
   } else if (name === 'exec' || name === 'exec_command' || name === 'shell') {
-    const direct = commandText(args?.cmd ?? args?.command);
-    const resolved = direct ? { cmd: direct, hint: null } : resolveCodeModeExec(p.input, s.codeStore);
-    if (resolved?.cmd) {
-      addShellSpawn(
+    const direct = shellCommandText(args?.cmd ?? args?.command);
+    const candidates = direct ? [{ cmd: direct, hint: null }] : resolveCodeModeExec(p.input, s.codeStore);
+    const defaultCwd = s.cwd ?? normalizePath(str(thread.meta?.cwd));
+    for (const resolved of candidates) {
+      if (!resolved?.cmd) continue;
+      addShellSpawns(
         s.shellSpawns,
         callId,
         resolved.cmd,
-        s.cwd ?? normalizePath(str(thread.meta?.cwd)),
+        defaultCwd,
         at,
         resolved.hint ? { hint: resolved.hint } : undefined,
       );
@@ -828,32 +849,47 @@ function onWorldState(s, payload, at) {
 }
 
 function resolveCodeModeExec(input, codeStore) {
-  if (typeof input !== 'string' || !input) return null;
+  if (typeof input !== 'string' || !input) return [];
   const active = collectCodeStores(input, codeStore).trim();
-  if (!active) return null;
+  if (!active) return [];
 
-  // Check stored helper invocations: e.g. await eval(load("opus"))("opus-native-c", "$panel", ...)
+  const found = [];
+  // Check stored helper invocations: e.g. await eval(load("opus"))("opus-native-c", ...)
+  // or await eval(load("startReviews"))(1, ...) fanning out over ["Fable","Carbon"].
   const loadRe = /(?:eval\s*\(\s*)?\bload\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*\)\s*\)?\s*\(/g;
   let m;
   while ((m = loadRe.exec(active)) !== null) {
     const key = m[2];
-    const stored = codeStore?.get(key);
+    const stored = readCodeStore(codeStore, key);
     if (!stored) continue;
-    const callArgs = parseCallArgs(active, loadRe.lastIndex);
-    const expanded = expandStoredHelper(key, stored, callArgs, codeStore);
-    if (expanded) return expanded;
-  }
-
-  // Direct tools.exec_command({ cmd: ... })
-  const cmdField = /\bexec_command\s*\(\s*\{[\s\S]*?\bcmd\s*:\s*/.exec(active);
-  if (cmdField) {
-    const lit = scanJsString(active, cmdField.index + cmdField[0].length);
-    if (lit) {
-      const envPrefix = codeStore?.get('env') ? `${codeStore.get('env')}\n` : '';
-      return { cmd: `${envPrefix}${lit.value}`, hint: null };
+    const callArgs = parseCallArgs(active, loadRe.lastIndex, codeStore);
+    for (const expanded of expandStoredHelper(key, stored, callArgs, codeStore)) {
+      if (expanded?.cmd) found.push(expanded);
     }
   }
-  return { cmd: active, hint: null };
+  if (found.length) return found;
+
+  // Direct tools.exec_command({ cmd: ... }) (one or several inside Promise.all)
+  const cmdFieldRe = /\bexec_command\s*\(\s*\{[\s\S]*?\bcmd\s*:\s*/g;
+  const envVal = readCodeStore(codeStore, 'env');
+  const envPrefix = envVal ? `${envVal}\n` : '';
+  while ((m = cmdFieldRe.exec(active)) !== null) {
+    const lit = scanJsStringExpr(active, m.index + m[0].length, codeStore);
+    if (lit) {
+      found.push({ cmd: `${envPrefix}${lit.value}`, hint: null });
+      cmdFieldRe.lastIndex = lit.end;
+    }
+  }
+  if (found.length) return found;
+  return [{ cmd: active, hint: null }];
+}
+
+function readCodeStore(codeStore, key) {
+  if (!codeStore || !codeStore.has(key)) return undefined;
+  const val = codeStore.get(key);
+  codeStore.delete(key);
+  codeStore.set(key, val);
+  return val;
 }
 
 function collectCodeStores(input, codeStore) {
@@ -862,12 +898,12 @@ function collectCodeStores(input, codeStore) {
   const storeRe = /\bstore\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*,/g;
   let m;
   while ((m = storeRe.exec(input)) !== null) {
-    const lit = scanJsString(input, storeRe.lastIndex);
+    const lit = scanJsStringExpr(input, storeRe.lastIndex, codeStore);
     if (!lit) continue;
     if (codeStore) {
       codeStore.delete(m[2]);
-      codeStore.set(m[2], lit.value.slice(0, 32768));
-      if (codeStore.size > 32) codeStore.delete(codeStore.keys().next().value);
+      codeStore.set(m[2], lit.value.slice(0, 65536));
+      if (codeStore.size > 256) codeStore.delete(codeStore.keys().next().value);
     }
     let end = lit.end;
     while (end < input.length && /\s/.test(input[end])) end++;
@@ -886,50 +922,111 @@ function collectCodeStores(input, codeStore) {
   return out;
 }
 
+const GENERIC_HELPER_KEYS = /^(?:claude|codex|fable|opus|sonnet|haiku|astra|grok|agy|run|ps|cmd|script|exec|init|env)$/i;
+
+function helperPrefixes(key, stored, codeStore) {
+  if (!codeStore) return '';
+  const seen = new Set([key]);
+  const parts = [];
+  const addKey = (k) => {
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    const val = readCodeStore(codeStore, k);
+    if (typeof val === 'string' && val.trim() && !/^\s*(?:async\s*)?\([^)]*\)\s*=>/.test(val)) {
+      parts.push(val);
+    }
+  };
+  addKey('env');
+  const refRe = /\bload\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*\)/g;
+  let m;
+  while ((m = refRe.exec(stored)) !== null) addKey(m[2]);
+  return parts.length ? `${parts.join('\n')}\n` : '';
+}
+
 function expandStoredHelper(key, stored, callArgs, codeStore) {
-  const envPrefix = codeStore?.get('env') ? `${codeStore.get('env')}\n` : '';
+  const prefix = helperPrefixes(key, stored, codeStore);
   const fnMatch = /^\s*(?:async\s*)?\(([^)]*)\)\s*=>/.exec(stored);
   const params = fnMatch
     ? fnMatch[1].split(',').map((p) => p.split('=')[0].trim()).filter(Boolean)
     : [];
 
-  // Wrapper like load("ps")(cmd): first call argument IS the shell script
-  if (params.length > 0 && /^(?:cmd|command|script)$/i.test(params[0]) && typeof callArgs[0] === 'string') {
-    return { cmd: `${envPrefix}${callArgs[0]}`, hint: null };
+  // Wrapper like load("ps")(cmd) or load("run")(load("fable")): first call argument IS the shell script
+  if (params.length > 0 && /^(?:cmd|command|script)$/i.test(params[0]) && typeof callArgs[0]?.value === 'string') {
+    const lk = callArgs[0].loadKey;
+    const hint = lk && !GENERIC_HELPER_KEYS.test(lk) ? lk : null;
+    return [{ cmd: `${prefix}${callArgs[0].value}`, hint }];
   }
 
+  // Fan-out helpers like `Promise.all(["Fable","Carbon"].map(...))` calling `load("run"+kind)` directly
+  // or via a one-hop helper `load("reviewCmd")`.
+  const fanOut = expandDynamicFanOut(stored, prefix, codeStore);
+  if (fanOut.length) return fanOut;
+
   let body = stored;
-  const innerTpl = /\b(?:cmd|script|command)\s*=\s*(?=String\.raw\s*`|[`'"])/.exec(stored);
+  const innerTpl = /\b(?:cmd|script|command)\s*=\s*(?=String\.raw\s*`|[`'"]|load\s*\()/.exec(stored);
   if (innerTpl) {
     const eqPos = stored.indexOf('=', innerTpl.index) + 1;
-    const parsedBody = scanJsString(stored, eqPos);
+    const parsedBody = scanJsStringExpr(stored, eqPos, codeStore);
     if (parsedBody) body = parsedBody.value;
   }
 
   let hint = null;
   for (let i = 0; i < params.length && i < callArgs.length; i++) {
-    const val = callArgs[i];
+    const val = callArgs[i]?.value;
     if (typeof val !== 'string') continue;
     body = body.split(`\${${params[i]}}`).join(val);
     if (!hint && /^(?:name|slice|job|label|task_name|id)$/i.test(params[i]) && val.trim()) {
       hint = val.trim();
     }
   }
-  if (!hint && typeof callArgs[0] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{1,80}$/.test(callArgs[0])) {
-    hint = callArgs[0];
+  const firstVal = callArgs[0]?.value;
+  if (!hint && typeof firstVal === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{1,80}$/.test(firstVal)) {
+    hint = firstVal;
   }
-  return { cmd: `${envPrefix}${body}`, hint };
+  return [{ cmd: `${prefix}${body}`, hint }];
 }
 
-function parseCallArgs(src, start) {
+function expandDynamicFanOut(stored, prefix, codeStore) {
+  if (!codeStore) return [];
+  const arrMatch = /\[\s*((?:['"][A-Za-z0-9_.-]{1,40}['"]\s*,\s*)*['"][A-Za-z0-9_.-]{1,40}['"])\s*\]/.exec(stored);
+  if (!arrMatch) return [];
+  const items = [];
+  for (const m of arrMatch[1].matchAll(/['"]([A-Za-z0-9_.-]{1,40})['"]/g)) items.push(m[1]);
+  if (!items.length || items.length > 12) return [];
+
+  // Look for `load("prefix" + var)` in `stored` itself or any one-hop helper it calls.
+  const sources = [stored];
+  for (const m of stored.matchAll(/\bload\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*\)/g)) {
+    const sub = readCodeStore(codeStore, m[2]);
+    if (typeof sub === 'string') sources.push(sub);
+  }
+  const prefixes = new Set();
+  for (const src of sources) {
+    for (const m of src.matchAll(/\bload\s*\(\s*(['"])([A-Za-z0-9_.-]{1,32})\1\s*\+\s*[A-Za-z_$][A-Za-z0-9_$]*\s*\)/g)) {
+      prefixes.add(m[2]);
+    }
+  }
+  const out = [];
+  for (const pfx of prefixes) {
+    for (const item of items) {
+      const target = readCodeStore(codeStore, `${pfx}${item}`);
+      if (typeof target === 'string' && target.trim()) {
+        out.push({ cmd: `${prefix}${target}`, hint: GENERIC_HELPER_KEYS.test(item) ? null : item });
+      }
+    }
+  }
+  return out;
+}
+
+function parseCallArgs(src, start, codeStore) {
   const args = [];
   let i = start;
   while (i < src.length) {
     while (i < src.length && /\s/.test(src[i])) i++;
     if (i >= src.length || src[i] === ')') break;
-    const lit = scanJsString(src, i);
+    const lit = scanJsStringExpr(src, i, codeStore);
     if (lit) {
-      args.push(lit.value);
+      args.push({ value: lit.value, loadKey: lit.loadKey });
       i = lit.end;
     } else {
       let depth = 0;
@@ -948,6 +1045,41 @@ function parseCallArgs(src, start) {
     if (src[i] === ',') i++;
   }
   return args;
+}
+
+// Scans a string literal, load("key"), or '+'-concatenated chain of them.
+function scanJsStringExpr(src, start, codeStore) {
+  const scanAtom = (pos) => {
+    let i = pos;
+    while (i < src.length && /\s/.test(src[i])) i++;
+    const lit = scanJsString(src, i);
+    if (lit) return { value: lit.value, end: lit.end, loadKey: null };
+    const loadCall = /^load\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*\)/.exec(src.slice(i));
+    if (loadCall) {
+      const k = loadCall[2];
+      const val = readCodeStore(codeStore, k);
+      if (typeof val === 'string') return { value: val, end: i + loadCall[0].length, loadKey: k };
+    }
+    return null;
+  };
+  const first = scanAtom(start);
+  if (!first) return null;
+  let value = first.value;
+  let end = first.end;
+  let loadKey = first.loadKey;
+  let parts = 1;
+  while (end < src.length) {
+    let i = end;
+    while (i < src.length && /\s/.test(src[i])) i++;
+    if (src[i] !== '+') break;
+    const next = scanAtom(i + 1);
+    if (!next) break;
+    value += next.value;
+    end = next.end;
+    parts++;
+  }
+  if (parts > 1) loadKey = null;
+  return { value, end, loadKey };
 }
 
 function scanJsString(src, start) {
@@ -996,54 +1128,259 @@ function scanJsString(src, start) {
   return null;
 }
 
-function extractRunningSessionId(outText) {
-  const classic = /Process running with session ID (\d+)/.exec(outText);
-  if (classic && !/Process exited with code \d+/.test(outText)) return classic[1];
-  const jsonSid = /"session_id"\s*:\s*(\d+)/.exec(outText);
-  if (jsonSid && !/"exit_code"\s*:\s*-?\d+/.test(outText)) return jsonSid[1];
+function hasRuntimePtySignal(outText) {
+  if (!outText) return false;
+  return (outText.includes('"session_id"') || outText.includes('"session"') || outText.includes('Process running with session ID'))
+    && (outText.includes('[ccrun]') || outText.includes('claude-') || outText.includes('gemini-'));
+}
+
+function extractPtyEntries(outText) {
+  if (!outText) return [];
+  const entries = [];
+  const seen = new Set();
+  const push = (entry) => {
+    if (!entry?.sid || seen.has(entry.sid)) return;
+    seen.add(entry.sid);
+    entries.push(entry);
+  };
+
+  const inspectVal = (val, labelHint = null) => {
+    if (Array.isArray(val)) {
+      if (val.length === 2 && typeof val[0] === 'string' && isObject(val[1])) {
+        inspectVal(val[1], val[0]);
+      } else {
+        for (const el of val) inspectVal(el, labelHint);
+      }
+      return;
+    }
+    if (!isObject(val)) return;
+    const rawSid = val.session_id ?? val.session;
+    if (typeof rawSid === 'number' && Number.isSafeInteger(rawSid) && rawSid > 0) {
+      const exited = typeof val.exit_code === 'number';
+      push({
+        sid: String(rawSid),
+        output: typeof val.output === 'string' ? val.output : '',
+        exited,
+        exitCode: exited ? val.exit_code : null,
+        labelHint,
+      });
+    }
+  };
+
+  for (const line of outText.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) continue;
+    if (!trimmed.includes('"session_id"') && !trimmed.includes('"session"')) continue;
+    try {
+      inspectVal(JSON.parse(trimmed));
+    } catch {
+      // Fall back to regex below.
+    }
+  }
+
+  if (!entries.length) {
+    const classic = /Process running with session ID (\d+)/.exec(outText);
+    const classicExit = /Process exited with code (\d+)/.exec(outText);
+    if (classic) {
+      push({
+        sid: classic[1],
+        output: outText,
+        exited: Boolean(classicExit),
+        exitCode: classicExit ? Number(classicExit[1]) : null,
+        labelHint: null,
+      });
+    } else {
+      const jsonSid = /"(?:session_id|session)"\s*:\s*(\d+)/.exec(outText);
+      const jsonExit = /"exit_code"\s*:\s*(-?\d+)/.exec(outText);
+      if (jsonSid) {
+        push({
+          sid: jsonSid[1],
+          output: outText,
+          exited: Boolean(jsonExit),
+          exitCode: jsonExit ? Number(jsonExit[1]) : null,
+          labelHint: null,
+        });
+      }
+    }
+  }
+  return entries;
+}
+
+// Infers an AI CLI spawn from a background PTY's startup output (such as `[ccrun] mode=...`,
+// Claude stream-json init, or Antigravity `agy` init) when the launch script itself was opaque JS.
+function inferSpawnFromOutput(output, cwd) {
+  if (typeof output !== 'string' || !output) return null;
+  const effortOf = () => {
+    const m = /"(?:effort|effortLevel)"\s*:\s*"(minimal|low|medium|high|xhigh|max)"/i.exec(output)
+      ?? /--effort[=\s]+(minimal|low|medium|high|xhigh|max)\b/i.exec(output)
+      ?? /\bclaude-[a-z0-9.-]+\s+(minimal|low|medium|high|xhigh|max)\b/i.exec(output)
+      ?? /\beffort\s+(minimal|low|medium|high|xhigh|max)\b/i.exec(output);
+    return m ? m[1].toLowerCase() : null;
+  };
+  const claudeModel = /"model"\s*:\s*"(claude-[a-z0-9._-]+)"/i.exec(output)?.[1]
+    ?? /\b(claude-(?:fable|opus|sonnet|haiku)-[0-9][a-z0-9._-]*)\b/i.exec(output)?.[1]
+    ?? null;
+  if (output.includes('[ccrun] mode=') || (claudeModel && /(?:"permissionMode"|"claude_code_version"|"subtype"\s*:\s*"init")/i.test(output))) {
+    const sid = /"session_id"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i.exec(output)?.[1]?.toLowerCase() ?? null;
+    const effort = effortOf();
+    const out = { tool: 'claude', targetId: sid, cwd: cwd ?? null };
+    if (claudeModel) out.model = claudeModel;
+    if (effort) out.effort = effort;
+    return out;
+  }
+  const geminiModel = /"model"\s*:\s*"(gemini-[a-z0-9._-]+)"/i.exec(output)?.[1]
+    ?? (/\bagy\b/i.test(output) ? /\b(gemini-[0-9][a-z0-9._-]+)\b/i.exec(output)?.[1] : null)
+    ?? null;
+  if (geminiModel && /(?:"permission_mode"|\bconversation\b|"conversation_id"|\bagy\b)/i.test(output)) {
+    const conv = /"conversation_id"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i.exec(output)?.[1]?.toLowerCase()
+      ?? /\bconversation\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i.exec(output)?.[1]?.toLowerCase()
+      ?? null;
+    const effort = effortOf();
+    const out = { tool: 'antigravity', targetId: conv, cwd: cwd ?? null, model: geminiModel };
+    if (effort) out.effort = effort;
+    return out;
+  }
+  const gptModel = /"model"\s*:\s*"(gpt-[a-z0-9._-]+)"/i.exec(output)?.[1] ?? null;
+  if (gptModel && /(?:"thread_id"|OpenAI Codex)/i.test(output)) {
+    const tid = /"thread_id"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i.exec(output)?.[1]?.toLowerCase() ?? null;
+    return { tool: 'codex', targetId: tid, cwd: cwd ?? null, model: gptModel };
+  }
+  const grokModel = /"model"\s*:\s*"(grok-[a-z0-9._-]+)"/i.exec(output)?.[1] ?? null;
+  if (grokModel && /(?:"session_id"|"type"\s*:\s*"init")/i.test(output)) {
+    return { tool: 'grok', targetId: null, cwd: cwd ?? null, model: grokModel };
+  }
   return null;
 }
 
-function applyShellOutput(s, callId, outText, stamp) {
-  if (s.stdinSessions.has(callId)) {
+function mergeSpawnFacts(sp, facts) {
+  if (!sp || !facts) return;
+  if (!sp.model && facts.model) sp.model = facts.model;
+  if (!sp.effort && facts.effort) sp.effort = facts.effort;
+  if (!sp.targetId && facts.targetId) sp.targetId = facts.targetId;
+  if (!sp.cwd && facts.cwd) sp.cwd = facts.cwd;
+  if (!sp.label && facts.label) sp.label = facts.label;
+  if (!sp.ephemeral && facts.ephemeral) sp.ephemeral = true;
+}
+
+function bindPtyEntry(s, callId, sourceKey, isCell, pty, stamp, defaultCwd) {
+  const taskId = `pty:${pty.sid}`;
+  const inferred = inferSpawnFromOutput(pty.output, defaultCwd);
+  let target = s.shellSpawns.find((sp) => sp.taskId === taskId);
+  if (!target) {
+    let bound = false;
+    if (isCell) {
+      bound = redeferShellSpawn(s.shellSpawns, `cell:${sourceKey}`, taskId, { tool: inferred?.tool ?? null });
+      if (!bound && !inferred) bound = redeferShellSpawn(s.shellSpawns, `cell:${sourceKey}`, taskId);
+    } else if (sourceKey) {
+      bound = deferShellSpawn(s.shellSpawns, sourceKey, taskId, { tool: inferred?.tool ?? null });
+      if (!bound && !inferred) bound = deferShellSpawn(s.shellSpawns, sourceKey, taskId);
+    }
+    if (bound) target = s.shellSpawns.find((sp) => sp.taskId === taskId);
+  }
+  if (target) {
+    mergeSpawnFacts(target, inferred);
+    if (pty.exited && stamp !== null && target.endAt === null) {
+      target.endAt = stamp;
+      if (pty.exitCode !== 0) target.error = true;
+    }
+    return;
+  }
+  if (inferred && stamp !== null) {
+    addParsedShellSpawn(s.shellSpawns, callId, inferred, stamp, {
+      taskId,
+      endAt: pty.exited ? stamp : null,
+      error: pty.exited && pty.exitCode !== 0,
+    });
+  }
+}
+
+function applyShellOutput(s, callId, outText, stamp, defaultCwd = null) {
+  if (callId && s.stdinSessions.has(callId)) {
     const sid = s.stdinSessions.get(callId);
     s.stdinSessions.delete(callId);
     const exitMatch = /Process exited with code (\d+)/.exec(outText);
     if (exitMatch && stamp !== null) {
       closeShellSpawnByTask(s.shellSpawns, `pty:${sid}`, stamp, { error: Number(exitMatch[1]) !== 0 });
     }
-  } else if (s.waitCells.has(callId)) {
+  } else if (callId && s.waitCells.has(callId)) {
     const cellId = s.waitCells.get(callId);
     s.waitCells.delete(callId);
     const runningCell = /Script running with cell ID ([A-Za-z0-9_.:-]+)/.exec(outText);
-    const ptySid = extractRunningSessionId(outText);
-    if (ptySid) {
-      redeferShellSpawn(s.shellSpawns, `cell:${cellId}`, `pty:${ptySid}`);
-    } else if (!runningCell && stamp !== null && /Script (?:completed|failed|aborted|terminated)/i.test(outText)) {
+    const ptys = extractPtyEntries(outText);
+    for (const pty of ptys) bindPtyEntry(s, callId, cellId, true, pty, stamp, defaultCwd);
+    if (!runningCell && stamp !== null && /Script (?:completed|failed|aborted|terminated)/i.test(outText)) {
       const failed = /Script (?:failed|aborted|terminated)/i.test(outText);
       closeShellSpawnByTask(s.shellSpawns, `cell:${cellId}`, stamp, { error: failed });
     }
   } else {
     const runningCell = /Script running with cell ID ([A-Za-z0-9_.:-]+)/.exec(outText);
-    const ptySid = extractRunningSessionId(outText);
+    const ptys = extractPtyEntries(outText);
     const exitMatch = /Process exited with code (\d+)/.exec(outText);
-    if (ptySid) {
-      deferShellSpawn(s.shellSpawns, callId, `pty:${ptySid}`);
-    } else if (runningCell) {
+    if (ptys.length) {
+      for (const pty of ptys) bindPtyEntry(s, callId, callId, false, pty, stamp, defaultCwd);
+    }
+    if (runningCell && callId) {
       deferShellSpawn(s.shellSpawns, callId, `cell:${runningCell[1]}`);
-    } else if (stamp !== null) {
+    } else if (!ptys.length && stamp !== null && callId) {
       closeShellSpawn(s.shellSpawns, callId, stamp, { error: exitMatch ? Number(exitMatch[1]) !== 0 : false });
     }
   }
 }
 
-function onOutput(s, p, at) {
+function durationMsOf(dur) {
+  if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) return dur;
+  if (isObject(dur) && typeof dur.secs === 'number' && Number.isFinite(dur.secs)) {
+    const nanos = typeof dur.nanos === 'number' && Number.isFinite(dur.nanos) ? dur.nanos : 0;
+    return Math.max(0, Math.round(dur.secs * 1000 + nanos / 1e6));
+  }
+  return 0;
+}
+
+function onCommandCompleted(s, item, stamp, defaultCwd) {
+  const taskId = `pty:${item.process_id}`;
+  const code = typeof item.exit_code === 'number' ? item.exit_code : 0;
+  const failed = code !== 0 || item.status === 'failed';
+  const cmd = shellCommandText(item.command);
+  const cwd = normalizePath(str(item.cwd)) ?? defaultCwd;
+  const parsedList = cmd ? parseShellSpawns(cmd, cwd) : [];
+  const existing = s.shellSpawns.filter((sp) => sp.taskId === taskId);
+  if (existing.length) {
+    closeShellSpawnByTask(s.shellSpawns, taskId, stamp, { error: failed });
+    for (const sp of existing) {
+      const match = parsedList.find((p) => p.tool === sp.tool) ?? parsedList[0];
+      if (match) mergeSpawnFacts(sp, match);
+    }
+    return;
+  }
+  if (!parsedList.length) return;
+  const durMs = durationMsOf(item.duration);
+  const startAt = durMs > 0 && durMs < 24 * HOUR ? Math.max(0, stamp - durMs) : stamp;
+  for (const parsed of parsedList) {
+    const dup = s.shellSpawns.find((sp) => sp.tool === parsed.tool
+      && (!sp.model || !parsed.model || sp.model === parsed.model)
+      && Math.abs(sp.at - startAt) <= 15_000
+      && (sp.endAt === null || Math.abs(sp.endAt - stamp) <= 15_000));
+    if (dup) {
+      mergeSpawnFacts(dup, parsed);
+      if (dup.endAt === null) {
+        dup.endAt = stamp;
+        if (failed) dup.error = true;
+      }
+      continue;
+    }
+    addParsedShellSpawn(s.shellSpawns, null, parsed, startAt, { taskId, endAt: stamp, error: failed });
+  }
+}
+
+function onOutput(thread, p, at) {
+  const s = thread.state;
   const callId = str(p.call_id);
   if (!callId) return;
   s.pending.delete(callId);
   const outText = outputText(p.output) ?? '';
   const stamp = at ?? s.lastAt;
-  applyShellOutput(s, callId, outText, stamp);
+  const defaultCwd = s.cwd ?? normalizePath(str(thread.meta?.cwd));
+  applyShellOutput(s, callId, outText, stamp, defaultCwd);
   const link = s.spawns.get(callId);
   if (!link) return;
   s.spawns.delete(callId);
@@ -1396,6 +1733,22 @@ function commandText(value) {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) return value.filter((part) => typeof part === 'string').join(' ');
   return null;
+}
+
+// Unwraps argv arrays like ['powershell.exe', '-Command', '<multiline script>'] losslessly.
+function shellCommandText(value) {
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const parts = value.filter((part) => typeof part === 'string');
+  if (!parts.length) return null;
+  const bin = (parts[0].split(/[\\/]+/).pop() || '').replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+  if (bin === 'powershell' || bin === 'pwsh' || bin === 'bash' || bin === 'sh' || bin === 'zsh' || bin === 'cmd') {
+    for (let i = 1; i < parts.length - 1; i++) {
+      const flag = parts[i].toLowerCase();
+      if (flag === '-command' || flag === '-c' || flag === '-lc' || flag === '/c') return parts[i + 1];
+    }
+  }
+  return parts.map((p) => (/\s/.test(p) ? `"${p.replace(/"/g, '\\"')}"` : p)).join(' ');
 }
 
 function messageText(content) {

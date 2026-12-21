@@ -1228,3 +1228,392 @@ test('scans shellSpawns before the 4 MiB tail in long Codex rollouts', (t) => {
   assert.equal(s.shellSpawns[1].endAt, bgDoneAt);
   assert.equal(s.shellSpawns[2].endAt, t0 + 12 * MINUTE);
 });
+
+test('tracks code-mode load(run)(load(fable)) ProcessStartInfo spawns across >32 stored keys and yielded cell waits', (t) => {
+  const root = codexHome(t);
+  const t0 = T0 - 10 * MINUTE;
+  const customCall = (at, input, id) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call', name: 'exec', call_id: id, input },
+  });
+  const customOut = (at, id, out) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call_output', call_id: id, output: out },
+  });
+
+  const records = [
+    rec('turn_context', t0, { model: 'gpt-6.3-astra', effort: 'high', cwd: 'C:\\Users\\ada\\Projects\\widget' }),
+    started(t0, 'turn-fable'),
+    customCall(
+      t0 + 1000,
+      'store(\'init\', String.raw`$base=Join-Path $env:LOCALAPPDATA \'WidgetRun\'\n$E="$base\\win-1"\n`)\nstore(\'run\', `(cmd,o)=>(${load(\'ps\')})(load(\'init\')+cmd,o)`)',
+      'c_init',
+    ),
+    customOut(t0 + 1200, 'c_init', 'Script completed\n'),
+  ];
+  // Fill >32 other store keys to verify run/init are not evicted in long sessions.
+  for (let i = 0; i < 40; i++) {
+    records.push(
+      customCall(t0 + 2000 + i * 100, `store('tmp${i}', 'echo ${i}')`, `c_tmp_${i}`),
+      customOut(t0 + 2050 + i * 100, `c_tmp_${i}`, 'Script completed\n'),
+    );
+  }
+  const tLaunch = t0 + 20_000;
+  records.push(
+    customCall(tLaunch - 2000, 'store("init", load("init") + String.raw`$fb="$E\\fable-01"\n`)', 'c_init2'),
+    customOut(tLaunch - 1800, 'c_init2', 'Script completed\n'),
+    customCall(
+      tLaunch,
+      [
+        '// @exec: {"yield_time_ms": 10}',
+        'store("fable", String.raw`$ErrorActionPreference=\'Stop\'',
+        '$psi=New-Object Diagnostics.ProcessStartInfo',
+        '$psi.FileName=(Get-Command claude.exe).Source',
+        '$psi.WorkingDirectory=$fb',
+        '$psi.Arguments=\'--print --model claude-fable-5-2 --effort high --output-format stream-json --no-session-persistence --tools ""\'',
+        '$proc=[Diagnostics.Process]::Start($psi)',
+        '`)',
+        'await eval(load("run"))(load(\'fable\'),{yield_time_ms:12000})',
+      ].join('\n'),
+      'c_fable',
+    ),
+    customOut(tLaunch + 50, 'c_fable', 'Script running with cell ID g3:219\nWall time 0.0 seconds\nOutput:\n'),
+    call(tLaunch + 5000, 'wait', { cell_id: 'g3:219', yield_time_ms: 1000 }, 'c_wait_1'),
+    output(tLaunch + 6000, 'c_wait_1', 'Script running with cell ID g3:219\nWall time 1.0 seconds\nOutput:\n'),
+  );
+
+  const file = rollout(root, MAIN, { meta: { cwd: 'C:\\Users\\ada\\Projects\\widget' }, records });
+  const src = open(root);
+  let s = src.session(MAIN);
+  assert.equal(s.shellSpawns.length, 1);
+  assert.deepEqual(s.shellSpawns[0], {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'claude-fable-5-2',
+    effort: 'high',
+    ephemeral: true,
+    at: tLaunch,
+    endAt: null,
+  });
+
+  const tHandoff = tLaunch + 20_000;
+  append(
+    file,
+    call(tHandoff - 1000, 'wait', { cell_id: 'g3:219', yield_time_ms: 1000 }, 'c_wait_2'),
+    output(tHandoff, 'c_wait_2', [
+      { type: 'input_text', text: 'Script completed\nWall time 0.0 seconds\nOutput:\n' },
+      { type: 'input_text', text: '{"session":48598}' },
+    ]),
+  );
+  setMtime(file, tHandoff);
+  s = src.session(MAIN);
+  assert.equal(s.shellSpawns[0].endAt, null, 'stays open after cell hands off to background PTY {"session":48598}');
+
+  const tDone = tLaunch + 260_000;
+  append(file, {
+    timestamp: iso(tDone),
+    type: 'event_msg',
+    payload: {
+      type: 'item_completed',
+      item: { type: 'CommandExecution', process_id: '48598', exit_code: 0, status: 'completed' },
+    },
+  });
+  setMtime(file, tDone);
+  s = src.session(MAIN);
+  assert.equal(s.shellSpawns[0].endAt, tDone);
+});
+
+test('keeps long-running sessions whose Windows mtime stays stuck past recentHours while ctime updates', (t) => {
+  const root = codexHome(t);
+  const HOUR = 60 * MINUTE;
+  const liveFile = rollout(root, MAIN, {
+    at: T0 - 25 * HOUR,
+    mtime: T0 - 25 * HOUR,
+    records: [
+      context(T0 - 25 * HOUR, 'gpt-6.3-astra', 'max'),
+      started(T0 - 25 * HOUR, 't-live'),
+      say(T0 - 2 * MINUTE, 'Still checking the release gate.'),
+    ],
+  });
+  const oldFile = rollout(root, OTHER, {
+    at: T0 - 48 * HOUR,
+    mtime: T0 - 48 * HOUR,
+    records: [
+      context(T0 - 48 * HOUR, 'gpt-6.3-astra', 'high'),
+      started(T0 - 48 * HOUR, 't-old'),
+      completed(T0 - 47 * HOUR, 't-old'),
+    ],
+  });
+
+  // Simulate Windows NTFS: liveFile was created 25h ago with mtime stuck at creation while ctime
+  // updated 1 minute ago; oldFile is a newly-written fixture backdated to 48h ago.
+  const norm = (p) => path.resolve(p).toLowerCase();
+  const stat = (file) => {
+    const st = fs.statSync(file);
+    if (norm(file) === norm(liveFile)) {
+      return {
+        ...st,
+        isFile: () => st.isFile(),
+        isDirectory: () => st.isDirectory(),
+        size: st.size,
+        birthtimeMs: T0 - 25 * HOUR,
+        mtimeMs: T0 - 25 * HOUR,
+        ctimeMs: T0 - MINUTE,
+      };
+    }
+    if (norm(file) === norm(oldFile)) {
+      return {
+        ...st,
+        isFile: () => st.isFile(),
+        isDirectory: () => st.isDirectory(),
+        size: st.size,
+        birthtimeMs: T0,
+        mtimeMs: T0 - 48 * HOUR,
+        ctimeMs: T0,
+      };
+    }
+    return st;
+  };
+
+  const src = createCodexSource({
+    root,
+    settings: cleanSettings({ window: { recentHours: 24 } }),
+    now: () => T0,
+    stat,
+  });
+  const res = src.poll();
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.sessions.map((s) => s.id), [MAIN]);
+  assert.equal(res.sessions[0].status, 'working');
+});
+
+test('Codex code mode tracks a Claude review launched through a wrapper script via concatenated stored chunks', (t) => {
+  const root = codexHome(t);
+  const t0 = T0 - 10 * MINUTE;
+  const customCall = (at, input, id) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call', name: 'exec', input, call_id: id, status: 'completed' },
+  });
+  const customOut = (at, id, out) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call_output', call_id: id, output: out },
+  });
+
+  const tLaunch = t0 + 30_000;
+  const records = [
+    rec('turn_context', t0, { model: 'gpt-6.3-astra', effort: 'max', cwd: 'C:\\Users\\ada\\Projects\\widget' }),
+    started(t0, 'turn-wrap'),
+    customCall(
+      t0 + 1000,
+      'store(\'run\', `async (cmd,opts={})=>{const r=await tools.exec_command({cmd:cmd,...opts});text(r.output)}`)',
+      'c_run',
+    ),
+    customOut(t0 + 1100, 'c_run', 'Script completed\n'),
+    customCall(
+      t0 + 5000,
+      'store(\'prep\', String.raw`$revDir=Join-Path (Get-Location).ProviderPath \'reports\\gate-review\'\n$revPrompt=Join-Path $revDir \'gate-review-prompt.md\'\n$cli=Join-Path $env:LOCALAPPDATA \'cli-tools\\bin\'\n`)',
+      'c_prep',
+    ),
+    customOut(t0 + 5100, 'c_prep', 'Script completed\n'),
+    customCall(
+      tLaunch,
+      [
+        'store(\'review\', String.raw`Get-Content -LiteralPath $revPrompt -Encoding utf8 -Raw | & "$cli\\run-claude.cmd" -p --model claude-fable-5-2 --effort high --allowedTools= --disallowedTools \'mcp__*\' --permission-mode dontAsk --no-session-persistence --output-format stream-json 2>&1 | ForEach-Object { $_ }`)',
+        'await eval(load(\'run\'))(load(\'prep\')+load(\'review\'),{yield_time_ms:8000})',
+      ].join('\n'),
+      'c_rev',
+    ),
+    customOut(tLaunch + 100, 'c_rev', 'Script running with cell ID g9:12\nWall time 0.1 seconds\nOutput:\n'),
+  ];
+
+  rollout(root, MAIN, { meta: { cwd: 'C:\\Users\\ada\\Projects\\widget' }, records });
+  const src = open(root);
+  const s = src.session(MAIN);
+  assert.equal(s.shellSpawns.length, 1);
+  assert.deepEqual(s.shellSpawns[0], {
+    tool: 'claude',
+    targetId: null,
+    cwd: 'C:\\Users\\ada\\Projects\\widget',
+    model: 'claude-fable-5-2',
+    effort: 'high',
+    ephemeral: true,
+    label: 'gate review',
+    at: tLaunch,
+    endAt: null,
+  });
+});
+
+test('Codex tracks parallel Promise.all Fable + Carbon PTY launches, opaque ccrun outputs, and CommandExecution fallbacks', (t) => {
+  const root = codexHome(t);
+  const t0 = T0 - 40 * MINUTE;
+  const CONV = '0199a000-0000-7000-8000-0000000000aa';
+  const customCall = (at, input, id) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call', name: 'exec', input, call_id: id, status: 'completed' },
+  });
+  const customOut = (at, id, out) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call_output', call_id: id, output: out },
+  });
+
+  const tLaunch = t0 + 5 * MINUTE;
+  const tWait = tLaunch + 10_000;
+  const tCarbonDone = tLaunch + 12 * MINUTE;
+  const tOpaqueLaunch = tLaunch + 15 * MINUTE;
+  const tCmdFallback = tLaunch + 20 * MINUTE;
+
+  const records = [
+    rec('turn_context', t0, { model: 'gpt-6.3-astra', effort: 'max', cwd: 'C:\\Users\\ada\\Projects\\widget' }),
+    started(t0, 'turn-par'),
+    // Store dynamic review launchers (like Promise.all(["Fable","Carbon"].map(...))).
+    customCall(
+      t0 + 1000,
+      [
+        'store(\'runFable\', String.raw`$bin=Join-Path $env:LOCALAPPDATA \'claude-toggle\\bin\'',
+        'Get-Content -LiteralPath $packet -Raw | & (Join-Path $bin \'ccrun.cmd\') -p --model claude-fable-5-2 --effort max --bare --allowedTools Read --permission-mode dontAsk --no-session-persistence --output-format stream-json`)',
+        'store(\'runCarbon\', String.raw`$event | agy --model gemini-4-carbon-high --effort high --disable-slash-commands --sandbox --print-timeout 18m --input-format stream-json --output-format stream-json`)',
+      ].join('\n'),
+      'c_defs',
+    ),
+    customOut(t0 + 1100, 'c_defs', 'Script completed\n'),
+    customCall(
+      tLaunch,
+      [
+        'store(\'reviewCmd\', `(kind,r)=>load("run"+kind).replace("18m","22m")`)',
+        'store(\'startReviews\', `async (r)=>{ await Promise.all(["Fable","Carbon"].map(async kind=>{let cmd=eval(load(\'reviewCmd\'))(kind,r);let x=await tools.exec_command({cmd,yield_time_ms:1000});text([kind,x])}))}`)',
+        'await eval(load("startReviews"))(1)',
+      ].join('\n'),
+      'c_par',
+    ),
+    customOut(tLaunch + 100, 'c_par', 'Script running with cell ID g17:344\nWall time 0.0 seconds\nOutput:\n'),
+    call(tWait - 1000, 'wait', { cell_id: 'g17:344', yield_time_ms: 1000 }, 'c_wait_par'),
+    output(tWait, 'c_wait_par', [
+      { type: 'input_text', text: 'Script completed\nWall time 0.0 seconds\nOutput:\n' },
+      {
+        type: 'input_text',
+        text: JSON.stringify([
+          'Carbon',
+          {
+            session_id: 53937,
+            output: `PowerShell PID 13860, agy print stream, gemini-4-carbon-high, effort high.\n{"model":"gemini-4-carbon-high","permission_mode":"request-review"}\nCarbon conversation ${CONV}\n`,
+          },
+        ]),
+      },
+      {
+        type: 'input_text',
+        text: JSON.stringify([
+          'Fable',
+          {
+            session_id: 46042,
+            output: 'PowerShell PID 27760, ccrun headless, credits mode, requested claude-fable-5-2 max.\n[ccrun] mode=credits (headless, Console key)\n{"model":"claude-fable-5-2","permissionMode":"dontAsk","tools":[]}\n',
+          },
+        ]),
+      },
+    ]),
+    // Carbon exits at tCarbonDone while Fable (46042) stays running!
+    rec('event_msg', tCarbonDone, {
+      type: 'item_completed',
+      item: {
+        type: 'CommandExecution',
+        process_id: '53937',
+        command: ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-Command', '$event | agy --model gemini-4-carbon-high --effort high --input-format stream-json --output-format stream-json'],
+        cwd: 'C:\\Users\\ada\\Projects\\widget',
+        status: 'completed',
+        exit_code: 0,
+        duration: { secs: 720, nanos: 0 },
+      },
+    }),
+    // An completely opaque exec call whose wait output reveals a running ccrun PTY (session_id 77001).
+    customCall(tOpaqueLaunch, 'await runOpaqueHelper()', 'c_opaque'),
+    customOut(tOpaqueLaunch + 100, 'c_opaque', 'Script running with cell ID g17:999\n'),
+    call(tOpaqueLaunch + 5000, 'wait', { cell_id: 'g17:999', yield_time_ms: 1000 }, 'c_wait_opaque'),
+    output(tOpaqueLaunch + 6000, 'c_wait_opaque', [
+      { type: 'input_text', text: 'Script completed\nOutput:\n' },
+      {
+        type: 'input_text',
+        text: JSON.stringify({
+          session_id: 77001,
+          output: '[ccrun] mode=credits (headless, Console key)\n{"type":"system","subtype":"init","model":"claude-fable-5-2","effort":"high"}\n',
+        }),
+      },
+    ]),
+    // A completed CommandExecution whose launch call was never statically matched (backfilled on completion).
+    rec('event_msg', tCmdFallback, {
+      type: 'item_completed',
+      item: {
+        type: 'CommandExecution',
+        process_id: '88002',
+        command: [
+          'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+          '-Command',
+          'Get-Content .\\audit-prompt.md -Raw | ccrun -p --model claude-fable-5-2 --effort high --no-session-persistence',
+        ],
+        cwd: 'C:\\Users\\ada\\Projects\\widget',
+        status: 'completed',
+        exit_code: 0,
+        duration: { secs: 120, nanos: 0 },
+      },
+    }),
+  ];
+
+  const file = rollout(root, MAIN, { meta: { cwd: 'C:\\Users\\ada\\Projects\\widget' }, records });
+  const src = open(root);
+  let s = src.session(MAIN);
+
+  // Should have 4 spawns: Fable (open, pty:46042), Carbon (closed at tCarbonDone, targetId=CONV),
+  // opaque ccrun (open, pty:77001), and CommandExecution fallback (closed, duration 120s).
+  assert.equal(s.shellSpawns.length, 4);
+
+  const fable = s.shellSpawns.find((x) => x.tool === 'claude' && x.effort === 'max');
+  assert.ok(fable, 'Fable launch from Promise.all is tracked');
+  assert.equal(fable.model, 'claude-fable-5-2');
+  assert.equal(fable.ephemeral, true);
+  assert.equal(fable.endAt, null, 'Fable stays open after Carbon exits');
+
+  const carbon = s.shellSpawns.find((x) => x.tool === 'antigravity');
+  assert.ok(carbon, 'Carbon launch from Promise.all is tracked');
+  assert.equal(carbon.model, 'gemini-4-carbon-high');
+  assert.equal(carbon.effort, 'high');
+  assert.equal(carbon.targetId, CONV);
+  assert.equal(carbon.endAt, tCarbonDone);
+
+  const opaque = s.shellSpawns.find((x) => x.tool === 'claude' && x.endAt === null && x !== fable);
+  assert.ok(opaque, 'Opaque runtime ccrun PTY is discovered from output');
+  assert.equal(opaque.model, 'claude-fable-5-2');
+  assert.equal(opaque.effort, 'high');
+
+  const fallback = s.shellSpawns.find((x) => x.tool === 'claude' && x.endAt === tCmdFallback);
+  assert.ok(fallback, 'Unmatched completed CommandExecution is backfilled');
+  assert.equal(fallback.at, tCmdFallback - 120_000);
+  assert.equal(fallback.ephemeral, true);
+  assert.equal(fallback.label, 'audit');
+
+  // When world_state clears PTY 77001 and CommandExecution finishes PTY 46042, both close cleanly.
+  const tClose = T0 - 2 * MINUTE;
+  append(
+    file,
+    rec('world_state', tClose, { full: false, state: { command_sessions: { sessions: { '77001': null } } } }),
+    rec('event_msg', tClose + 1000, {
+      type: 'item_completed',
+      item: {
+        type: 'CommandExecution',
+        process_id: '46042',
+        command: ['powershell.exe', '-Command', 'Get-Content .\\x.md -Raw | ccrun -p --model claude-fable-5-2 --effort max --no-session-persistence'],
+        cwd: 'C:\\Users\\ada\\Projects\\widget',
+        status: 'completed',
+        exit_code: 0,
+        duration: { secs: 2000, nanos: 0 },
+      },
+    }),
+  );
+  setMtime(file, tClose + 1000);
+  s = src.session(MAIN);
+  assert.equal(s.shellSpawns.filter((x) => x.endAt === null).length, 0);
+});
