@@ -131,7 +131,7 @@ test('opening works on Windows with default settings and is refused on other sys
 test('only a top-level Claude Code session or a Codex thread can be opened', async (t) => {
   const helper = await open(t, { args: { key: `${KEY}/a1b2c3` } });
   assertRefused(helper.result, 400, OPEN_MESSAGES.helper);
-  const others = [`grok:${ID}`, `antigravity:${ID}`, `codex:${ID}/a1b2`, 'claude:../../x', `claude:${ID.toUpperCase()}`, `claude:${ID} & calc`, `codex:${ID}' ; calc`, 42, undefined];
+  const others = [`grok:${ID}`, `grokbot:${ID}`, `antigravity:${ID}`, `codex:${ID}/a1b2`, 'claude:../../x', `claude:${ID.toUpperCase()}`, `claude:${ID} & calc`, `codex:${ID}' ; calc`, 42, undefined];
   for (const key of others) {
     const { result, spawn } = await open(t, { args: { key } });
     assertRefused(result, 400, OPEN_MESSAGES.otherTool);
@@ -340,7 +340,7 @@ test('powershellCommand checks the tool and the id, and uses only a plain Window
   for (const bad of [ID.toUpperCase(), `${ID}" & calc & "`, '', undefined]) {
     assert.throws(() => powershellCommand('claude', bad, 'C:\\Windows'), String(bad));
   }
-  for (const tool of ['grok', 'antigravity', '__proto__', 'toString', undefined]) {
+  for (const tool of ['grok', 'grokbot', 'antigravity', '__proto__', 'toString', undefined]) {
     assert.throws(() => powershellCommand(tool, ID, 'C:\\Windows'), String(tool));
   }
 });

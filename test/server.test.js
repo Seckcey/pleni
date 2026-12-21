@@ -868,7 +868,7 @@ test('POST /api/settings saves into PLENI_HOME and reloads the store', async (t)
 
   assert.equal(store.reloads.length, 1);
   assert.deepEqual(store.reloads[0].settings, saved);
-  assert.deepEqual(Object.keys(store.reloads[0].roots).sort(), ['antigravity', 'claude', 'claudeDesktop', 'claudeExtra', 'codex', 'grok', 'mailbox']);
+  assert.deepEqual(Object.keys(store.reloads[0].roots).sort(), ['antigravity', 'claude', 'claudeDesktop', 'claudeExtra', 'codex', 'grok', 'grokbot', 'mailbox']);
 
   const again = await request(port, { path: '/api/settings' });
   assert.equal(again.json.settings.displayName, 'Ada');
@@ -1784,7 +1784,7 @@ test('GET /api/usage answers the shape, from made-up files, and any signed-in de
   assert.equal(res.status, 200);
   assert.equal(res.json.demo, false);
   assert.equal(typeof res.json.at, 'number');
-  assert.deepEqual(Object.keys(res.json.tools), ['claude', 'codex', 'grok', 'antigravity']);
+  assert.deepEqual(Object.keys(res.json.tools), ['claude', 'codex', 'grok', 'grokbot', 'antigravity']);
   const claude = res.json.tools.claude;
   assert.deepEqual(claude.today, { input: 11, output: 5, cacheRead: 100, cacheWrite: 4, total: 20 });
   assert.equal(claude.days.length, 7);
@@ -1792,6 +1792,7 @@ test('GET /api/usage answers the shape, from made-up files, and any signed-in de
   assert.equal(claude.limits, null);
   assert.match(res.json.tools.codex.error, /Codex/);
   assert.equal(claude.counted, true);
+  assert.equal(res.json.tools.grokbot.counted, false, 'Pleni counts no tokens for Grok Bot');
   assert.equal(res.json.tools.antigravity.counted, false, 'Pleni counts no tokens for Antigravity CLI');
   const laptop = await request(port, { path: '/api/usage?fresh=1', headers: FROM_LAPTOP });
   assert.equal(laptop.status, 200);
@@ -1814,6 +1815,9 @@ test('GET /api/usage in the demo answers made-up numbers and reads no folder', a
   assert.equal(res.json.tools.claude.limits, null);
   assert.equal(res.json.tools.codex.limits.from, 'files');
   assert.equal(res.json.tools.grok.limits, null);
+  assert.equal(res.json.tools.grokbot.limits, null);
+  assert.equal(res.json.tools.grokbot.counted, false);
+  assert.equal(res.json.tools.grokbot.week.total, 0);
   assert.equal(res.json.tools.antigravity.limits, null);
   assert.equal(res.json.tools.antigravity.counted, false);
   assert.equal(res.json.tools.antigravity.week.total, 0);

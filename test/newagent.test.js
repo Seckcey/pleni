@@ -151,7 +151,7 @@ test('it starts only next to a Claude Code session or a Codex thread on the map'
 });
 
 test('only Claude Code and Codex can be started', async (t) => {
-  for (const tool of ['grok', 'antigravity', '', undefined, 'toString']) assertRefused((await start(t, { tool })).result, 400, NEW_MESSAGES.tool);
+  for (const tool of ['grok', 'grokbot', 'antigravity', '', undefined, 'toString']) assertRefused((await start(t, { tool })).result, 400, NEW_MESSAGES.tool);
 });
 
 test('the name is needed, and only letters, digits, spaces and a few plain marks may go on the line', async (t) => {

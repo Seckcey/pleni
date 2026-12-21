@@ -26,6 +26,7 @@ export const DEFAULTS = deepFreeze({
     claudeDesktop: { enabled: true, root: null },
     codex: { enabled: true, root: null },
     grok: { enabled: true, root: null },
+    grokbot: { enabled: true, root: null },
     antigravity: { enabled: true, root: null },
     mailbox: { enabled: true, root: null },
   },
@@ -105,7 +106,7 @@ const MAX_REMOTE = 20;
 const MAX_LAN_ADDRESSES = 10;
 const MAX_TIER_WORDS = 50;
 const MAX_PATH = 4096;
-const NODE_KEY = /^(claude|codex|grok|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/;
+const NODE_KEY = /^(claude|codex|grok|grokbot|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/;
 // A mailbox worker run: mailbox:<task id>/W<n>, or mailbox:<box>:<task id>/W<n> in a project
 // mailbox of an HQ, where <box> is the project's id (never "hq", which is HQ itself). It keeps no
 // session file of its own. A task id never holds ':'.
@@ -144,6 +145,7 @@ export function resolveRoots(settings, env = process.env, home = os.homedir(), p
     claudeDesktop: pick('claudeDesktop', desktopRoot(env, plat, homeDir, p)),
     codex: pick('codex', envPath(env, 'CODEX_HOME', p) || p.join(homeDir, '.codex')),
     grok: pick('grok', envPath(env, 'GROK_HOME', p) || p.join(homeDir, '.grok')),
+    grokbot: pick('grokbot', grokBotRoot(env, plat, homeDir, p)),
     // Antigravity CLI keeps its files in .gemini/antigravity-cli; no environment variable moves it.
     antigravity: pick('antigravity', p.join(homeDir, '.gemini', 'antigravity-cli')),
     mailbox: pick('mailbox', defaultMailbox),
@@ -252,7 +254,7 @@ function cleanTiers(raw) {
 function cleanSources(raw) {
   const s = isObject(raw) ? raw : {};
   const out = {};
-  for (const name of ['claude', 'claudeDesktop', 'codex', 'grok', 'antigravity']) {
+  for (const name of ['claude', 'claudeDesktop', 'codex', 'grok', 'grokbot', 'antigravity']) {
     const src = isObject(s[name]) ? s[name] : {};
     out[name] = { enabled: cleanBool(src.enabled, DEFAULTS.sources[name].enabled), root: cleanRoot(src.root) };
     if (name === 'claude') out.claude.roots = cleanClaudeRoots(src.roots);
@@ -512,6 +514,12 @@ function desktopRoot(env, platform, home, p) {
   if (platform === 'win32') return p.join(appData(env, home, p), 'Claude');
   if (platform === 'darwin') return p.join(home, 'Library', 'Application Support', 'Claude');
   return p.join(home, '.config', 'Claude');
+}
+
+function grokBotRoot(env, platform, home, p) {
+  if (platform === 'win32') return p.join(appData(env, home, p), 'Grok Bot');
+  if (platform === 'darwin') return p.join(home, 'Library', 'Application Support', 'Grok Bot');
+  return p.join(envPath(env, 'XDG_CONFIG_HOME', p) || p.join(home, '.config'), 'Grok Bot');
 }
 
 function rootFor(value, p) {

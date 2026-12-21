@@ -4,7 +4,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { CLAUDE_LABELS } from './config.js';
-import { stripBom } from './jsonl.js';
+import { fileActivityMs, stripBom } from './jsonl.js';
 
 const MiB = 1024 * 1024;
 const DAY_COUNT = 7;
@@ -22,10 +22,10 @@ const SYNTHETIC = '<synthetic>';
 const ROLLOUT = /^rollout-.*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 const DATE_DIR = /^\d{1,4}$/;
 
-export const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
-const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity CLI' };
-// The Antigravity CLI files that Pleni reads hold no token counts, so Pleni has none to count.
-const UNCOUNTED = new Set(['antigravity']);
+export const TOOLS = ['claude', 'codex', 'grok', 'grokbot', 'antigravity'];
+const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', grokbot: 'Grok Bot', antigravity: 'Antigravity CLI' };
+// The Grok Bot and Antigravity CLI files that Pleni reads hold no token counts, so Pleni has none to count.
+const UNCOUNTED = new Set(['grokbot', 'antigravity']);
 
 // ---- days ----
 
@@ -117,8 +117,9 @@ async function listDir(dir) {
 async function candidate(file, win) {
   try {
     const st = await fsp.stat(file);
-    if (!st.isFile() || st.mtimeMs < win.start) return null;
-    return { file, size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };
+    const mtimeMs = fileActivityMs(st);
+    if (!st.isFile() || mtimeMs < win.start) return null;
+    return { file, size: st.size, mtimeMs, ino: st.ino };
   } catch {
     return null;
   }
@@ -558,7 +559,7 @@ async function followGrok(cand, state, budget, ledger, win) {
 //   getSettings()   -> Pleni's settings (sources.<tool>.enabled says which tools are read)
 //   claudeLimits    -> optional hook returning Claude Code's plan limits, or null
 //   maxBytes, maxFiles -> what one read may take from each tool (tests make them small)
-// read({ fresh }) -> { at, tools: { claude, codex, grok, antigravity } }, the last answer reused for 30 s.
+// read({ fresh }) -> { at, tools: { claude, codex, grok, grokbot, antigravity } }, the last answer reused for 30 s.
 export function createUsage({ getRoots, getSettings, now = Date.now, claudeLimits = null, maxBytes = MAX_BYTES, maxFiles = MAX_FILES } = {}) {
   const limits = { maxFiles };
   const state = Object.fromEntries(TOOLS.map((name) => [name, { rootKey: null, files: new Map(), ledger: createLedger() }]));
@@ -719,7 +720,7 @@ export function createUsage({ getRoots, getSettings, now = Date.now, claudeLimit
       return mine.ledger.buckets(win);
     }
     // Nothing to count: Pleni only checks that the folder is there.
-    if (name === 'antigravity') return (await isDirectory(folders[0])) ? emptyBuckets() : null;
+    if (name === 'antigravity' || name === 'grokbot') return (await isDirectory(folders[0])) ? emptyBuckets() : null;
     return null;
   }
 

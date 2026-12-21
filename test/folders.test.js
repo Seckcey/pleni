@@ -38,7 +38,7 @@ function memorySettings(raw = {}) {
   const state = {
     settings: cleanSettings(raw),
     file: path.join(os.tmpdir(), 'pleni-folders-memory', 'settings.json'),
-    roots: { claude: null, claudeDesktop: null, codex: null, grok: null, antigravity: null, mailbox: null },
+    roots: { claude: null, claudeDesktop: null, codex: null, grok: null, grokbot: null, antigravity: null, mailbox: null },
   };
   return {
     state,

@@ -460,3 +460,29 @@ test('detail() returns synthetic status events for background ephemeral CLI work
   assert.equal(quiet.events[0].text, null);
   assert.equal(quiet.events[1].text, null);
 });
+
+test('store polls grokbot sessions and routes detail() without allowing session() actions', () => {
+  const GB_KEY = 'grokbot:cccccccc-0000-4000-8000-000000000001';
+  const f = fakes();
+  f.factories.grokbot = (options) => ({
+    poll() {
+      return {
+        ok: true,
+        error: null,
+        root: options.root,
+        sessions: [session(GB_KEY, { cwd: null, model: null, entrypoint: 'grok-bot-desktop', title: 'Cloud Helper' })],
+      };
+    },
+    detail(key, since) {
+      return { events: [{ at: NOW, kind: 'assistant', tool: null, text: `hi from ${key}` }], next: since ?? 1 };
+    },
+  });
+  const roots = { ...ROOTS, grokbot: '/home/ada/.config/Grok Bot' };
+  const store = createStore({ settings: cleanSettings({ toolTiles: true }), roots, now: clock(), factories: f.factories });
+  const snap = store.snapshot();
+  assert.deepEqual(snap.sources.grokbot, { enabled: true, ok: true, error: null, count: 1 });
+  assert.equal(snap.nodes.find((n) => n.key === GB_KEY).parent, 'tool:grokbot');
+  assert.equal(store.detail(GB_KEY, null).events[0].text, `hi from ${GB_KEY}`);
+  // Grok Bot is read-only: store.session() (used by Open/Send) returns null.
+  assert.equal(store.session(GB_KEY), null);
+});

@@ -1,7 +1,7 @@
 # Pleni architecture
 
 Pleni ("Plenipo Browser", made by 8 West Ventures, LLC) is a small local web app. It reads the
-session files that Claude Code, Codex, Grok and Antigravity CLI already write on your computer,
+session files that Claude Code, Codex, Grok, Grok Bot and Antigravity CLI already write on your computer,
 works out who is working on what, and shows it live in your browser as an organization map with
 the hand-offs between agents drawn as moving lines. It also runs a built-in mailbox workspace and
 relay from its own `mailboxes/` folder.
@@ -82,6 +82,7 @@ src/jsonl.js            safe incremental JSONL reading (tail, head scan, BOM)
 src/sources/claude.js   Claude Code sessions and sub-agents
 src/sources/codex.js    Codex threads and sub-agents
 src/sources/grok.js     Grok sessions and sub-agents
+src/sources/grokbot.js  Grok Bot desktop cache sessions
 src/sources/antigravity.js  Antigravity CLI sessions and sub-agents
 src/sources/mailbox.js  coordination mailbox (task folders of Markdown files), or HQ and its project mailboxes
 src/spawn.js            parses CLI worker launches (`codex exec`, `claude -p`) from shell tool commands
@@ -139,6 +140,7 @@ export const DEFAULTS = {
     claudeDesktop: { enabled: true, root: null },     // null = platform default (see below)
     codex: { enabled: true, root: null },             // null = $CODEX_HOME or ~/.codex
     grok: { enabled: true, root: null },              // null = $GROK_HOME or ~/.grok
+    grokbot: { enabled: true, root: null },           // null = Grok Bot desktop app folder (no environment variable moves it)
     antigravity: { enabled: true, root: null },       // null = ~/.gemini/antigravity-cli (no environment variable moves it)
     mailbox: { enabled: true, root: null },           // null = built-in ./mailboxes/hq (or custom mailbox / HQ root)
   },
@@ -202,18 +204,20 @@ Exports:
   `EACCES` or `EBUSY` (a virus scanner or sync tool holding the file). The key file and workspace
   writes use it too.
 - `resolveRoots(settings, env, home, platform, defaultMailbox)` returns `{ claude, claudeExtra,
-  claudeDesktop, codex, grok, antigravity, mailbox }` (`claudeExtra` is `[{ path, label, billing }]`,
+  claudeDesktop, codex, grok, grokbot, antigravity, mailbox }` (`claudeExtra` is `[{ path, label, billing }]`,
   the others absolute paths or `null`). Defaults: `claude` = `$CLAUDE_CONFIG_DIR` or `~/.claude`;
   `claudeExtra` = `sources.claude.roots` when set as an array (up to 10 unique absolute paths via
   `cleanClaudeRoots`), else `PLENI_CLAUDE_ROOTS` (path-delimiter separated), else
   `[{ path: '<home>/.claude-api', label: 'Console (API credits)', billing: 'api' }]` (omitting any
   entry matching `claude`); `codex` = `$CODEX_HOME` or `~/.codex`; `grok` =
-  `$GROK_HOME` or `~/.grok`; `antigravity` = `~/.gemini/antigravity-cli` (no environment variable
+  `$GROK_HOME` or `~/.grok`; `grokbot` = `%APPDATA%\Grok Bot` on Windows,
+  `~/Library/Application Support/Grok Bot` on macOS, `$XDG_CONFIG_HOME/Grok Bot` (default
+  `~/.config/Grok Bot`) elsewhere; `antigravity` = `~/.gemini/antigravity-cli` (no environment variable
   moves it); `claudeDesktop` = `%APPDATA%\Claude` on Windows,
   `~/Library/Application Support/Claude` on macOS, `~/.config/Claude` elsewhere; `mailbox` =
   explicit `sources.mailbox.root` if set, else `defaultMailbox` (the built-in `./mailboxes/hq`
   workspace root) when `sources.mailbox.enabled` is true.
-- `isNodeKey(s)`: `/^(claude|codex|grok|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/`, `you`,
+- `isNodeKey(s)`: `/^(claude|codex|grok|grokbot|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/`, `you`,
   `relay`, `mailbox:<task id>/W<n>`, or `project:<name>` (name 1–120 chars, no control characters). In
   an HQ (see Mailbox), a project mailbox's relay is `relay:<box>` and its worker runs
   `mailbox:<box>:<task id>/W<n>`, where `<box>` is the project's id (`/^[a-z0-9][a-z0-9-]{0,39}$/`,
@@ -259,9 +263,9 @@ All sources return sessions in this common shape:
 
 ```js
 Session = {
-  platform: 'claude' | 'codex' | 'grok' | 'antigravity',
+  platform: 'claude' | 'codex' | 'grok' | 'grokbot' | 'antigravity',
   key: string,              // 'claude:<sessionId>' | 'claude:<sessionId>/<agentId>' | 'codex:<threadId>' | …
-                            // | 'grok:<sessionId>'
+                            // | 'grok:<sessionId>' | 'grokbot:<botId>'
                             // | 'antigravity:<conversationId>' (a helper too)
   id: string,               // session or thread id
   parentKey: string | null, // who started it, if anyone
@@ -411,9 +415,11 @@ export function createCodexSource({ root, settings, now = Date.now })
 ```
 
 - Rollouts: `<root>/sessions/YYYY/MM/DD/rollout-<local time>-<threadId>.jsonl`. A file stays in the
-  folder of the day it was created, so discovery walks all day folders but keeps only files modified
-  within `recentHours` (newest 300 at most). Refresh every 30 s. `archived_sessions/` holds archived
-  threads (`archived: true`).
+  folder of the day it was created, so discovery walks all day folders but keeps only files touched
+  within `recentHours` (newest 300 at most). File recency uses `fileActivityMs` from `src/jsonl.js`,
+  which also checks Windows change time (`ctime`) when an open file's modified time (`mtime`) stays
+  stuck at when the file opened (without counting copied or backdated files whose `mtime` is older
+  than creation). Refresh every 30 s. `archived_sessions/` holds archived threads (`archived: true`).
 - Every line is `{ timestamp, ordinal?, type, payload }`. Line 1 is `session_meta` (read it with
   `readHeadLine`; it can be several MB): `id`, `timestamp`, `cwd`, `originator`, `cli_version`,
   `git { branch }`, and for sub-agents `parent_thread_id`, `agent_nickname`, `agent_path`,
@@ -463,15 +469,21 @@ export function createCodexSource({ root, settings, now = Date.now })
 - Links: `function_call` `spawn_agent` is a **down** link (label: `task_name` when snippets);
   `send_message`/`followup_task` are **down** links to the named agent; an `item_completed` item of
   type `SubAgentActivity` with `kind: 'completed'` (`agent_thread_id`) is an **up** link from that
-  child; `exec` / `exec_command` / `shell` calls (including code-mode `exec_command({cmd})` and
-  `store`/`load` helper scripts, PowerShell `@array` splatting, and here-strings, while ignoring
-  0-turn `/model` probes) running CLI workers (`codex exec`/`review`, `claude -p`, `agy -p`,
-  `grok -p`, `runcodex*.sh`) are recorded in `shellSpawns` (up to 120 kept per thread; long rollouts
-  over 4 MiB scan up to 32 MiB before the tail once via `scanLines` with a raw-byte prefilter).
-  Background PTY sessions (`Process
-  running with session ID <sid>` or code-mode `"session_id": <sid>`, including yielded `exec` cells
-  resolved via `wait`) stay open until `write_stdin`, `CommandExecution` `item_completed`, or
-  `world_state` `command_sessions` reports exit. Use `other: 'codex:<threadId>'` when the
+  child; `exec` / `exec_command` / `shell` calls (including code-mode `exec_command({cmd})`,
+  `store`/`load` helper scripts with `load(...)` argument, `+`-concatenated expressions, or
+  `Promise.all` fan-out over stored helpers, PowerShell `ProcessStartInfo`, `Start-Process`,
+  `& (Join-Path ...)` / `& (Get-Command ...)` call expressions, `@array` splatting, and here-strings,
+  while ignoring 0-turn `/model`, `--help`, and `--version` probes) running CLI workers (`codex exec`/`review`,
+  `claude -p`, `ccrun -p`, `agy -p` or `agy` stream-JSON headless runs, `grok -p`, `runcodex*.sh`,
+  or wrapper scripts passing clear AI CLI flags or model names) are recorded in `shellSpawns`
+  (up to 120 kept per thread; long rollouts over 4 MiB scan up to 32 MiB before the tail once via
+  `scanLines` with a raw-byte prefilter). Background PTY sessions (`Process running with session ID <sid>`
+  or code-mode `"session_id": <sid>` / `"session": <sid>`, including yielded `exec` cells resolved
+  via `wait`) stay open until `write_stdin`, `CommandExecution` `item_completed`, or `world_state`
+  `command_sessions` reports exit; when an opaque script's PTY output shows a clear AI CLI startup
+  banner (such as `[ccrun] mode=` or Claude/Antigravity/Codex/Grok init JSON) or when a
+  `CommandExecution` `item_completed` finishes with an expanded command that was not matched earlier,
+  Pleni records or backfills that spawn automatically. Use `other: 'codex:<threadId>'` when the
   thread id is known, else `path:<agent_path>`.
 - Paths: strip a leading `\\?\`; compare paths case-insensitively on Windows.
 
@@ -493,6 +505,35 @@ Read-only, with keys `grok:<session id>`. Grok keeps one folder per session in
   `description`, `started_at`, `completed_at`, `status`). Each child is a session of its own under
   `sessions/`, shown with `kind: 'agent'` and `spawned: true` under its parent (`down` link on
   start, `up` link when done or in error; a working child keeps a ready or idle parent `working`).
+
+### Grok Bot (`src/sources/grokbot.js`)
+
+```js
+export function createGrokBotSource({ root, settings, now = Date.now })
+// -> { poll(): { ok, error, root, sessions: Session[] }, detail(key, since) }
+```
+
+Read-only, with keys `grokbot:<bot id>`. Grok Bot runs on cloud boxes; the Grok Bot desktop app
+caches the bot roster and recent chat messages locally as plain JSON `.blob` files (named with
+lower-case unpadded RFC 4648 base32 slice keys) in `<root>/sand-client-persistence/` (or directly in
+`<root>` if `<root>` points straight at `sand-client-persistence`).
+
+- **Privacy:** Pleni opens only three slice types: `sand.client.slice.client-meta.account-slot` (to
+  pick the active account when more than one is cached), `…roster.last-roster`, and
+  `…transcript.replicas.<bot id>`. It never opens `sand-secrets.json`, `Cookies`, `Local Storage`,
+  `send-journal`, or login files.
+- **Fields:** `title` comes from `row.name` (else `row.title`), `entrypoint` is `'grok-bot-group'`
+  for group chats else `'grok-bot-desktop'`, `archived` is `row.isHiddenFromSidebar === true`, and
+  `cwd`, `model`, `effort`, `branch` are `null` (Grok Bot runs on cloud paths `/home/box/...` and
+  does not store model names or tool calls in this cache).
+- **Status, waiting prompts and peer links:** a bot whose latest chat entry is streaming or from the
+  user within `staleMinutes` is `working`, one active within `activeMinutes` is `ready`, else
+  `idle`. Unresolved `auto-review-approval`, `widget`, `user-form`, or `secret-request` messages
+  (or `row.awaitingUserResponse`) surface as `needs`. Assistant messages carrying `toAgent.id`
+  become `down` links to `grokbot:<target id>`.
+- **Detail:** `detail(key, since)` returns up to 200 recent chat events from the bot's replica,
+  using entry `seq` as the cursor (returning `reset: true` if `seq` drops below `since`), with text
+  stripped when `content` is `'none'`.
 
 ### Antigravity CLI (`src/sources/antigravity.js`)
 
@@ -1661,10 +1702,10 @@ server of any AI company. It keeps only numbers and keys for telling copies apar
 text from a session.
 
 ```js
-export const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
+export const TOOLS = ['claude', 'codex', 'grok', 'grokbot', 'antigravity'];
 export function zeroTokens()
 export function createUsage({ getRoots, getSettings, now, claudeLimits, maxBytes, maxFiles })  // -> { read }
-// read({ fresh }) -> Promise<{ at, tools: { claude, codex, grok, antigravity } }>, never rejects
+// read({ fresh }) -> Promise<{ at, tools: { claude, codex, grok, grokbot, antigravity } }>, never rejects
 export function lastDays(now)  // -> { keys: ['YYYY-MM-DD' x 7], starts: [8 local midnights], start, end }
 ```
 
@@ -1683,11 +1724,11 @@ Each tool is `{ on, today, week, days, atLeast, limits, error, counted }`:
   `from` is `'files'` (Codex), `plan` is a string or `null`, and `windows` is
   `[{ minutes, usedPercent, resetsAt }]` (`minutes` and `resetsAt` may be `null`; `resetsAt` is in
   ms; `usedPercent` is 0 to 100). A window the tool did not give is left out, never made up. Grok
-  saves no limits, Antigravity CLI files that Pleni reads hold none, and Claude Code's defaults to
+  saves no limits, Grok Bot and Antigravity CLI files that Pleni reads hold none, and Claude Code's defaults to
   `null` (unless an optional `claudeLimits` callback is passed to `createUsage` in tests).
 - `error`: plain words when the tool's folder is not set or not found, else `null`.
 - `counted`: false for a tool whose files that Pleni reads hold no token counts, so its numbers are
-  always zero: only Antigravity CLI. Else true.
+  always zero: Grok Bot and Antigravity CLI. Else true.
 
 **Which files and fields are read** (read-only; a file that cannot be read, or a bad line, is skipped):
 
@@ -1722,6 +1763,8 @@ Each tool is `{ on, today, week, days, atLeast, limits, error, counted }`:
   even when the copy was renumbered. `input` is `inputTokens`, `output` is `outputTokens`,
   `cacheRead` is `cachedReadTokens`, `cacheWrite` is `cacheCreationTokens`. A `usage.json` over
   8 MB is skipped and sets `atLeast`.
+- **Grok Bot:** nothing is read. Its local desktop cache holds no token counts or limits, so Pleni
+  only checks that `<grokbot root>` is a folder (`error` when it is not), and `counted` is false.
 - **Antigravity CLI:** nothing is read. Its transcripts, cache lists and `history.jsonl` hold no
   token counts or limits (Antigravity CLI checks its own quotas, with `/usage`, in files that Pleni
   never opens and on its server), so Pleni only checks that `<antigravity root>` is a folder (`error`
@@ -1963,7 +2006,7 @@ export function browserCommand(url, platform)  // -> [command, args]
   child mailbox's `relay:<box>`, on a tile of kind `relay`) can be watched: other keys get `400`, a
   tile that is not on the map `404`. It answers `{ ok: true }`.
 - **POST /api/hide** `{ key, hide: true }` passes the same checks and saves `people[key].role =
-  'hidden'` for a Claude Code, Codex, Grok or Antigravity CLI session or helper on the map (kind
+  'hidden'` for a Claude Code, Codex, Grok, Grok Bot or Antigravity CLI session or helper on the map (kind
   `session`, `agent` or `reviewer`; other keys `400`, a tile not on the map `404`). It answers
   `{ ok: true, role }` with the role it had before (null for none). `{ key, hide: false, role }` puts
   that role back (one of `superintendent`, `coordinator`, `lead`, `worker`, or null to remove it),
@@ -2054,8 +2097,8 @@ export function browserCommand(url, platform)  // -> [command, args]
 - **GET /api/usage** needs the key or device cookie, and any signed-in device may read it (it only reads,
   like the snapshot). It answers `{ demo, at, tools }`, the shape `createUsage().read()` gives (see
   Usage), with `?fresh=1` to skip the 30-second reuse. In the demo it answers `demoUsage(now)`:
-  made-up numbers, limits for Codex (`from: 'files'`) and none for Claude Code, Grok and
-  Antigravity CLI (which also has `counted: false`); it reads no folder. `createServer({ usage })`
+  made-up numbers, limits for Codex (`from: 'files'`) and none for Claude Code, Grok, Grok Bot and
+  Antigravity CLI (which also have `counted: false`); it reads no folder. `createServer({ usage })`
   lets tests replace it.
 - **POST /api/models** `{ app: 'codex' | 'claude', tag, sergeant?, worker?, types?, add? }` (`app`
   is `codex` unless it is `claude`; the root is that tool's) passes the same checks as
@@ -2143,11 +2186,12 @@ export function browserCommand(url, platform)  // -> [command, args]
   - **No limits.** Codex: "Codex saves its limits after each reply. None in the last 7 days." and a
     link to `https://chatgpt.com/codex/settings/usage`. Claude Code and Grok: "<Tool> does not save
     plan limits on this computer. In <Tool>, type /usage." (`https://claude.ai/settings/usage` link
-    shown for Claude Code). A tool with `counted: false` (Antigravity CLI): "The <Tool> files
-    that Pleni reads hold no token counts or limits, so Pleni cannot show them here. In <Tool>, type
-    /usage to see how much of each model's limit is left.", and no tokens part (its `error` still
-    shows). Pleni says only what it found: Antigravity CLI's own `/usage` checks its quotas in files
-    that Pleni never opens and on its server.
+    shown for Claude Code). A tool with `counted: false` (Grok Bot, Antigravity CLI): "The <Tool>
+    files that Pleni reads hold no token counts or limits, so Pleni cannot show them here." (adding
+    "In <Tool>, type /usage to see how much of each model's limit is left." for tools with a `/usage`
+    command in `USAGE_COMMANDS`), and no tokens part (its `error` still shows). Pleni says only what
+    it found: Antigravity CLI's own `/usage` checks its quotas in files that Pleni never opens and on
+    its server.
   - **Tokens.** "Today: 1.2 million tokens" and "Last 7 days: 8.4 million tokens" (`total`; "at
     least" in front when `atLeast`, with a note that Pleni stopped reading early), each with a line
     "Sent 900k · written back 250k · saved to memory 40k · read again from memory 40 million (not
@@ -2176,7 +2220,7 @@ export function browserCommand(url, platform)  // -> [command, args]
 - **Map:** a left-to-right tidy tree of tiles joined by rounded orthogonal lines, with a
   two-mode **Detailed / Compact** layout (`FL_DETAILED` / `FL_COMPACT`, stored in `settings.mapDensity`
   or `localStorage`), an **AI tools** toggle, lab brand colors (`--pl-claude` orange, `--pl-codex`
-  emerald, `--pl-antigravity` blue, `--pl-grok` magenta) on tool tiles, lab relay tiles, sessions,
+  emerald, `--pl-antigravity` blue, `--pl-grok` magenta, `--pl-grokbot` cyan) on tool tiles, lab relay tiles, sessions,
   and helpers (`pf-<lab>` / `mk-<lab>`), and a **repo badge** on every session/agent tile showing
   which repository or project folder it works in (including when placed under a project tile). Default
   view mode (`S.mapMode`) is `'working'` (hiding sessions quiet for more than 5 minutes into
@@ -2229,14 +2273,15 @@ export function browserCommand(url, platform)  // -> [command, args]
   pressed, Working mode also keeps the relay, and the map shows the tool tiles (not the welcome
   page) even with no sessions. A tool tile's side panel lists what hangs under it, with **See token
   use** (`data-usage`) and a link to Settings → Sources. For a tool whose tokens Pleni does not count
-  (`USAGE_UNCOUNTED`: Antigravity CLI), it has no See token use button but "Pleni cannot count the
-  tokens of <Tool>. In <Tool>, type /usage to see how much of each model's limit is left." (from
-  `USAGE_COMMANDS`). Dragging a session or relay tile more than 6 px onto another tile (including a
+  (`USAGE_UNCOUNTED`: Grok Bot, Antigravity CLI), it has no See token use button but "Pleni cannot
+  count the tokens of <Tool>." (adding "In <Tool>, type /usage to see how much of each model's limit
+  is left." when `USAGE_COMMANDS` lists a command). Dragging a session or relay tile more than 6 px onto another tile (including a
   configured `project:<name>` tile, or `you`) posts `/api/placement`; valid bosses light up, Esc or
   a drop elsewhere cancels, and a short notice offers Undo. The drawer's **Reports to** menu does
   the same from the keyboard, with **Automatic** to undo.
-- **Tile:** platform mark (Claude Code, Codex, Grok or Antigravity CLI; Grok and Antigravity CLI
-  are plain letters, G and A, not their makers' logos), title, rank (plus a spawned-helper rollup
+- **Tile:** platform mark (Claude Code, Codex, Grok, Grok Bot or Antigravity CLI; Grok and
+  Antigravity CLI are plain letters, G and A, and Grok Bot is a plain bot head, not their makers'
+  logos), title, rank (plus a spawned-helper rollup
   chip on parent sessions with children), repository/branch badge, **Started by …** line (from
   `spawnedBy`/`spawnedByTitle`, highlighted when the tile sits outside its spawner's chain or when
   a headless worker's starter is unknown), status dot and words ("Needs you", "Working", "Finished",
@@ -2350,7 +2395,7 @@ export function browserCommand(url, platform)  // -> [command, args]
      **Claude Code** (`GET/POST /api/models`, **Save to Codex** / **Save to Claude Code**, **Add a
      worker type**).
   5. **Sources** (`#/settings/sources`): **Where Pleni looks** (`claude`, `claudeDesktop`, `codex`,
-     `grok`, `antigravity`) and **GitHub** (`github.live`, `github.merge`, `github.mergeMethod`).
+     `grok`, `grokbot`, `antigravity`) and **GitHub** (`github.live`, `github.merge`, `github.mergeMethod`).
   6. **Alerts** (`#/settings/alerts`): **Needs you** (`alerts.stoppedMinutes` and browser **Pop-ups**).
   7. **Devices** (`#/settings/devices`): Password, On this Wi-Fi (QR code + addresses), Signed-in
      devices, Through Tailscale / This device, Allowed through Tailscale (including `port`), and
@@ -2368,7 +2413,7 @@ export function browserCommand(url, platform)  // -> [command, args]
   are defaults", or which one it chose), and under the table, where defaults come from: the worker
   type's model, else the worker model in Settings > Models, else the model of the session that
   started it; the worker type's effort, else that session's. Nothing is marked when `chosen` is null.
-- **Hide from the map:** the Now tab of a Claude Code, Codex, Grok or Antigravity CLI session or
+- **Hide from the map:** the Now tab of a Claude Code, Codex, Grok, Grok Bot or Antigravity CLI session or
   helper has **Hide from the map**, which posts `/api/hide`. The side panel closes, since the tile is
   gone, and the notice at the bottom of the page offers Undo, which puts back the role it had.
   Settings' own copy gets the role too. The counts line under the Map and List titles adds "N hidden
@@ -2408,7 +2453,7 @@ export function browserCommand(url, platform)  // -> [command, args]
 
 ```js
 export function createDemoSource({ now = Date.now })
-// -> { poll(): { claude, codex, grok, antigravity, mailbox }, detail(key, since) }
+// -> { poll(): { claude, codex, grok, grokbot, antigravity, mailbox }, detail(key, since) }
 ```
 
 A deterministic, time-driven cast: a person, two projects, a Codex planner (the HQ orchestrator,
@@ -2420,7 +2465,8 @@ that coordinator, with tasks and a note in `NEEDS-ADA.md`) and `Field app` (`fie
 `Field app coordinator`, whose task has two worker runs, W2 a Claude Code session of its own), each
 with its relay, with hand-offs that light up every few seconds. HQ's relay wakes the orchestrator
 for new items, and HQ has one finished task of its own. The project mailboxes link to the two
-made-up projects by name. A Grok session (`Sales tax research`) works in Billing service, a Claude
+made-up projects by name. A Grok session (`Sales tax research`) works in Billing service, a Grok Bot
+session (`Release helper bot`, with no local folder or model name) hangs under You, a Claude
 session (`Login screen polish`) asks a question, a Codex worktree session (`Offline sync spike`)
 shows an error, and an Antigravity CLI session (`Faster checkout page`) speeds up Billing service's
 checkout page with a helper (`Slow queries`, a conversation of its own; like Antigravity CLI's own
@@ -2433,10 +2479,10 @@ them is refused. Settings → Models shows made-up Codex settings (`demoModels()
 `readCodexModels` gives): sergeants on GPT-6.1 Sol at high effort, workers on GPT-6 Astra, and two
 worker types, and made-up Claude Code settings (`demoClaudeModels()`): sergeants on Opus at high
 effort, workers on Sonnet, and two worker types; saving them is refused. The Usage popup shows
-made-up token counts for the last 7 days across the four tools (`claude`, `codex`, `grok`,
+made-up token counts for the last 7 days across the tools (`claude`, `codex`, `grok`, `grokbot`,
 `antigravity`) and made-up plan limits for Codex (`demoUsage(now)`, in the shape
 `createUsage().read()` gives, with `null` limits on Claude Code and Grok, and `counted: false` on
-Antigravity CLI). Settings → Orchestrator shows made-up running status for HQ and the 4 fixed lab
+Grok Bot and Antigravity CLI). Settings → Orchestrator shows made-up running status for HQ and the 4 fixed lab
 mailboxes (`demoRelayStatus(settings)` in `src/server.js`) and refuses relay actions. `demoSettings`
 always puts in two made-up projects in place of any saved ones: Billing service (`demobilling01`)
 and Field app (`demofieldapp1`), with their made-up repositories, so the demo (and its pictures)

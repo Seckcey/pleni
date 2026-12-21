@@ -10,6 +10,7 @@ import { createAntigravitySource } from './sources/antigravity.js';
 import { createClaudeSource } from './sources/claude.js';
 import { createCodexSource } from './sources/codex.js';
 import { createGrokSource } from './sources/grok.js';
+import { createGrokBotSource } from './sources/grokbot.js';
 import { createMailboxesSource } from './sources/mailbox.js';
 
 export const POLL_MS = 2000;
@@ -18,14 +19,15 @@ const FACTORIES = {
   claude: createClaudeSource,
   codex: createCodexSource,
   grok: createGrokSource,
+  grokbot: createGrokBotSource,
   antigravity: createAntigravitySource,
   // One folder: a lone mailbox, or an HQ and the project mailboxes it lists.
   mailbox: createMailboxesSource,
   demo: createDemoSource,
 };
-const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity CLI', mailbox: 'the mailbox', demo: 'the demo' };
+const NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', grokbot: 'Grok Bot', antigravity: 'Antigravity CLI', mailbox: 'the mailbox', demo: 'the demo' };
 // The tools whose sessions Pleni reads; each has a source with the same poll()/detail() shape.
-const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
+const TOOLS = ['claude', 'codex', 'grok', 'grokbot', 'antigravity'];
 // Settings that only change how the snapshot is drawn. Changing them keeps the
 // sources, so they do not have to read every session file again.
 const VIEW_ONLY = new Set(['displayName', 'titles', 'groupBy', 'mapDensity', 'toolTiles', 'watchOnly', 'modelTiers', 'people', 'projects', 'remote', 'port', 'actions', 'send', 'answers', 'alerts', 'models', 'orchestrator']);
@@ -67,6 +69,7 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
       claude: config.claude.enabled ? start('claude', { root: r.claude, ...(claudeExtra.length ? { extraRoots: claudeExtra } : {}), desktopRoot, settings: current, now }, claudeStart) : null,
       codex: config.codex.enabled ? start('codex', { root: r.codex, settings: current, now }, r.codex) : null,
       grok: config.grok.enabled ? start('grok', { root: r.grok, settings: current, now }, r.grok) : null,
+      grokbot: config.grokbot.enabled ? start('grokbot', { root: r.grokbot, settings: current, now }, r.grokbot) : null,
       antigravity: config.antigravity.enabled ? start('antigravity', { root: r.antigravity, settings: current, now }, r.antigravity) : null,
       mailbox: config.mailbox.enabled ? start('mailbox', { root: r.mailbox, settings: current, now }, r.mailbox) : null,
     };
@@ -131,7 +134,7 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
     if (!isNodeKey(key) || key === 'you' || key.startsWith('project:')) return null;
     // A relay and its worker runs keep no session file: there are no events to show.
     if (isRelayKey(key) || key.startsWith('mailbox:')) return { events: [], next: null };
-    if (/^(claude|codex|grok|antigravity):[0-9a-f-]{8,64}\/spawn-[0-9a-z_-]{1,58}$/.test(key)) {
+    if (/^(claude|codex|grok|grokbot|antigravity):[0-9a-f-]{8,64}\/spawn-[0-9a-z_-]{1,58}$/.test(key)) {
       return syntheticSpawnDetail(snapshot(), key, cursorOf(since), current.content === 'none');
     }
     const entry = demo ? sources.demo : sources[key.slice(0, key.indexOf(':'))];

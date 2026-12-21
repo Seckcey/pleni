@@ -84,6 +84,7 @@ test('cleanSettings keeps good values', () => {
       claudeDesktop: { enabled: true, root: null },
       codex: { enabled: true, root: null },
       grok: { enabled: true, root: null },
+      grokbot: { enabled: false, root: null },
       antigravity: { enabled: false, root: null },
       mailbox: { enabled: false, root },
     },
@@ -284,7 +285,7 @@ test('cleanSettings drops unknown keys', () => {
   assert.deepEqual(Object.keys(settings), Object.keys(DEFAULTS));
   assert.deepEqual(Object.keys(settings.window), ['activeMinutes', 'recentHours', 'staleMinutes']);
   assert.deepEqual(Object.keys(settings.modelTiers), ['senior', 'junior']);
-  assert.deepEqual(Object.keys(settings.sources), ['claude', 'claudeDesktop', 'codex', 'grok', 'antigravity', 'mailbox']);
+  assert.deepEqual(Object.keys(settings.sources), ['claude', 'claudeDesktop', 'codex', 'grok', 'grokbot', 'antigravity', 'mailbox']);
   assert.deepEqual(settings.sources.claude, { enabled: true, root: null, roots: null });
   assert.deepEqual(settings.sources.mailbox, { enabled: true, root: null });
   assert.deepEqual(settings.remote, { hosts: [], tailscaleUsers: [], lan: false, lanAddresses: [] });
@@ -337,6 +338,7 @@ test('isNodeKey accepts only real node keys', () => {
     `claude:${UUID}/a1b2c3d4e5f6`,
     `claude:${UUID}/agent_one-2`,
     `grok:${UUID}`,
+    `grokbot:${UUID}`,
     `antigravity:${UUID}`,
     'project:pleni',
     'project:My Project (old)',
@@ -452,6 +454,7 @@ test('resolveRoots uses platform defaults', () => {
     claudeDesktop: '/home/ada/.config/Claude',
     codex: '/home/ada/.codex',
     grok: '/home/ada/.grok',
+    grokbot: '/home/ada/.config/Grok Bot',
     antigravity: '/home/ada/.gemini/antigravity-cli',
     mailbox: null,
   });
@@ -461,6 +464,7 @@ test('resolveRoots uses platform defaults', () => {
     claudeDesktop: '/Users/ada/Library/Application Support/Claude',
     codex: '/Users/ada/.codex',
     grok: '/Users/ada/.grok',
+    grokbot: '/Users/ada/Library/Application Support/Grok Bot',
     antigravity: '/Users/ada/.gemini/antigravity-cli',
     mailbox: null,
   });
@@ -470,6 +474,7 @@ test('resolveRoots uses platform defaults', () => {
     claudeDesktop: 'C:\\Users\\ada\\AppData\\Roaming\\Claude',
     codex: 'C:\\Users\\ada\\.codex',
     grok: 'C:\\Users\\ada\\.grok',
+    grokbot: 'C:\\Users\\ada\\AppData\\Roaming\\Grok Bot',
     antigravity: 'C:\\Users\\ada\\.gemini\\antigravity-cli',
     mailbox: null,
   });
@@ -507,6 +512,7 @@ test('resolveRoots prefers roots from settings', () => {
     claudeDesktop: '/data/desktop',
     codex: '/opt/codex',
     grok: '/home/ada/.grok',
+    grokbot: '/home/ada/.config/Grok Bot',
     antigravity: '/home/ada/.gemini/antigravity-cli',
     mailbox: '/data/mailbox',
   });
@@ -678,6 +684,16 @@ test('Antigravity CLI keeps its files in .gemini/antigravity-cli, which no envir
   assert.equal(resolveRoots(cleanSettings({ sources: { antigravity: { root: own } } }), env, process.platform, home).antigravity, own);
   assert.deepEqual(cleanSettings({}).sources.antigravity, { enabled: true, root: null });
   assert.deepEqual(cleanSettings({ sources: { antigravity: { enabled: false, root: 'not absolute' } } }).sources.antigravity, { enabled: false, root: null });
+});
+
+test('Grok Bot uses the desktop app folder on each platform and accepts custom roots', () => {
+  assert.equal(resolveRoots(DEFAULTS, { APPDATA: 'C:\\Users\\ada\\AppData\\Roaming' }, 'win32', 'C:\\Users\\ada').grokbot, 'C:\\Users\\ada\\AppData\\Roaming\\Grok Bot');
+  assert.equal(resolveRoots(DEFAULTS, {}, 'darwin', '/Users/ada').grokbot, '/Users/ada/Library/Application Support/Grok Bot');
+  assert.equal(resolveRoots(DEFAULTS, { XDG_CONFIG_HOME: '/home/ada/.cfg' }, 'linux', '/home/ada').grokbot, '/home/ada/.cfg/Grok Bot');
+  const own = path.resolve(os.tmpdir(), 'my-grokbot');
+  assert.equal(resolveRoots(cleanSettings({ sources: { grokbot: { root: own } } }), {}, process.platform, os.tmpdir()).grokbot, own);
+  assert.equal(isNodeKey(`grokbot:${UUID}`), true);
+  assert.deepEqual(cleanSettings({ sources: { grokbot: { enabled: false, root: 'relative' } } }).sources.grokbot, { enabled: false, root: null });
 });
 
 // A project in the shape Pleni saves, with one folder and maybe one repository.

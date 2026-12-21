@@ -112,6 +112,7 @@
   --pl-claude: #f07c41;
   --pl-codex: #19c37d;
   --pl-grok: #d946ef;
+  --pl-grokbot: #06b6d4;
   --pl-antigravity: #4f8ff7;
   --pl-person: #ffd166;
   --pl-logo-dark: inline-block;
@@ -190,6 +191,7 @@
     --pl-claude: #c24e16;
     --pl-codex: #0d8a56;
     --pl-grok: #a21caf;
+    --pl-grokbot: #0e7490;
     --pl-antigravity: #2563eb;
     --pl-person: #8a5c00;
     --pl-logo-dark: none;
@@ -268,6 +270,7 @@
   --pl-claude: #c24e16;
   --pl-codex: #0d8a56;
   --pl-grok: #a21caf;
+  --pl-grokbot: #0e7490;
   --pl-antigravity: #2563eb;
   --pl-person: #8a5c00;
   --pl-logo-dark: none;
@@ -463,6 +466,7 @@ main:focus { outline: none; }
 .mark.mk-claude { color: var(--pl-claude); background: color-mix(in srgb, var(--pl-claude) 14%, transparent); }
 .mark.mk-codex { color: var(--pl-codex); background: color-mix(in srgb, var(--pl-codex) 14%, transparent); }
 .mark.mk-grok { color: var(--pl-grok); background: color-mix(in srgb, var(--pl-grok) 14%, transparent); }
+.mark.mk-grokbot { color: var(--pl-grokbot); background: color-mix(in srgb, var(--pl-grokbot) 14%, transparent); }
 .mark.mk-antigravity { color: var(--pl-antigravity); background: color-mix(in srgb, var(--pl-antigravity) 14%, transparent); }
 .mark.mk-human { color: var(--pl-person); background: color-mix(in srgb, var(--pl-person) 14%, transparent); }
 .mark.mk-group { color: var(--ui-accent-strong); background: var(--ui-accent-soft); }
@@ -526,6 +530,7 @@ main:focus { outline: none; }
 .tile.pf-claude { --tile-brand: var(--pl-claude); }
 .tile.pf-codex { --tile-brand: var(--pl-codex); }
 .tile.pf-grok { --tile-brand: var(--pl-grok); }
+.tile.pf-grokbot { --tile-brand: var(--pl-grokbot); }
 .tile.pf-antigravity { --tile-brand: var(--pl-antigravity); }
 .tile[class*="pf-"] {
   border-color: color-mix(in srgb, var(--tile-brand) 46%, var(--ui-map-node-border));

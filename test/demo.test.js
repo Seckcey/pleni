@@ -16,7 +16,7 @@ function clock(start = NOW) {
 }
 
 function allSessions(state) {
-  return ['claude', 'codex', 'grok', 'antigravity'].flatMap((name) => state[name].sessions);
+  return ['claude', 'codex', 'grok', 'grokbot', 'antigravity'].flatMap((name) => state[name].sessions);
 }
 
 function demoSnapshot(now, settings = {}) {
@@ -34,7 +34,7 @@ test('the same time always gives the same demo data', () => {
 
 test('the demo returns the source shapes the store expects', () => {
   const state = createDemoSource({ now: () => NOW }).poll();
-  for (const name of ['claude', 'codex', 'grok', 'antigravity']) {
+  for (const name of ['claude', 'codex', 'grok', 'grokbot', 'antigravity']) {
     assert.equal(state[name].ok, true);
     assert.ok(state[name].sessions.length > 0, name);
     assert.equal(state[name].error, null);
@@ -42,7 +42,8 @@ test('the demo returns the source shapes the store expects', () => {
   }
   for (const s of allSessions(state)) {
     assert.ok(isNodeKey(s.key), s.key);
-    assert.ok(s.cwd.startsWith('/home/ada/'), s.cwd);
+    if (s.platform === 'grokbot') assert.equal(s.cwd, null);
+    else assert.ok(s.cwd.startsWith('/home/ada/'), s.cwd);
     assert.ok(s.startedAt <= s.lastAt && s.lastAt <= NOW);
     assert.ok(s.links.length <= 50);
     for (let i = 1; i < s.links.length; i++) assert.ok(s.links[i - 1].at <= s.links[i].at);
@@ -85,6 +86,12 @@ test('the cast has every status and the planned shape', () => {
   assert.equal(main.status, 'working');
   assert.deepEqual(agy.filter((s) => s.parentKey === main.key).map((s) => [s.kind, s.status]), [['agent', 'done']]);
   assert.ok(agy.every((s) => s.model === null && !s.key.includes('/')));
+
+  const gb = sessions.filter((s) => s.platform === 'grokbot');
+  assert.equal(gb.length, 1);
+  assert.equal(gb[0].cwd, null);
+  assert.equal(gb[0].model, null);
+  assert.equal(gb[0].entrypoint, 'grok-bot-desktop');
 
   const models = new Set(sessions.map((s) => s.model));
   for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.1-sol']) assert.ok(models.has(model), model);

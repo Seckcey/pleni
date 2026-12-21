@@ -35,6 +35,7 @@ function setup(t, { settings = {}, ...options } = {}) {
     claudeDesktop: path.join(dir, 'desktop'),
     codex: path.join(dir, 'codex'),
     grok: path.join(dir, 'grok'),
+    grokbot: path.join(dir, 'grokbot'),
     antigravity: path.join(dir, 'antigravity'),
   };
   for (const root of Object.values(roots)) fs.mkdirSync(root, { recursive: true });
@@ -430,6 +431,27 @@ test('Antigravity CLI: its files hold no token counts, so nothing is counted and
   assert.equal(offTool.error, null);
 });
 
+// ---- Grok Bot ----
+
+test('Grok Bot: its cache holds no token counts, so nothing is counted and nothing is read', async (t) => {
+  const { roots, usage } = setup(t);
+  const { tools } = await usage.read();
+  const gb = tools.grokbot;
+  assert.equal(gb.on, true);
+  assert.equal(gb.counted, false);
+  assert.equal(gb.week.total, 0);
+  assert.equal(gb.limits, null);
+  assert.equal(gb.error, null);
+  fs.rmSync(roots.grokbot, { recursive: true });
+  const gone = (await usage.read({ fresh: true })).tools.grokbot;
+  assert.match(gone.error, /could not find the Grok Bot files/);
+  assert.equal(gone.counted, false);
+  const off = setup(t, { settings: { sources: { grokbot: { enabled: false } } } });
+  const offTool = (await off.usage.read()).tools.grokbot;
+  assert.equal(offTool.on, false);
+  assert.equal(offTool.error, null);
+});
+
 // ---- reading, reusing and limits ----
 
 test('a file that grows is read from where it stopped, and a half-written last line waits', async (t) => {
@@ -490,17 +512,20 @@ test('a tool that is off is not read, and a missing folder gets a plain message'
   assert.equal(tools.claude.error, null);
   const nowhere = createUsage({ getRoots: () => ({}), getSettings: () => cleanSettings({}), now: () => NOW });
   const none = (await nowhere.read()).tools;
-  for (const name of ['claude', 'codex', 'grok', 'antigravity']) assert.match(none[name].error, /does not know where/);
+  for (const name of ['claude', 'codex', 'grok', 'grokbot', 'antigravity']) assert.match(none[name].error, /does not know where/);
 });
 
 test('the demo answers in the same shape, with limits for Codex only', () => {
   const demo = demoUsage(NOW);
-  assert.deepEqual(Object.keys(demo.tools), ['claude', 'codex', 'grok', 'antigravity']);
+  assert.deepEqual(Object.keys(demo.tools), ['claude', 'codex', 'grok', 'grokbot', 'antigravity']);
   assert.equal(demo.at, NOW);
   assert.equal(demo.tools.claude.limits, null);
   assert.equal(demo.tools.codex.limits.from, 'files');
   assert.equal(demo.tools.grok.limits, null);
-  // Pleni counts no tokens for Antigravity CLI, in the demo too.
+  // Pleni counts no tokens for Grok Bot or Antigravity CLI, in the demo too.
+  assert.equal(demo.tools.grokbot.limits, null);
+  assert.equal(demo.tools.grokbot.counted, false);
+  assert.equal(demo.tools.grokbot.week.total, 0);
   assert.equal(demo.tools.antigravity.limits, null);
   assert.equal(demo.tools.antigravity.counted, false);
   assert.equal(demo.tools.antigravity.week.total, 0);

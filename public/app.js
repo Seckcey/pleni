@@ -19,15 +19,17 @@ const STATUS_WORDS = { needs: 'Needs you', working: 'Working', ready: 'Finished'
 const FILTERS = [['all', 'All'], ['needs', 'Needs you'], ['working', 'Working'], ['ready', 'Finished'], ['error', 'Error'], ['idle', 'Idle'], ['done', 'Done']];
 const FEED_FILTERS = [['all', 'Everything'], ['down', 'Work handed out'], ['up', 'Reports back'], ['error', 'Errors']];
 const EFFORT_WORDS = { minimal: 'minimal effort', low: 'low effort', medium: 'medium effort', high: 'high effort', xhigh: 'extra high effort', max: 'max effort', on: 'thinking on', off: 'thinking off' };
-const PLATFORM_WORDS = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity CLI', relay: 'Mailbox' };
+const PLATFORM_WORDS = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', grokbot: 'Grok Bot', antigravity: 'Antigravity CLI', relay: 'Mailbox' };
 // The tools whose sessions Pleni reads. Each one has a word above and a mark in ICONS.
-const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
+const TOOLS = ['claude', 'codex', 'grok', 'grokbot', 'antigravity'];
 const KIND_WORDS = { person: 'Person', project: 'Project', tool: 'AI tool', session: 'Session', agent: 'Helper agent', reviewer: 'Automatic reviewer', relay: 'Relay' };
 const ENTRY_WORDS = {
   'claude-desktop': 'Claude desktop app',
   'claude-vscode': 'VS Code',
   cli: 'Terminal',
   'sdk-cli': 'Agent SDK',
+  'grok-bot-desktop': 'Grok Bot desktop app',
+  'grok-bot-group': 'Grok Bot group',
   'ephemeral cli': 'Background CLI (--ephemeral)',
   'background cli': 'Background CLI',
   'relay worker': 'The mailbox relay',
@@ -67,6 +69,7 @@ const DEFAULTS = {
     claudeDesktop: { enabled: true, root: null },
     codex: { enabled: true, root: null },
     grok: { enabled: true, root: null },
+    grokbot: { enabled: true, root: null },
     antigravity: { enabled: true, root: null },
     mailbox: { enabled: true, root: null },
   },
@@ -86,8 +89,9 @@ const DEFAULTS = {
 const ICONS = {
   claude: '<path d="M12 3.5v17M4.6 7.75l14.8 8.5M4.6 16.25l14.8-8.5"/>',
   codex: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7.5 10 3 2.5-3 2.5M13 15.5h3.5"/>',
-  // Grok and Antigravity CLI get plain letters, G and A, not their makers' logos.
+  // Grok and Antigravity CLI get plain letters, G and A, not their makers' logos; Grok Bot gets a plain bot head.
   grok: '<path d="M17.75 7.2A7.5 7.5 0 1 0 19.5 12H13"/>',
+  grokbot: '<rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3.5V7M9 12.5h.01M15 12.5h.01M9.5 16h5"/>',
   antigravity: '<path d="M5 20 12 4l7 16M7.6 14h8.8"/>',
   human: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   group: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
@@ -579,7 +583,7 @@ function keyName(key) {
   if (n) return titleOf(n);
   const k = String(key || '');
   if (k === 'you') return personName();
-  const m = /^(claude|codex|grok|antigravity):([0-9a-f]{8})/i.exec(k);
+  const m = /^(claude|codex|grok|grokbot|antigravity):([0-9a-f]{8})/i.exec(k);
   if (m) return `${PLATFORM_WORDS[m[1].toLowerCase()]} session ${m[2]}`;
   if (k.startsWith('path:')) return `agent ${k.slice(5).split('/').filter(Boolean).pop() || ''}`.trim();
   if (k.startsWith('project:')) return k.slice(8);
@@ -1011,13 +1015,13 @@ function popOut(kind) {
 // the words changed, and keeps the scroll place, so reading is never interrupted.
 
 const USAGE_REFRESH_MS = 60000;
-const USAGE_TOOLS = [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity CLI']];
+const USAGE_TOOLS = [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['grokbot', 'Grok Bot'], ['antigravity', 'Antigravity CLI']];
 const USAGE_LIMIT_PAGES = { claude: 'https://claude.ai/settings/usage', codex: 'https://chatgpt.com/codex/settings/usage' };
 // What to type in a tool that saves no plan limits on this computer, to see them there.
 const USAGE_COMMANDS = { claude: '/usage', grok: '/usage', antigravity: '/usage' };
 // Tools whose files that Pleni reads hold no token counts (src/usage.js, counted: false), so their
 // Usage card has no tokens part. The page knows them before the first Usage answer comes.
-const USAGE_UNCOUNTED = new Set(['antigravity']);
+const USAGE_UNCOUNTED = new Set(['grokbot', 'antigravity']);
 const USAGE = { open: false, data: null, error: '', busy: false, timer: 0, run: 0, opener: null, leaving: false };
 
 // 900 -> "900", 1200 -> "1.2k", 250000 -> "250k", 1200000 -> "1.2 million".
@@ -1084,12 +1088,14 @@ function usageLimitsHtml(key, name, t, now) {
     return `<div class="u-limits"><p>Codex saves its limits after each reply. None in the last 7 days.</p>` +
       `<p><a href="${USAGE_LIMIT_PAGES.codex}" id="usage-codex-site" target="_blank" rel="noopener noreferrer">See them on chatgpt.com</a><span class="sr-only"> (opens in a new tab)</span></p></div>`;
   }
-  const type = esc(USAGE_COMMANDS[key] ?? '/usage');
-  // A tool whose files hold no token counts either (Antigravity CLI) says so once, here. Pleni says
-  // only what it found: the tool itself may keep its limits in files that Pleni never opens.
+  const cmd = USAGE_COMMANDS[key];
+  // A tool whose files hold no token counts either (Grok Bot, Antigravity CLI) says so once, here.
+  // Pleni says only what it found: the tool itself may keep its limits in files that Pleni never opens.
   if (t.counted === false) {
-    return `<div class="u-limits"><p>The ${esc(name)} files that Pleni reads hold no token counts or limits, so Pleni cannot show them here. In ${esc(name)}, type ${type} to see how much of each model's limit is left.</p></div>`;
+    const how = cmd ? ` In ${esc(name)}, type ${esc(cmd)} to see how much of each model's limit is left.` : '';
+    return `<div class="u-limits"><p>The ${esc(name)} files that Pleni reads hold no token counts or limits, so Pleni cannot show them here.${how}</p></div>`;
   }
+  const type = esc(cmd ?? '/usage');
   return `<div class="u-limits"><p>${esc(name)} does not save plan limits on this computer. In ${esc(name)}, type ${type}.</p></div>`;
 }
 
@@ -1446,7 +1452,7 @@ function renderNotices() {
   if (newer) out.push(notice(false, 'Pleni was updated.', `It now runs version ${versionText(newer, true)}. Reload this page to use it.`));
   if (S.conn === 'error') out.push(notice(true, 'Cannot reach Pleni.', `${S.connError} The page keeps trying every few seconds.`));
   const src = (S.snap && S.snap.sources) || {};
-  for (const [name, label] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity CLI'], ['mailbox', 'The mailbox']]) {
+  for (const [name, label] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['grokbot', 'Grok Bot'], ['antigravity', 'Antigravity CLI'], ['mailbox', 'The mailbox']]) {
     const s = src[name];
     if (s && s.enabled && s.ok === false) out.push(notice(false, `${label} could not be read.`, s.error || 'Pleni will try again.'));
   }
@@ -1625,17 +1631,18 @@ function welcomeHtml() {
     <img src="/brand/pip-welcome.webp" alt="" width="168" height="168">
     <div>
       <h2>No sessions to show yet</h2>
-      <p>Pleni shows the Claude Code, Codex, Grok and Antigravity CLI sessions on this computer that were active in the last ${esc(plural(hours, 'hour', 'hours'))}, the helpers they start, and the work they hand to each other. It only reads their files. It never changes them, and nothing leaves this computer.</p>
+      <p>Pleni shows the Claude Code, Codex, Grok, Grok Bot and Antigravity CLI sessions on this computer that were active in the last ${esc(plural(hours, 'hour', 'hours'))}, the helpers they start, and the work they hand to each other. It only reads their files. It never changes them, and nothing leaves this computer.</p>
       <h3>Where Pleni looks</h3>
       <ul>
         <li><b>Claude Code:</b> ${where(join(roots.claude, 'projects'), '~/.claude/projects')}, or the folder in <code>CLAUDE_CONFIG_DIR</code>.${state(src.claude)}</li>
         <li><b>Claude desktop app:</b> ${where(roots.claudeDesktop, 'its own settings folder')}, for better session names.</li>
         <li><b>Codex:</b> ${where(join(roots.codex, 'sessions'), '~/.codex/sessions')}, or the folder in <code>CODEX_HOME</code>.${state(src.codex)}</li>
         <li><b>Grok:</b> ${where(join(roots.grok, 'sessions'), '~/.grok/sessions')}, or the folder in <code>GROK_HOME</code>.${state(src.grok)}</li>
+        <li><b>Grok Bot:</b> ${where(join(roots.grokbot, 'sand-client-persistence'), 'the Grok Bot desktop app folder')}.${state(src.grokbot)}</li>
         <li><b>Antigravity CLI:</b> ${where(join(roots.antigravity, 'brain'), '~/.gemini/antigravity-cli/brain')}.${state(src.antigravity)}</li>
         ${mailbox}
       </ul>
-      <p>Start a Claude Code, Codex, Grok or Antigravity CLI session and it shows up here within a few seconds.</p>
+      <p>Start a Claude Code, Codex, Grok, Grok Bot or Antigravity CLI session and it shows up here within a few seconds.</p>
       <h3>Just want to look around?</h3>
       <p>In the Pleni folder, run <code>node bin/pleni.js --demo</code> in a terminal and open the address it prints. The demo uses made-up sessions, so it needs nothing from you.</p>
       <p><a href="#/settings/sources">Change where Pleni looks</a></p>
@@ -7168,7 +7175,7 @@ function squeezedHtml(m) {
 
 // ---- Hide from the map ----
 
-const HIDE_KEY = /^(claude|codex|grok|antigravity):/;
+const HIDE_KEY = /^(claude|codex|grok|grokbot|antigravity):/;
 const hiding = new Set(); // tiles whose Hide is on its way to Pleni
 
 function hideHtml(n) {
@@ -7248,8 +7255,9 @@ function hqNowHtml(n) {
 // A tool whose tokens Pleni cannot count gets the command that shows its limits instead.
 function toolNowHtml(n) {
   const name = esc(titleOf(n));
+  const cmd = USAGE_COMMANDS[n.platform];
   const usage = USAGE_UNCOUNTED.has(n.platform)
-    ? `Pleni cannot count the tokens of ${name}. In ${name}, type ${esc(USAGE_COMMANDS[n.platform] ?? '/usage')} to see how much of each model's limit is left.`
+    ? `Pleni cannot count the tokens of ${name}.${cmd ? ` In ${name}, type ${esc(cmd)} to see how much of each model's limit is left.` : ''}`
     : '<button type="button" class="btn" data-usage>See token use</button>';
   return (
     `<p class="dnow">${name} sessions that don't report to another tile hang under this tile. The AI tools button above the map hides these tiles again.</p>` +
@@ -9534,12 +9542,13 @@ function renderSettingsForm() {
       <div id="models-claude" data-models="claude">${appModelsHtml('claude')}</div>
     </section>`)}
     ${group('sources', 'Which tools Pleni reads, and where their files are.', `
-    <section class="panel" aria-labelledby="s-h-where" data-find="folders paths sources read claude console api credits codex grok antigravity agy desktop"><h2 id="s-h-where">Where Pleni looks</h2>
+    <section class="panel" aria-labelledby="s-h-where" data-find="folders paths sources read claude console api credits codex grok grokbot bot antigravity agy desktop"><h2 id="s-h-where">Where Pleni looks</h2>
       ${sourceRow('claude', 'Claude Code', 'Read Claude Code sessions', 'Leave the folder empty to use CLAUDE_CONFIG_DIR, or the .claude folder in your home folder (labelled Ultra plan).')}
       ${claudeExtraRow()}
       ${sourceRow('claudeDesktop', 'Claude desktop app', 'Read session names from the Claude desktop app', 'Gives desktop sessions the names you see in the app.')}
       ${sourceRow('codex', 'Codex', 'Read Codex threads', 'Leave the folder empty to use CODEX_HOME, or the .codex folder in your home folder.')}
       ${sourceRow('grok', 'Grok', 'Read Grok sessions', "Pleni reads Grok's session logs in this folder.")}
+      ${sourceRow('grokbot', 'Grok Bot', 'Read Grok Bot sessions', 'Leave the folder empty to use the Grok Bot desktop app folder. Pleni reads only its cached bot list and recent chat copies in sand-client-persistence, never your login or secret files.')}
       ${sourceRow('antigravity', 'Antigravity CLI', 'Read Antigravity CLI sessions', 'Leave the folder empty to use .gemini/antigravity-cli in your home folder. Pleni reads the chat logs in its brain folder, two small lists in its cache folder and its prompt history, never your login or settings.')}
     </section>
     <section class="panel" aria-labelledby="s-h-github" data-find="github gh pull requests checks reviews merge internet network live status"><h2 id="s-h-github">GitHub</h2>

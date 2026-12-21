@@ -18,6 +18,7 @@ const CHILD = 'codex:bbbbbbbb-0000-4000-8000-000000000002';
 const REVIEWER = 'codex:bbbbbbbb-0000-4000-8000-000000000003';
 const OTHER = 'claude:cccccccc-0000-4000-8000-000000000001';
 const GROK = 'grok:dddddddd-0000-4000-8000-000000000001';
+const GROKBOT = 'grokbot:ffffffff-0000-4000-8000-000000000001';
 const AGY = 'antigravity:eeeeeeee-0000-4000-8000-000000000001';
 const AGY_HELPER = 'antigravity:eeeeeeee-0000-4000-8000-000000000002';
 
@@ -52,13 +53,14 @@ function session(key, extra = {}) {
   };
 }
 
-function snap({ settings = {}, claude = [], codex = [], grok = null, antigravity = null, mailbox = null, now = NOW, dismissed = null } = {}) {
+function snap({ settings = {}, claude = [], codex = [], grok = null, grokbot = null, antigravity = null, mailbox = null, now = NOW, dismissed = null } = {}) {
   return buildSnapshot({
     now,
     settings: cleanSettings({ groupBy: 'project', ...settings }),
     claude: { ok: true, error: null, root: '/home/ada/.claude', sessions: claude },
     codex: { ok: true, error: null, root: '/home/ada/.codex', sessions: codex },
     ...(grok ? { grok: { ok: true, error: null, root: '/home/ada/.grok', sessions: grok } } : {}),
+    ...(grokbot ? { grokbot: { ok: true, error: null, root: '/home/ada/.config/Grok Bot', sessions: grokbot } } : {}),
     ...(antigravity ? { antigravity: { ok: true, error: null, root: '/home/ada/.gemini/antigravity-cli', sessions: antigravity } } : {}),
     mailbox,
     dismissed,
@@ -1591,7 +1593,7 @@ test('inFolder tidies ".." in a typed folder, but never climbs above a drive', (
 
 // ---- AI tool tiles (settings.toolTiles) ----
 
-function toolSnap({ settings = {}, claude = [], codex = [], grok, antigravity, mailbox = null } = {}) {
+function toolSnap({ settings = {}, claude = [], codex = [], grok, grokbot, antigravity, mailbox = null } = {}) {
   const found = (root, sessions) => (sessions === null ? null : { ok: true, error: null, root, sessions });
   return buildSnapshot({
     now: NOW,
@@ -1599,6 +1601,7 @@ function toolSnap({ settings = {}, claude = [], codex = [], grok, antigravity, m
     claude: found('/home/ada/.claude', claude),
     codex: found('/home/ada/.codex', codex),
     grok,
+    grokbot,
     antigravity,
     mailbox,
   });
@@ -1609,6 +1612,12 @@ test('AI tool tiles: each tool that is on and found has a tile under you, with i
     ...cast(),
     settings: { groupBy: 'project' },
     grok: { ok: true, error: null, root: '/home/ada/.grok', sessions: [session(GROK, { title: 'Docs pass', model: 'grok-4.7' })] },
+    grokbot: {
+      ok: true,
+      error: null,
+      root: '/home/ada/.config/Grok Bot',
+      sessions: [session(GROKBOT, { title: 'Release helper', cwd: null, model: null, entrypoint: 'grok-bot-desktop' })],
+    },
     // Antigravity CLI names no model, and its helper is a conversation of its own.
     antigravity: {
       ok: true,
@@ -1627,10 +1636,15 @@ test('AI tool tiles: each tool that is on and found has a tile under you, with i
     ['tool:claude', 'Claude Code', 'claude', 'you', '4 sessions'],
     ['tool:codex', 'Codex', 'codex', 'you', '2 sessions'],
     ['tool:grok', 'Grok', 'grok', 'you', '1 session'],
+    ['tool:grokbot', 'Grok Bot', 'grokbot', 'you', '1 session'],
   ]);
   assert.equal(node(s, GROK).parent, 'tool:grok');
   assert.equal(node(s, GROK).modelLabel, 'Grok 4.7');
   assert.deepEqual(s.sources.grok, { enabled: true, ok: true, error: null, count: 1 });
+  assert.equal(node(s, GROKBOT).parent, 'tool:grokbot');
+  assert.equal(node(s, GROKBOT).platform, 'grokbot');
+  assert.equal(node(s, GROKBOT).modelLabel, null);
+  assert.deepEqual(s.sources.grokbot, { enabled: true, ok: true, error: null, count: 1 });
   assert.equal(node(s, AGY).parent, 'tool:antigravity');
   assert.equal(node(s, AGY).platform, 'antigravity');
   assert.equal(node(s, AGY).modelLabel, null);

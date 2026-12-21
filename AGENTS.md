@@ -1,6 +1,6 @@
 # Pleni — notes for AI coding agents
 
-Pleni (Plenipo Browser) shows Claude Code, Codex, Grok and Antigravity CLI sessions live in a
+Pleni (Plenipo Browser) shows Claude Code, Codex, Grok, Grok Bot and Antigravity CLI sessions live in a
 browser, and runs a built-in mailbox relay for them from its own `mailboxes/` folder. It is a public
 repository. [`docs/architecture.md`](docs/architecture.md) is the spec: read it before you change
 code, and follow its names, shapes, and file paths.
@@ -101,6 +101,9 @@ code, and follow its names, shapes, and file paths.
   `cache/last_conversations.json` and `history.jsonl`; never a login, `settings.json`, or a `.db`
   or `-wal` file. If none of those files names a session's folder, the folder in that session's
   tool-call paths is used instead. If one folder is moved, Pleni looks for the other beside it.
+  Grok Bot (`src/sources/grokbot.js`) is read-only too: Pleni opens only the active account marker,
+  roster, and chat replica `.blob` files inside `sand-client-persistence/`, never
+  `sand-secrets.json`, cookies, or login files.
 - **Who may open it.** Pleni listens on `127.0.0.1`. Only when Wi-Fi access is turned on
   (`remote.lan`), and only while a password is set, does it also listen on the home-network
   addresses of this computer that the person chose (`src/lan.js`: 10.x, 172.16-31.x and

@@ -33,6 +33,7 @@ const LOGIN = 'claude:9e8d7c6b-5a49-4382-a1b0-c9d8e7f6a5b4';
 const OFFLINE = 'codex:019a3e10-2f77-7c54-b15a-9e5162738495';
 const TILES = 'claude:3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f';
 const RATES = 'grok:01a13b20-5c6d-7e8f-9a0b-1c2d3e4f5a6b';
+const RELEASE_BOT = 'grokbot:01a13b20-5c6d-7e8f-9a0b-1c2d3e4f5b7c';
 // An Antigravity CLI helper is a conversation of its own, with an id of its own.
 const CHECKOUT = 'antigravity:5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f';
 const SLOW_QUERIES = 'antigravity:6d7e8f9a-0b1c-4d2e-9f3a-4b5c6d7e8f90';
@@ -40,8 +41,8 @@ const FIELD_LEAD = 'claude:6e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b';
 const DOWNLOADS = 'claude:7f2a3b4c-5d6e-4f70-8a9b-0c1d2e3f4a5c';
 // Made-up GitHub repositories for the Pull requests view.
 const GITHUB = { billing: 'example/billing-service', field: 'example/field-app' };
-const TOOLS = ['claude', 'codex', 'grok', 'antigravity'];
-const ROOTS = { claude: '.claude', codex: '.codex', grok: '.grok', antigravity: '.gemini/antigravity-cli' };
+const TOOLS = ['claude', 'codex', 'grok', 'grokbot', 'antigravity'];
+const ROOTS = { claude: '.claude', codex: '.codex', grok: '.grok', grokbot: '.config/Grok Bot', antigravity: '.gemini/antigravity-cli' };
 
 // The planner is HQ's orchestrator; the coordinator runs the Billing service project mailbox.
 export const DEMO_KEYS = Object.freeze({ planner: PLANNER, coordinator: COORDINATOR, fieldCoordinator: FIELD_LEAD });
@@ -154,6 +155,13 @@ const CAST = [
     model: 'grok-4.7', effort: 'high', status: 'ready', start: 35, end: 3,
     prompt: 'Find the sales tax changes coming next year in our three states.',
     last: 'Two of the three states change their rates next year. My notes are in docs/tax-rates.md.',
+  },
+  // Grok Bot runs on cloud boxes, so it has no local folder, model name, or branch.
+  {
+    key: RELEASE_BOT, kind: 'session', title: 'Release helper bot', cwd: null, branch: null, entrypoint: 'grok-bot-desktop',
+    model: null, effort: null, status: 'ready', start: 50, end: 5,
+    prompt: 'Check the release notes and keep track of open follow-ups.',
+    last: 'Release checklist is up to date. Two follow-ups are ready for review.',
   },
   // Antigravity CLI names no model and no branch in its files.
   {
@@ -368,7 +376,7 @@ export function demoClaudeModels() {
 
 // What GET /api/usage gives in the demo, in the same shape as createUsage().read() in src/usage.js:
 // made-up token counts for the last 7 days, limits for Codex (from its files), and none for
-// Claude Code, Grok and Antigravity CLI, which counts no tokens either. The same time always gives
+// Claude Code, Grok, Grok Bot and Antigravity CLI, which count no tokens either. The same time always gives
 // the same numbers.
 export function demoUsage(now = Date.now()) {
   const win = lastDays(now);
@@ -377,6 +385,7 @@ export function demoUsage(now = Date.now()) {
     claude: [[310, 120, 5200, 410], [280, 96, 4100, 380], [0, 0, 0, 0], [0, 0, 0, 0], [350, 140, 6100, 450], [420, 170, 7300, 520], [190, 82, 3300, 260]],
     codex: [[150, 60, 900, 0], [220, 80, 1400, 0], [180, 70, 1100, 0], [0, 0, 0, 0], [260, 95, 1700, 0], [310, 120, 2100, 0], [140, 52, 800, 0]],
     grok: [[80, 30, 200, 20], [0, 0, 0, 0], [95, 38, 260, 24], [60, 22, 150, 12], [0, 0, 0, 0], [110, 44, 310, 30], [45, 18, 120, 9]],
+    grokbot: Array.from({ length: 7 }, () => [0, 0, 0, 0]),
     antigravity: Array.from({ length: 7 }, () => [0, 0, 0, 0]),
   };
   const tool = (name, limits, counted = true) => {
@@ -415,6 +424,7 @@ export function demoUsage(now = Date.now()) {
         ],
       }),
       grok: tool('grok', null),
+      grokbot: tool('grokbot', null, false),
       antigravity: tool('antigravity', null, false),
     },
   };
@@ -556,7 +566,7 @@ function session(member, clock, handoffs) {
 
 // The made-up repositories the sessions work in; HQ's folders are no repository.
 function githubOf(cwd) {
-  if (cwd.startsWith(HQ)) return null;
+  if (!cwd || cwd.startsWith(HQ)) return null;
   return GITHUB[cwd.startsWith(FIELD) || cwd.includes('field-app') ? 'field' : 'billing'];
 }
 
