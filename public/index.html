@@ -129,20 +129,25 @@
       </div>
       <div class="view-tools">
         <button type="button" class="btn btn-ic" data-usage title="Your token use and plan limits"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 20V11M12 20V5M19 20v-6"/></svg>Usage</button>
-        <button type="button" class="btn btn-ic" data-popout="list" title="Open the list in a window of its own"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>Pop out</button>
+        <button type="button" class="btn btn-ic wide-only" data-popout="list" title="Open the list in a window of its own"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>Pop out</button>
       </div>
     </div>
     <div class="attention" id="list-attention"></div>
-    <div class="chips" id="list-filters" role="group" aria-label="Show sessions that are"></div>
+    <div class="page-tools" id="list-tools">
+      <div class="chips" id="list-filters" role="group" aria-label="Show sessions that are"></div>
+      <label class="page-find"><span class="sr-only">Filter the list</span><input type="search" id="list-search" placeholder="Filter the list" autocomplete="off" spellcheck="false" aria-keyshortcuts="/"></label>
+    </div>
     <div id="list-body"></div>
   </section>
 
   <section class="view" id="view-projects" aria-labelledby="projects-title" hidden>
+    <p class="pback" id="projects-back" hidden><a href="#/projects">All projects</a></p>
     <div class="view-head">
       <div>
         <h1 id="projects-title" tabindex="-1">Projects</h1>
         <p class="meta" id="projects-meta"></p>
       </div>
+      <div class="view-actions" id="projects-actions"></div>
     </div>
     <div id="projects-msg" role="status"></div>
     <div id="projects-form"></div>
@@ -156,7 +161,10 @@
         <p class="meta">Hand-offs between your sessions, newest first.</p>
       </div>
     </div>
-    <div class="chips" id="feed-filters" role="group" aria-label="Show"></div>
+    <div class="page-tools">
+      <div class="chips" id="feed-filters" role="group" aria-label="Show"></div>
+      <label class="page-find"><span class="sr-only">Filter the activity</span><input type="search" id="feed-search" placeholder="Filter by name or words" autocomplete="off" spellcheck="false" aria-keyshortcuts="/"></label>
+    </div>
     <div id="feed"></div>
   </section>
 
@@ -187,8 +195,7 @@
     <div class="view-head">
       <div>
         <h1 id="settings-title" tabindex="-1">Settings</h1>
-        <p class="meta">These settings change what Pleni shows and how the relay runs. They never change your sessions.</p>
-        <p class="meta" id="settings-version"></p>
+        <p class="meta">These settings change what Pleni shows and how the relay runs. They never change your sessions.<span id="settings-version"></span></p>
       </div>
     </div>
     <div id="settings"><p class="empty">Loading settings…</p></div>

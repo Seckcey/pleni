@@ -148,6 +148,8 @@ const S = {
   layout: null,
   dragUntil: 0,
   listFilter: 'all',
+  listQuery: '',
+  feedQuery: '',
   feedFilter: 'all',
   feedLimit: FEED_PAGE,
   drawer: null,
@@ -775,13 +777,11 @@ function hasSessions() {
   return !!S.index && S.index.nodes.some(isSession);
 }
 
-function countsLine() {
-  const c = (S.snap && S.snap.counts) || {};
-  const parts = [plural(c.total || 0, 'session', 'sessions'), `${c.working || 0} working`, needYou(c.needs)];
-  if (c.error) parts.push(plural(c.error, 'error', 'errors'));
+// Under the List's heading. Its filters already say how many are working, finished and so on.
+function listMeta() {
+  const total = num(S.snap && S.snap.counts && S.snap.counts.total);
   const hidden = S.snap && Array.isArray(S.snap.hiddenSessions) ? S.snap.hiddenSessions.length : 0;
-  if (hidden) parts.push(`${hidden} hidden (Settings, Team)`);
-  return parts.join(' · ');
+  return `${plural(total, 'session', 'sessions')}, and who started each one.${hidden ? ` ${hidden} more ${hidden === 1 ? 'is' : 'are'} hidden (Settings, then Team).` : ''}`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -968,13 +968,21 @@ function viewFromHash() {
   return VIEWS.includes(v) ? v : 'map';
 }
 
+// On a phone the page links scroll sideways: the open page's link comes into sight.
+function showPageLink() {
+  const link = $('.views a[aria-current="page"]');
+  const bar = link && link.closest('.views');
+  if (bar && bar.scrollWidth > bar.clientWidth) bar.scrollLeft = link.offsetLeft - (bar.clientWidth - link.offsetWidth) / 2;
+}
+
 function setView(v, focus) {
   S.view = v;
   for (const id of VIEWS) $(`#view-${id}`).hidden = id !== v;
   for (const a of $$('.views a[data-view]')) {
-    if (a.dataset.view === v) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
+    if (a.dataset.view !== v) a.removeAttribute('aria-current');
+    else a.setAttribute('aria-current', 'page');
   }
+  showPageLink();
   document.body.dataset.view = v;
   if (v === 'map') refitSoon();
   else hidePeek();
@@ -1371,9 +1379,9 @@ fullDisplayQuery.addEventListener('change', (ev) => {
 let slashShortcutAt = 0;
 document.addEventListener('keydown', (ev) => {
   const typing = ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA' || ev.target.tagName === 'SELECT' || ev.target.isContentEditable);
-  // Press / on the Map view to focus the map search box.
-  if (ev.key === '/' && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !typing && S.view === 'map' && singleKeys() && !$('dialog[open]')) {
-    const box = $('#map-search');
+  // Press / to go to the page's filter box.
+  if (ev.key === '/' && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !typing && singleKeys() && !$('dialog[open]')) {
+    const box = $(`#view-${S.view} input[aria-keyshortcuts="/"]`);
     if (box && box.offsetParent !== null) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1421,8 +1429,10 @@ function render() {
   renderNotices();
   renderVersion();
   renderSignIn();
+  const links = $$('.views li:not([hidden])').length;
   $('#nav-tasks').hidden = watchOnlyOn() || !(S.snap && (Array.isArray(S.snap.tasks) || canDispatchTask()));
   $('#nav-pulls').hidden = !repoGroups().length && !(S.snap && Array.isArray(S.snap.projects) && S.snap.projects.length > 0);
+  if (links !== $$('.views li:not([hidden])').length) showPageLink();
   const asking = attentionItems().length;
   document.title = `${asking ? `(${asking}) ` : ''}${pageName()} · Pleni`;
   if (S.view === 'map') renderMap();
@@ -1496,7 +1506,7 @@ function renderVersion() {
   const el = $('#brand-version');
   setText(el, S.about ? S.about.version : '');
   if (S.about) el.title = `Pleni ${versionText(S.about, true)}`;
-  setText($('#settings-version'), S.about ? `This is Pleni ${versionText(S.about, true)}.` : '');
+  setText($('#settings-version'), S.about ? ` This is Pleni ${versionText(S.about, true)}.` : '');
 }
 
 function updatedTo() {
@@ -1636,22 +1646,11 @@ function attentionItems() {
   return (S.snap && Array.isArray(S.snap.attention) ? S.snap.attention : []).filter((a) => a && a.key);
 }
 
-// Each notice opens its session (or the Tasks view). Its × sits beside it, not inside it, so
-// dismissing a notice never opens it.
-function attentionHtml() {
-  const list = attentionItems();
-  if (!list.length) return '';
-  const items = list.slice(0, 6).map((a) => {
-    const kind = ATTN_WORDS[a.kind] || cap(a.kind) || 'Needs a look';
-    const text = a.text || keyName(a.key);
-    const inner = `<span class="k">${esc(kind)}</span><span class="v">${esc(text)}</span>`;
-    let main = `<span class="attn-go">${inner}</span>`;
-    if (S.index.byKey.has(a.key)) main = `<button type="button" class="attn-go" data-node="${esc(a.key)}">${inner}</button>`;
-    else if (String(a.key).startsWith('task:')) main = `<a class="attn-go" href="#/tasks">${inner}</a>`;
-    return `<div class="attn k-${safeClass(a.kind)}">${main}${a.kind === 'ask' ? '' : dismissHtml(a, text)}</div>`;
-  });
-  if (list.length > 6) items.push(`<div class="attn more"><span class="v">and ${list.length - 6} more</span></div>`);
-  return `<h2 class="sr-only">Needs you</h2>${items.join('')}`;
+// What needs you, above the List: the same cards as beside the map, in a row.
+function pageNeedsHtml() {
+  const needs = attentionItems();
+  if (!needs.length) return '';
+  return `<h2>Needs you <span class="count">${needs.length}</span></h2>${needsHtml(needs, boardNarrow() ? 2 : 3)}`;
 }
 
 // The × that hides a notice. A notice without an id (from an older Pleni) cannot be dismissed.
@@ -1839,17 +1838,6 @@ function mapDensityNow() {
 
 function mapSize() {
   return mapDensityNow() === 'compact' || S.fv.small ? FL_COMPACT : FL_DETAILED;
-}
-
-// Every node in map order: each boss, then everyone under it.
-function mapOrder(ix) {
-  const out = [];
-  const visit = (n) => {
-    out.push(n);
-    for (const k of ix.kids.get(n.key) || []) visit(k);
-  };
-  ix.roots.forEach(visit);
-  return out;
 }
 
 // Orthogonal line with softened corners.
@@ -2478,14 +2466,19 @@ function showPeek(key) {
   box.style.top = `${f1(Math.max(8, Math.min(innerHeight - h - 8, y)))}px`;
 }
 
+// '1' once the person hid the guide, 'show' once they asked for it back. Until then it shows by
+// itself, and goes away when there is a project and a first task: Pleni is set up by then.
 const GUIDE_KEY = 'pleni.guide.dismissed';
 
 function guideDismissed() {
-  return readStore(GUIDE_KEY) === '1';
+  const saved = readStore(GUIDE_KEY);
+  if (saved === '1' || saved === 'show') return saved === '1';
+  const steps = setupSteps('');
+  return !S.snap || (steps[0].done && steps[2].done);
 }
 
 function setGuideDismissed(hide) {
-  writeStore(GUIDE_KEY, hide ? '1' : null);
+  writeStore(GUIDE_KEY, hide ? '1' : 'show');
   render();
   if (S.view === 'settings' && S.set) renderSettingsForm();
 }
@@ -2561,7 +2554,7 @@ function watchOnlyOn() {
 // ---- the updates panel ----
 // Beside the map on a wide screen, around it on a narrow one: who needs you, then the newest
 // hand-offs. Who is working is not listed again: that is what the tiles are for.
-const LIVE_FEED = 40;
+const feedLimit = () => (boardNarrow() ? 8 : 40);
 
 // Until the person chooses, a screen wide enough for both shows it.
 const liveOpen = () => S.streamOpen ?? innerWidth >= LIVE_WIDE;
@@ -2633,17 +2626,18 @@ function feedRowHtml(ev) {
 // A long list of notices shows its newest ones, and the rest on request.
 const needsLimit = () => (boardNarrow() ? 2 : 6);
 
-function needsHtml(needs) {
+function needsHtml(needs, limit = needsLimit()) {
   if (!needs.length) return '<p class="live-none">Nobody is waiting for you.</p>';
-  const long = needs.length > needsLimit() + 1; // a button for just one more saves nothing
-  const shown = long && !S.allNeeds ? needs.slice(0, needsLimit()) : needs;
+  const long = needs.length > limit + 1; // a button for just one more saves nothing
+  const shown = long && !S.allNeeds ? needs.slice(0, limit) : needs;
   const words = S.allNeeds ? 'Show fewer' : `Show ${needs.length - shown.length} more`;
   return `<ul class="needs">${shown.map(needHtml).join('')}</ul>${long ? `<button type="button" class="btn btn-sm needs-more" data-all-needs aria-expanded="${!!S.allNeeds}">${words}</button>` : ''}`;
 }
 
 function liveHtml() {
   const needs = attentionItems();
-  const feed = feedEvents().slice(0, LIVE_FEED);
+  const all = feedEvents();
+  const feed = all.slice(0, feedLimit());
   return (
     `<div class="live-top"><h2 id="live-title">Updates</h2><button type="button" class="icon-btn bare" data-stream-close aria-label="Close the updates" title="Close (U)">${svgIcon(ICONS.close)}</button></div>` +
     `<div class="live-scroll" id="live-scroll" tabindex="-1">` +
@@ -2653,6 +2647,7 @@ function liveHtml() {
     setupHtml() +
     '<section class="live-feed" aria-labelledby="live-feed-h"><h3 id="live-feed-h">Hand-offs</h3>' +
     (feed.length ? `<ol class="passes">${feed.map(feedRowHtml).join('')}</ol>` : '<p class="live-none">None yet. When a session starts a helper, sends it work or gets a report back, it shows up here.</p>') +
+    (all.length > feed.length ? '<p class="live-more"><a href="#/activity">See older hand-offs in Activity</a></p>' : '') +
     '</section></div>'
   );
 }
@@ -3437,26 +3432,92 @@ function sessionRows(ix) {
   return rows;
 }
 
-function rowHtml(n, depth) {
+// The heading a session goes under in the List: the project it belongs to, or its folder. A worker
+// with no folder of its own goes with the session it reports to.
+function listGroupOf(n, ix) {
+  const ids = Array.isArray(n.projectIds) ? n.projectIds : [];
+  const named = ids.length ? projectList().find((p) => ids.includes(p.id)) : null;
+  if (named) return named.name;
+  const above = (x) => ix.byKey.get(treeParent(x, ix.byKey)) || null;
+  let boss = above(n);
+  for (; boss && !isSession(boss); boss = above(boss)) if (boss.kind === 'project') return titleOf(boss);
+  if (n.project && n.project !== 'Other') return str(n.projectLabel) || n.project;
+  return boss ? listGroupOf(boss, ix) : '';
+}
+
+// Rows in map order, indented under the session they report to when that one shows in the same list.
+function indentRows(rows) {
+  const depths = new Map();
+  return rows.map(({ n }) => {
+    const boss = depths.get(n.parent);
+    const depth = boss === undefined ? 0 : boss + 1;
+    depths.set(n.key, depth);
+    return { n, depth };
+  });
+}
+
+// "3 working, 1 needs you, 2 finished", for some of the rows above.
+function rowCountsHtml(rows) {
+  const tally = {};
+  for (const { n } of rows) {
+    const s = statusOf(n);
+    tally[s] = (tally[s] || 0) + 1;
+  }
+  const parts = [];
+  if (tally.working) parts.push(`<span class="c-working">${tally.working} working</span>`);
+  if (tally.needs) parts.push(`<span class="c-needs">${needYou(tally.needs)}</span>`);
+  if (tally.error) parts.push(`<span class="c-error">${plural(tally.error, 'error', 'errors')}</span>`);
+  for (const s of ['ready', 'done', 'idle']) if (tally[s]) parts.push(`<span>${tally[s]} ${STATUS_WORDS[s].toLowerCase()}</span>`);
+  return parts.join(', ');
+}
+
+const stateHtml = (status) => `<span class="st-${safeClass(status || 'idle')}"><span class="state">${esc(STATUS_WORDS[status] || 'Unknown')}</span></span>`;
+
+// One session in a table. The whole row opens it (see the clicks at the end of this file), and its
+// name is the button for the keyboard.
+function rowHtml(n, depth, group = '') {
   const status = statusOf(n);
   const d = doing(n);
   const from = spawnerInfo(n);
-  const subParts = [rankLine(n)];
-  if (from && !from.direct) subParts.push(from.text);
-  const rowModel = isExtraClaude(n) ? [modelText(n), sessionTokensShort(n)].filter(Boolean).join(' · ') : modelText(n);
+  const lab = labOfNode(n);
+  const repo = sessionRepoInfo(n);
+  const same = (x, y) => str(x).toLowerCase().replace(/[^a-z0-9]+/g, '') === str(y).toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const sub = [
+    n.rank ? `<span>${esc(n.rank)}</span>` : '',
+    from && !from.direct ? `<span class="row-from" title="${esc(from.tip)}">${esc(from.text)}</span>` : '',
+    isExtraClaude(n) ? `<span class="row-acct">${esc(n.accountLabel || 'Console (API credits)')}</span>` : '',
+    repo && !same(repo.short, group) ? `<span title="${esc(repo.full)}">${esc(repo.short)}</span>` : '',
+    repo && repo.branch ? `<span class="row-branch">${esc(repo.branch)}</span>` : '',
+  ];
+  const tokens = isExtraClaude(n) ? sessionTokensShort(n) : '';
+  const model = n.modelLabel || prettyModel(n.model) || '';
+  const effort = EFFORT_WORDS[n.effort] || (n.effort ? `${n.effort} effort` : '');
   return (
-    `<tr class="${status ? `st-${status}` : ''}">` +
-    `<td><div class="who" style="--depth:${depth}">${markHtml(n, 'small')}<span class="tx">` +
+    `<tr class="row${lab ? ` pf-${safeClass(lab)}` : ''}${status ? ` st-${status}` : ''}" data-row="${esc(n.key)}">` +
+    `<td class="c-who"><div class="who" style="--depth:${Math.min(depth, 6)}">${markHtml(n, 'small')}<span class="tx">` +
     `<button type="button" class="open" data-node="${esc(n.key)}">${esc(titleOf(n))}</button>` +
-    `<span class="sub">${esc(subParts.filter(Boolean).join(' · '))}</span></span></div></td>` +
-    `<td><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span></td>` +
-    `<td class="doing">${d ? `<span class="quiet">${esc(d.label)}:</span> ${doingHtml(d)}` : ''}</td>` +
-    `<td class="model">${esc(rowModel)}</td>` +
-    `<td class="when">${agoHtml(n.lastAt)}</td></tr>`
+    `<span class="sub"><span class="sr-only">${esc(PLATFORM_WORDS[n.platform] || '')}</span>${sub.join('')}</span></span></div></td>` +
+    `<td class="c-state"><span class="state">${esc(STATUS_WORDS[status] || 'Unknown')}</span>${elapsedBadgeHtml(n)}</td>` +
+    `<td class="c-doing">${d ? `<span class="sr-only">${esc(d.label)}: </span><span class="row-doing">${doingHtml(d)}</span>` : ''}</td>` +
+    `<td class="c-model" title="${esc(modelText(n))}">${esc(model)}${effort || tokens ? `<span class="sub">${esc([effort, tokens].filter(Boolean).join(', '))}</span>` : ''}</td>` +
+    `<td class="c-when">${agoShortHtml(n.lastAt)}</td></tr>`
   );
 }
 
-const LIST_HEAD = '<thead><tr><th scope="col">Session</th><th scope="col">Status</th><th scope="col">Doing now or last said</th><th scope="col">Model</th><th scope="col">Last active</th></tr></thead>';
+const LIST_HEAD = '<thead><tr><th scope="col" class="c-who">Session</th><th scope="col" class="c-state">Status</th><th scope="col" class="c-doing">Doing now, or said last</th><th scope="col" class="c-model">Model</th><th scope="col" class="c-when">Active</th></tr></thead>';
+
+// The row of the session whose side panel is open.
+function markOpenRow() {
+  const key = S.drawer ? S.drawer.key : null;
+  for (const tr of $$('tr[data-row]')) tr.classList.toggle('is-open', tr.dataset.row === key);
+}
+
+function setListQuery(value) {
+  S.listQuery = String(value || '');
+  const input = $('#list-search');
+  if (input.value !== S.listQuery) input.value = S.listQuery;
+  renderList();
+}
 
 function renderList() {
   if (!S.snap) {
@@ -3464,14 +3525,15 @@ function renderList() {
     return;
   }
   const ix = S.index;
-  setText($('#list-meta'), countsLine());
-  setHtml($('#list-attention'), attentionHtml());
+  setText($('#list-meta'), hasSessions() ? listMeta() : '');
+  setHtml($('#list-attention'), pageNeedsHtml());
+  $('#list-tools').hidden = !hasSessions();
   if (!hasSessions()) {
-    setHtml($('#list-filters'), '');
     setHtml($('#list-body'), welcomeHtml());
     return;
   }
-  const rows = sessionRows(ix);
+  const q = S.listQuery.trim().toLowerCase();
+  const rows = sessionRows(ix).filter((r) => !q || matchesMapQuery(r.n, q));
   const tally = { all: rows.length };
   for (const r of rows) tally[statusOf(r.n)] = (tally[statusOf(r.n)] || 0) + 1;
   setHtml(
@@ -3481,24 +3543,28 @@ function renderList() {
         `<button type="button" class="chip" data-list-filter="${key}" aria-pressed="${S.listFilter === key}">${esc(label)} <span class="n">${tally[key] || 0}</span></button>`,
     ).join(''),
   );
-  const filtered = S.listFilter !== 'all';
-  const shown = filtered ? rows.filter((r) => statusOf(r.n) === S.listFilter) : rows;
+  const shown = S.listFilter === 'all' ? rows : rows.filter((r) => statusOf(r.n) === S.listFilter);
   if (!shown.length) {
-    setHtml($('#list-body'), '<p class="empty">No sessions match this filter right now.</p>');
+    const all = S.listFilter === 'all' ? '' : `${FILTERS.find((f) => f[0] === S.listFilter)[1].toLowerCase()} `;
+    setHtml(
+      $('#list-body'),
+      `<p class="empty">${esc(q ? `No ${all}sessions match “${S.listQuery.trim()}”.` : `No sessions are ${STATUS_WORDS[S.listFilter] === 'Needs you' ? 'waiting for you' : (STATUS_WORDS[S.listFilter] || '').toLowerCase()} right now.`)} ` +
+        '<button type="button" class="btn btn-sm" data-list-reset>Show all sessions</button></p>',
+    );
     return;
   }
   const groups = new Map();
   for (const r of shown) {
-    const name = r.n.project || '';
+    const name = listGroupOf(r.n, ix);
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(r);
   }
-  const names = [...groups.keys()].sort((a, b) => (!a) - (!b) || projectLabel(a).localeCompare(projectLabel(b)));
+  const names = [...groups.keys()].sort((x, y) => (!x) - (!y) || x.localeCompare(y, undefined, { sensitivity: 'base' }));
   const bodies = names.map((name) => {
-    const list = groups.get(name);
+    const list = indentRows(groups.get(name));
     return (
-      `<tbody><tr class="grp"><th scope="rowgroup" colspan="5">${esc(projectLabel(name))}<span class="quiet">${esc(plural(list.length, 'session', 'sessions'))}</span></th></tr>` +
-      list.map((r) => rowHtml(r.n, filtered ? 0 : r.depth)).join('') +
+      `<tbody><tr class="grp"><th scope="rowgroup" colspan="5"><div class="grp-in"><span class="grp-name">${esc(name || 'No project')}</span><span class="grp-counts">${rowCountsHtml(list)}</span></div></th></tr>` +
+      list.map((r) => rowHtml(r.n, r.depth, name)).join('') +
       '</tbody>'
     );
   });
@@ -3508,6 +3574,7 @@ function renderList() {
       LIST_HEAD +
       `${bodies.join('')}</table></div>`,
   );
+  markOpenRow();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3567,37 +3634,21 @@ function projectList() {
   return list.filter((p) => p && typeof p.id === 'string' && PROJECT_ID.test(p.id) && typeof p.name === 'string');
 }
 
-// The List's rows for the sessions working in one project. A row is indented only when the session
-// it reports to is also shown.
+// The List's rows for the sessions working in one project.
 function projectRows(id) {
   if (!S.index) return [];
-  const shown = new Map();
-  const rows = [];
-  for (const r of sessionRows(S.index)) {
-    if (!Array.isArray(r.n.projectIds) || !r.n.projectIds.includes(id)) continue;
-    const parentDepth = shown.get(r.n.parent);
-    const depth = parentDepth === undefined ? 0 : parentDepth + 1;
-    shown.set(r.n.key, depth);
-    rows.push({ n: r.n, depth });
-  }
-  return rows;
+  return indentRows(sessionRows(S.index).filter((r) => Array.isArray(r.n.projectIds) && r.n.projectIds.includes(id)));
 }
 
-function projectCountsHtml(rows) {
-  const c = { working: 0, needs: 0, idle: 0, error: 0 };
-  for (const r of rows) {
-    const s = statusOf(r.n);
-    if (s === 'working') c.working++;
-    else if (s === 'needs') c.needs++;
-    else if (s === 'error') c.error++;
-    else c.idle++;
-  }
-  const parts = [];
-  if (c.working) parts.push(`<span class="c-working">${c.working} working</span>`);
-  if (c.needs) parts.push(`<span class="c-needs">${needYou(c.needs)}</span>`);
-  if (c.idle) parts.push(`<span>${c.idle} idle</span>`);
-  if (c.error) parts.push(`<span class="c-error">${plural(c.error, 'error', 'errors')}</span>`);
-  return parts.join(' · ');
+// A card's sessions that wait for you or work right now, a few at most.
+const CARD_SESSIONS = 4;
+function projectBusyHtml(rows) {
+  const busy = [...rows.filter((r) => statusOf(r.n) === 'needs'), ...rows.filter((r) => statusOf(r.n) === 'working')];
+  if (!busy.length) return '';
+  const shown = busy.slice(0, CARD_SESSIONS);
+  const items = shown.map(({ n }) =>
+    `<li><button type="button" class="pbusy-go" data-node="${esc(n.key)}">${markHtml(n, 'small')}<span class="pbusy-name">${esc(titleOf(n))}</span>${stateHtml(statusOf(n))}</button></li>`);
+  return `<ul class="pbusy">${items.join('')}</ul>${busy.length > shown.length ? `<p class="quiet pmore">and ${busy.length - shown.length} more</p>` : ''}`;
 }
 
 function projectLastAt(rows) {
@@ -3619,18 +3670,11 @@ function projectFolderInfo(p) {
   return { count: list.length, labels: list.map((x) => (x && typeof x.label === 'string' ? x.label : '')).filter(Boolean) };
 }
 
-// A card's links: one for each repository, named by its owner/name.
-function projectRepoHtml(p) {
-  const repos = projectRepos(p);
-  return repos.length ? `<span class="links">${repos.map((r) => githubLink(r.repo, '', r.repo)).join('')}</span>` : '';
-}
-
-// The project page lists every repository, with its short name when it has one.
-function projectReposListHtml(p) {
+// The project's repositories as links, each with its short name when it has one.
+function projectReposHtml(p) {
   const repos = projectRepos(p);
   if (!repos.length) return '';
-  const items = repos.map((r) => `<li>${r.label ? `<span class="plabel">${esc(r.label)}</span> ` : ''}${githubLink(r.repo, '', r.repo)}</li>`);
-  return `<h3 class="phead">${repos.length === 1 ? 'GitHub repository' : 'GitHub repositories'}</h3><ul class="prepos">${items.join('')}</ul>`;
+  return `<span class="links">${repos.map((r) => `<span>${r.label ? `<span class="quiet">${esc(r.label)}</span> ` : ''}${githubLink(r.repo, '', r.repo)}</span>`).join('')}</span>`;
 }
 
 function projectFoldersHtml(p) {
@@ -3639,17 +3683,15 @@ function projectFoldersHtml(p) {
   const rest = count - labels.length;
   const named = labels.map(esc).join(', ');
   const more = labels.length && rest ? ` and ${plural(rest, 'other', 'others')}` : '';
-  return `<p class="quiet pfolders">${plural(count, 'folder', 'folders')} on this computer${named ? `: ${named}${more}` : ''}</p>`;
+  return `<span class="quiet">${plural(count, 'folder', 'folders')} on this computer${named ? `: ${named}${more}` : ''}</span>`;
 }
 
 function noSessionsText(p) {
   return projectFolderInfo(p).count > 1 ? 'No sessions in these folders right now.' : 'No sessions in this folder right now.';
 }
 
-function projectSummaryHtml(p, rows) {
-  if (!rows.length) return `<p class="pcounts quiet">${esc(noSessionsText(p))}</p>`;
-  const at = projectLastAt(rows);
-  return `<p class="pcounts">${projectCountsHtml(rows)}</p>${at ? `<p class="quiet plast">Last active ${agoHtml(at)}</p>` : ''}`;
+function projectSummaryHtml(p, rows = projectRows(p.id)) {
+  return `<span class="pcounts">${rows.length ? rowCountsHtml(rows) : esc(noSessionsText(p))}</span>`;
 }
 
 function renderProjects() {
@@ -3661,22 +3703,39 @@ function renderProjects() {
   paintProjectForm();
   setHtml($('#projects-msg'), st.msg ? `<p class="saved ${esc(st.msg.kind)}">${esc(st.msg.text)}</p>` : '');
   const body = $('#projects-body');
+  const list = projectList();
+  const project = route.id === null ? null : list.find((p) => p.id === route.id);
+  // One project has the page to itself: its name is the heading, with the way back above it.
+  $('#projects-back').hidden = route.id === null;
+  setText($('#projects-title'), project ? project.name : 'Projects');
+  setHtml($('#projects-actions'), S.snap ? projectButtonsHtml(route, project) : '');
   if (!S.snap) {
-    setText($('#projects-meta'), '');
+    setHtml($('#projects-meta'), '');
     setHtml(body, '<p class="empty">Reading your projects…</p>');
     focusProjectPart();
     return;
   }
-  const list = projectList();
-  const project = route.id === null ? null : list.find((p) => p.id === route.id);
   if (route.id !== null) {
-    setText($('#projects-meta'), project ? plural(projectRows(project.id).length, 'session', 'sessions') : '');
-    setHtml(body, project ? oneProjectHtml(project) : goneProjectHtml());
+    setHtml($('#projects-meta'), project ? projectSummaryHtml(project) : '');
+    setHtml(body, project ? oneProjectHtml(project) : '<p class="empty">This project is gone. It may have been deleted.</p>');
+    markOpenRow();
   } else {
-    setText($('#projects-meta'), list.length ? plural(list.length, 'project', 'projects') : '');
+    setHtml($('#projects-meta'), list.length ? 'Who is busy in each one right now.' : '');
     setHtml(body, allProjectsHtml(list));
   }
   focusProjectPart();
+}
+
+// New project, or Edit and Delete, beside the page's heading.
+function projectButtonsHtml(route, project) {
+  if (!canChangeProjects()) return '';
+  if (route.id === null) return '<button type="button" class="btn primary" id="proj-new" data-proj="new">New project</button>';
+  if (!project) return '';
+  const id = esc(project.id);
+  return (
+    `<button type="button" class="btn" id="proj-edit" data-proj="edit" data-id="${id}">Edit</button>` +
+    `<button type="button" class="btn" id="proj-delete" data-proj="delete" data-id="${id}"${S.proj.confirm === project.id ? ' hidden' : ''}>Delete</button>`
+  );
 }
 
 // After the form opens or closes, focus goes where the person was working.
@@ -3689,49 +3748,34 @@ function focusProjectPart() {
   target.focus();
 }
 
-function newProjectButton() {
-  return canChangeProjects() ? '<p class="pbar"><button type="button" class="btn primary" id="proj-new" data-proj="new">New project</button></p>' : '';
-}
-
 function allProjectsHtml(list) {
   const here = projectsNoteHtml();
   if (!list.length) {
-    return `<p class="empty">No projects yet. A project groups the sessions that work in its folders, such as the apps of one product, and can list its GitHub repositories.</p>${newProjectButton()}${here}`;
+    return `<p class="empty">No projects yet. A project groups the sessions that work in its folders, such as the apps of one product, and can list its GitHub repositories.</p>${here}`;
   }
   const cards = list.map((p) => {
     const rows = projectRows(p.id);
+    const at = projectLastAt(rows);
     return (
-      `<li class="project"><div class="repo-head"><h2><a href="#/projects/${esc(p.id)}">${esc(p.name)}</a></h2>${projectRepoHtml(p)}</div>` +
-      `${projectSummaryHtml(p, rows)}</li>`
+      `<li class="project"><h2><a href="#/projects/${esc(p.id)}">${esc(p.name)}</a></h2>${projectSummaryHtml(p, rows)}${projectBusyHtml(rows)}` +
+      `<div class="pfoot">${projectReposHtml(p)}${at ? `<span class="quiet">Active ${agoHtml(at)}</span>` : ''}</div></li>`
     );
   });
-  return `${newProjectButton()}<ul class="projects">${cards.join('')}</ul>${here}`;
-}
-
-function goneProjectHtml() {
-  return '<p class="empty">This project is gone. It may have been deleted.</p><p><a href="#/projects">All projects</a></p>';
+  return `<ul class="projects">${cards.join('')}</ul>${here}`;
 }
 
 function oneProjectHtml(p) {
   const rows = projectRows(p.id);
-  const ask = S.proj.confirm === p.id;
-  const buttons = canChangeProjects()
-    ? `<div class="pbar"><button type="button" class="btn" id="proj-edit" data-proj="edit" data-id="${esc(p.id)}">Edit</button>` +
-      `<button type="button" class="btn" id="proj-delete" data-proj="delete" data-id="${esc(p.id)}"${ask ? ' hidden' : ''}>Delete</button></div>`
-    : projectsNoteHtml();
-  const confirm = ask
+  const confirm = S.proj.confirm === p.id
     ? '<div class="panel pconfirm" role="group" aria-labelledby="pc-ask"><p id="pc-ask">Delete this project? Pleni only forgets it. No files or sessions change.</p>' +
       `<div class="pbar"><button type="button" class="btn" id="pc-yes" data-proj="delete-yes" data-id="${esc(p.id)}">Delete</button>` +
       '<button type="button" class="btn" id="pc-keep" data-proj="delete-no">Keep it</button></div></div>'
     : '';
   const table = rows.length
-    ? `<div class="table-wrap"><table class="list"><caption class="sr-only">Sessions working in ${esc(p.name)}</caption>${LIST_HEAD}<tbody>${rows.map((r) => rowHtml(r.n, r.depth)).join('')}</tbody></table></div>`
+    ? `<div class="table-wrap"><table class="list"><caption class="sr-only">Sessions working in ${esc(p.name)}</caption>${LIST_HEAD}<tbody>${rows.map((r) => rowHtml(r.n, r.depth, p.name)).join('')}</tbody></table></div>`
     : '';
-  return (
-    '<p class="pback"><a href="#/projects">All projects</a></p>' +
-    `<h2 class="ptitle">${esc(p.name)}</h2>${projectFoldersHtml(p)}${projectReposListHtml(p)}` +
-    `${buttons}${confirm}${rows.length ? `<p class="pcounts">${projectCountsHtml(rows)}</p>` : `<p class="pcounts quiet">${esc(noSessionsText(p))}</p>`}${table}`
-  );
+  const about = [projectFoldersHtml(p), projectReposHtml(p)].join('');
+  return `${about ? `<div class="pabout">${about}</div>` : ''}${confirm}${table}${projectsNoteHtml()}`;
 }
 
 // ---- the form ----
@@ -4607,41 +4651,56 @@ function describeEvent(ev) {
   const ix = S.index;
   let from = ev.from;
   let to = ev.to;
+  const toName = str(ev.toName);
   const fwd = ix.edgeBy.has(`${from}\n${to}`);
   const back = ix.edgeBy.has(`${to}\n${from}`);
   // An event can have no one on its other end, such as a note in a mailbox that no planner reads.
-  const verb = (withTo, alone) => (to || ev.toName ? withTo : alone);
+  const verb = (withTo, alone) => (to || toName ? withTo : alone);
   switch (ev.kind) {
     case 'spawn':
-      return { dir: 'down', from, to, verb: verb('handed work to', 'handed out work') };
+      return { dir: 'down', from, to, toName, verb: verb('handed work to', 'handed out work') };
     case 'message':
-      return { dir: 'down', from, to, verb: verb('sent a message to', 'sent a message') };
+      return { dir: 'down', from, to, toName, verb: verb('sent a message to', 'sent a message') };
     case 'report':
       if (fwd && !back) [from, to] = [to, from];
-      return { dir: 'up', from, to, verb: verb('reported back to', 'reported back') };
+      return { dir: 'up', from, to, toName, verb: verb('reported back to', 'reported back') };
     case 'mailbox':
       return ev.dir === 'up' || (!ev.dir && back && !fwd)
-        ? { dir: 'up', from, to, verb: verb('wrote back through the mailbox to', 'wrote back in the mailbox') }
-        : { dir: 'down', from, to, verb: verb('wrote through the mailbox to', 'wrote in the mailbox') };
+        ? { dir: 'up', from, to, toName, verb: verb('wrote back through the mailbox to', 'wrote back in the mailbox') }
+        : { dir: 'down', from, to, toName, verb: verb('wrote through the mailbox to', 'wrote in the mailbox') };
     case 'wake':
-      return { dir: 'down', from, to, verb: 'woke', toName: str(ev.toName) };
+      return { dir: 'down', from, to, toName, verb: 'woke' };
     case 'error':
-      return { dir: 'error', from, to: null, verb: 'ran into an error' };
+      return { dir: 'error', from, to: null, toName: '', verb: 'ran into an error' };
     default:
-      return { dir: '', from, to, verb: verb('passed something to', 'passed something on') };
+      return { dir: '', from, to, toName, verb: verb('passed something to', 'passed something on') };
   }
 }
 
-function eventHtml(ev) {
-  const d = describeEvent(ev);
-  const arrow = { down: '↓', up: '↑', error: '!' }[d.dir] || '·';
-  const dirWords = { down: 'Work going down.', up: 'Report coming up.', error: 'Error.' }[d.dir] || '';
-  const sentence = `${nameHtml(d.from, d.fromName, true)} ${esc(d.verb)}${d.to || d.toName ? ' ' + nameHtml(d.to, d.toName) : ''}`;
+// A name in the feed, after the mark of its AI tool.
+function markedNameHtml(key, name = '', first = false) {
+  const n = key ? S.index.byKey.get(key) : null;
+  return `<span class="ev-name">${n ? markHtml(n, 'tiny') : ''}${nameHtml(key, name, first)}</span>`;
+}
+
+// `same`: the row above shows the same minute, so this one's time is only read out.
+function eventHtml(ev, d, same) {
+  const arrow = { down: '↓', up: '↑', error: '!' }[d.dir] || '';
+  const dirWords = { down: 'Work going down. ', up: 'Report coming up. ', error: 'Error. ' }[d.dir] || '';
+  const sentence = `${markedNameHtml(d.from, '', true)} ${esc(d.verb)}${d.to || d.toName ? ` ${markedNameHtml(d.to, d.toName)}` : ''}`;
   return (
-    `<li class="ev dir-${d.dir || 'none'}">${timeHtml(ev.at, clock(ev.at))}` +
+    `<li class="ev dir-${d.dir || 'none'}${same ? ' same' : ''}">${timeHtml(ev.at, clock(ev.at))}` +
     `<span class="dir" aria-hidden="true">${arrow}</span>` +
-    `<div><p class="what"><span class="sr-only">${dirWords} </span>${sentence}</p>${ev.text ? `<p class="text">${esc(ev.text)}</p>` : ''}</div></li>`
+    `<div><p class="what"><span class="sr-only">${dirWords}</span>${sentence}</p>${ev.text ? `<p class="text">${esc(ev.text)}</p>` : ''}</div></li>`
   );
+}
+
+function setFeedQuery(value) {
+  S.feedQuery = String(value || '');
+  const input = $('#feed-search');
+  if (input.value !== S.feedQuery) input.value = S.feedQuery;
+  S.feedLimit = FEED_PAGE;
+  renderActivity();
 }
 
 function feedEvents() {
@@ -4654,9 +4713,11 @@ function renderActivity() {
     setHtml($('#feed'), '<p class="empty">Reading your sessions…</p>');
     return;
   }
-  const all = feedEvents().map((ev) => ({ ev, dir: describeEvent(ev).dir }));
+  const q = S.feedQuery.trim().toLowerCase();
+  const words = ({ ev, d }) => [keyName(d.from), d.verb, d.to ? keyName(d.to) : d.toName, ev.text].filter(Boolean).join(' ').toLowerCase();
+  const all = feedEvents().map((ev) => ({ ev, d: describeEvent(ev) })).filter((x) => !q || words(x).includes(q));
   const tally = { all: all.length, down: 0, up: 0, error: 0 };
-  for (const x of all) if (Object.hasOwn(tally, x.dir)) tally[x.dir]++;
+  for (const x of all) if (Object.hasOwn(tally, x.d.dir)) tally[x.d.dir]++;
   setHtml(
     $('#feed-filters'),
     FEED_FILTERS.map(
@@ -4664,22 +4725,28 @@ function renderActivity() {
         `<button type="button" class="chip" data-feed-filter="${key}" aria-pressed="${S.feedFilter === key}">${esc(label)} <span class="n">${tally[key]}</span></button>`,
     ).join(''),
   );
-  const matching = S.feedFilter === 'all' ? all : all.filter((x) => x.dir === S.feedFilter);
+  const matching = S.feedFilter === 'all' ? all : all.filter((x) => x.d.dir === S.feedFilter);
   if (!matching.length) {
-    const msg = all.length ? 'Nothing matches this filter yet.' : 'No hand-offs yet. When a session starts a helper, sends it work or gets a report back, it shows up here.';
+    const reset = ' <button type="button" class="btn btn-sm" data-feed-reset>Show everything</button>';
+    const msg = q
+      ? `${esc(`Nothing matches “${S.feedQuery.trim()}”.`)}${reset}`
+      : S.feedFilter !== 'all' ? `Nothing of this kind yet.${reset}` : 'No hand-offs yet. When a session starts a helper, sends it work or gets a report back, it shows up here.';
     setHtml($('#feed'), `<p class="empty">${msg}</p>`);
     return;
   }
   const out = [];
   let day = null;
-  for (const { ev } of matching.slice(0, S.feedLimit)) {
+  let minute = '';
+  for (const { ev, d } of matching.slice(0, S.feedLimit)) {
     const label = dayLabel(ev.at);
     if (label !== day) {
       if (day) out.push('</ol></section>');
       out.push(`<section class="day"><h2>${esc(label)}</h2><ol class="feed">`);
       day = label;
+      minute = '';
     }
-    out.push(eventHtml(ev));
+    out.push(eventHtml(ev, d, clock(ev.at) === minute));
+    minute = clock(ev.at);
   }
   out.push('</ol></section>');
   const rest = matching.length - S.feedLimit;
@@ -4724,24 +4791,30 @@ function taskState(state) {
   else if (/BLOCKED/.test(word)) cls = 's-blocked';
   else if (/REVIEW/.test(word)) cls = 's-review';
   else if (word === 'QUEUED') cls = 's-queued';
+  else if (word === 'IN_PROGRESS') cls = 's-busy';
   const label = STATE_WORDS[word] || (s ? cap(s.replace(/_/g, ' ').toLowerCase()) : 'No state yet');
   return { label, cls, closed: cls === 's-closed' };
+}
+
+// "W1 running, Sonnet 5.5"
+function workerHtml(w) {
+  const about = [w.state ? String(w.state).toLowerCase().replace(/_/g, ' ') : '', prettyModel(w.model)].filter(Boolean).join(', ');
+  return `<span>${esc([w.id, about].filter(Boolean).join(' '))}</span>`;
 }
 
 function taskHtml(t) {
   const st = taskState(t.state);
   const attention = Array.isArray(t.attention) ? t.attention : [];
-  const badges = attention.map((a) => `<span class="badge">${esc(a === 'question' ? 'Has a question' : a === 'review' ? 'Ready for review' : cap(a))}</span>`).join('');
+  const asks = st.closed ? [] : attention.map((a) => (a === 'question' ? 'Has a question for you' : a === 'review' ? 'Ready for your review' : cap(a)));
   const workerList = Array.isArray(t.workers) ? t.workers.filter((w) => w && typeof w === 'object') : [];
-  const workers = workerList.map(
-    (w) => `<span class="wtag">${esc([w.id, w.state ? String(w.state).toLowerCase() : '', prettyModel(w.model)].filter(Boolean).join(' · '))}</span>`,
-  );
+  const workers = workerList.map(workerHtml);
   const worktree = (workerList.find((w) => typeof w.worktree === 'string' && w.worktree.trim())?.worktree || '').trim();
   const errLine = t.startError ? `<p class="task-err">${esc(t.startError)}</p>` : '';
   const inner =
     `<span class="task-head">` +
-    `<span class="task-title">${esc(t.title || t.id)}</span><span class="task-state ${st.cls}">${esc(st.label)}</span>${st.closed ? '' : badges}</span>` +
-    `<span class="task-sub"><span class="mono">${esc(t.id)}</span>${isTime(t.updatedAt) ? `<span>updated ${agoHtml(t.updatedAt)}</span>` : ''}${workers.join('')}</span>` +
+    `<span class="task-title">${esc(t.title || t.id)}</span><span class="task-state ${st.cls}">${esc(st.label)}</span></span>` +
+    (asks.length ? `<span class="task-asks">${esc(asks.join('. '))}</span>` : '') +
+    `<span class="task-sub"><span>${esc(t.id)}</span>${isTime(t.updatedAt) ? `<span>${agoHtml(t.updatedAt)}</span>` : ''}${workers.join('')}</span>` +
     errLine;
   const selectable = canControl() && !(S.snap && S.snap.demo === true);
   const wtBar = worktree
@@ -4799,12 +4872,12 @@ function tasksBarHtml(tasks) {
   }
   const msg = TASK_SELECT.msg ? `<p class="roll-msg${TASK_SELECT.msg.bad ? ' bad' : ''}" role="status">${esc(TASK_SELECT.msg.text)}</p>` : '';
   return (
-    '<div class="tasks-bar" role="group" aria-label="Task selection">' +
+    `<div class="tasks-bar${n ? ' on' : ''}" role="group" aria-label="Task selection">` +
     `<button type="button" class="btn" data-task-sel-all="${allSelected ? 'none' : 'all'}"${TASK_SELECT.deleting ? ' disabled' : ''}>${allSelected ? 'Deselect all' : 'Select all'}</button>` +
     (open.length && open.length < tasks.length
       ? `<button type="button" class="btn" data-task-sel-open${TASK_SELECT.deleting ? ' disabled' : ''}>Select open (${open.length})</button>`
       : '') +
-    `<span class="tasks-bar-count">${n ? esc(`${plural(n, 'task', 'tasks')} selected`) : 'Tick tasks to select multiple'}</span>` +
+    `<span class="tasks-bar-count">${n ? esc(`${plural(n, 'task', 'tasks')} selected`) : 'Tick the tasks you want to delete.'}</span>` +
     (n
       ? `<button type="button" class="btn" data-task-sel-clear${TASK_SELECT.deleting ? ' disabled' : ''}>Clear</button>` +
         `<button type="button" class="btn danger-btn" data-task-bulk-delete="ask"${TASK_SELECT.deleting ? ' disabled' : ''}>Delete selected (${n})</button>`
@@ -4843,7 +4916,7 @@ async function bulkDeleteSelectedTasks() {
 
 function renderTasks() {
   const showDispatch = canDispatchTask();
-  const guideBtn = guideDismissed() && !S.popout ? '<button type="button" class="btn" data-guide-show>Setup guide</button>' : '';
+  const guideBtn = S.snap && guideDismissed() && !S.popout ? '<button type="button" class="btn" data-guide-show>Setup guide</button>' : '';
   setHtml(
     $('#tasks-actions'),
     guideBtn + (showDispatch ? '<button type="button" class="btn primary" id="tasks-dispatch-btn" data-dispatch-open="">Dispatch task</button>' : ''),
@@ -4862,7 +4935,7 @@ function renderTasks() {
   }
   const open = tasks.filter((t) => !taskState(t.state).closed);
   const needs = open.filter((t) => Array.isArray(t.attention) && t.attention.length).length;
-  setText($('#tasks-meta'), `${open.length} open · ${needs} need a look · ${tasks.length - open.length} closed`);
+  setText($('#tasks-meta'), [`${open.length} open`, needs ? `${needs} ${needs === 1 ? 'needs' : 'need'} a look` : '', `${tasks.length - open.length} closed`].filter(Boolean).join(', '));
   // Each list of closed tasks stays open or shut as the person left it.
   const folds = new Map($$('#tasks details.fold').map((d) => [d.dataset.box || '', d.open]));
   const groups = taskGroups(tasks);
@@ -5659,14 +5732,11 @@ function taskModalHtml() {
   const st = taskState(t.state);
   const rawState = String(t.state || '').trim().split(/[\s.(]/)[0].toUpperCase();
   const busyAll = m.acting || m.deleting || m.saving;
-  const workers = (Array.isArray(t.workers) ? t.workers : []).filter((w) => w && typeof w === 'object').map(
-    (w) => `<span class="wtag">${esc([w.id, w.state ? String(w.state).toLowerCase() : '', prettyModel(w.model)].filter(Boolean).join(' · '))}</span>`,
-  );
+  const workers = (Array.isArray(t.workers) ? t.workers : []).filter((w) => w && typeof w === 'object').map(workerHtml);
   const top =
     '<div class="ti-top">' +
-    `<span class="mono">${esc(t.id)}</span>` +
-    `<span class="ti-box-badge">${esc(t.boxName || 'Mailbox')}</span>` +
-    `<span class="ti-state-pill ${st.cls}">${esc(st.label)}</span>` +
+    `<span class="task-state ${st.cls}">${esc(st.label)}</span>` +
+    `<span>${esc(t.id)}</span><span>${esc(t.boxName || 'Mailbox')}</span>` +
     '</div>' +
     (t.startError ? `<p class="note bad">${esc(t.startError)}</p>` : '') +
     (workers.length ? `<div class="ti-workers">${workers.join('')}</div>` : '') +
@@ -6110,7 +6180,7 @@ const MAIN_BRANCHES = new Set(['main', 'master', 'trunk', 'develop']);
 const GITHUB_EVERY_MS = 60 * 1000;
 const PULL_ID = /^([A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100})#(\d{1,9})$/;
 const COMMIT_ID = /^[0-9a-f]{40}$/;
-// [words, color] for the pills on a pull request.
+// [words, color] for the state words on a pull request.
 const PULL_STATES = { open: ['Open', 'gh-info'], draft: ['Draft', ''], merged: ['Merged', 'gh-info'], closed: ['Closed', ''] };
 const CHECK_WORDS = { passing: ['Checks pass', 'gh-ok'], failing: ['Checks fail', 'gh-bad'], running: ['Checks running', 'gh-wait'], none: ['No checks', ''] };
 const REVIEW_WORDS = { approved: ['Approved', 'gh-ok'], changes: ['Changes asked for', 'gh-bad'], needed: ['Needs a review', 'gh-wait'] };
@@ -6191,8 +6261,8 @@ function branchButtonsHtml(repo, branch) {
   if (!branch || MAIN_BRANCHES.has(branch) || !LINK_BRANCH.test(branch)) return '';
   const path = branch.split('/').map(encodeURIComponent).join('/');
   return (
-    ghBtnLink(`https://github.com/${repo}/compare/${path}?expand=1`, 'Create PR') +
-    ghBtnLink(`https://github.com/${repo}/pulls?q=${encodeURIComponent(`is:pr head:${branch}`)}`, 'Find PR')
+    ghBtnLink(`https://github.com/${repo}/compare/${path}?expand=1`, 'New pull request') +
+    ghBtnLink(`https://github.com/${repo}/pulls?q=${encodeURIComponent(`is:pr head:${branch}`)}`, 'Find its pull request')
   );
 }
 
@@ -6201,7 +6271,7 @@ function pullSessionChipHtml(n) {
   return (
     `<button type="button" class="session-chip" data-node="${esc(n.key)}" title="${esc(rankLine(n))}">` +
     `${markHtml(n, 'small')}<span>${esc(titleOf(n))}</span>` +
-    `<span class="pill st-${safeClass(status || 'idle')}">${esc(STATUS_WORDS[status] || 'Unknown')}</span></button>`
+    `${stateHtml(status)}</button>`
   );
 }
 
@@ -6263,11 +6333,11 @@ function pullFor(pulls, branch) {
 
 const isOpenPull = (p) => p.state === 'open' || p.state === 'draft';
 
-// A pill from one of the maps above, or '' for a value it does not have.
+// A state word from one of the maps above, or '' for a value it does not have.
 function ghPill(map, key) {
   if (typeof key !== 'string' || !Object.hasOwn(map, key)) return '';
   const [words, color] = map[key];
-  return `<span class="pill${color ? ` ${color}` : ''}">${esc(words)}</span>`;
+  return `<span class="state${color ? ` ${color}` : ''}">${esc(words)}</span>`;
 }
 
 function pullHtml(repo, p, gh, branchSessions = []) {
@@ -6281,7 +6351,7 @@ function pullHtml(repo, p, gh, branchSessions = []) {
     ? `<p class="roll-msg${S.gh.msg.bad ? ' bad' : ''}" id="gh-msg" tabindex="-1">${esc(S.gh.msg.text)}</p>`
     : '';
   const ref = p.branch ? `<code class="pull-ref">${esc(p.branch)}${p.base ? ` → ${esc(p.base)}` : ''}</code>` : '';
-  const viewBtn = ghBtnLink(`https://github.com/${repo}/pull/${p.number}`, 'View PR');
+  const viewBtn = ghBtnLink(`https://github.com/${repo}/pull/${p.number}`, 'View on GitHub');
   let mergeCtrl = '';
   let confirmBox = '';
   let whyLine = '';
@@ -6453,7 +6523,7 @@ function renderPulls() {
   const sessionCount = groups.reduce((sum, g) => sum + g.branches.reduce((n, [, list]) => n + list.length, 0), 0);
   setText(
     $('#pulls-meta'),
-    `${plural(groups.length, 'repository', 'repositories')}${gh.on ? ` · ${plural(totalOpenPulls, 'open PR', 'open PRs')}` : ''} · ${plural(sessionCount, 'active agent', 'active agents')}`,
+    [plural(groups.length, 'repository', 'repositories'), gh.on ? plural(totalOpenPulls, 'open pull request', 'open pull requests') : '', `${plural(sessionCount, 'session', 'sessions')} on a branch`].filter(Boolean).join(', '),
   );
 
   const projOpts =
@@ -6464,21 +6534,21 @@ function renderPulls() {
     `<option value="all"${S.pullsUi.repo === 'all' ? ' selected' : ''}>All repositories (${projectMatched.length})</option>` +
     projectMatched.map((g) => `<option value="${esc(g.repo)}"${S.pullsUi.repo === g.repo ? ' selected' : ''}>${esc(g.repo)}</option>`).join('');
   const filterOpts = [
-    ['all', 'All repositories'],
-    ['open', 'With open PRs'],
-    ['active', 'With active agents'],
-    ['closed', 'Show closed & merged'],
+    ['all', 'Everything'],
+    ['open', 'With open pull requests'],
+    ['active', 'With sessions on a branch'],
+    ['closed', 'Merged and closed too'],
   ].map(([val, label]) => `<option value="${val}"${S.pullsUi.filter === val ? ' selected' : ''}>${label}</option>`).join('');
 
   const ats = [...gh.repos.values()].map((r) => r.at).filter(isTime);
   const when = ats.length ? `Checked ${agoHtml(Math.min(...ats))}` : '';
   const statusBtns = gh.on
-    ? `<span class="pill gh-ok">Live</span>${when ? `<span class="quiet">${when}</span>` : ''}` +
+    ? `<span class="state gh-ok">Live</span>${when ? `<span class="quiet">${when}</span>` : ''}` +
       `<button type="button" class="btn btn-sm" data-gh-again="1"${S.gh.asking ? ' disabled aria-busy="true"' : ''}>${S.gh.asking ? 'Refreshing…' : 'Refresh'}</button>` +
       '<a class="btn btn-sm" href="#/settings/sources">Settings</a>'
-    : '<span class="pill">Live status off</span>' +
+    : '<span class="state">Live status is off</span>' +
       (canControl() && !(S.snap && S.snap.demo === true)
-        ? `<button type="button" class="btn btn-sm primary" data-gh-enable${S.pullsUi.enabling ? ' disabled aria-busy="true"' : ''}>${S.pullsUi.enabling ? 'Enabling…' : 'Enable live PRs'}</button>`
+        ? `<button type="button" class="btn btn-sm primary" data-gh-enable${S.pullsUi.enabling ? ' disabled aria-busy="true"' : ''}>${S.pullsUi.enabling ? 'Turning on…' : 'Turn on live status'}</button>`
         : '') +
       '<a class="btn btn-sm" href="#/settings/sources">Settings</a>';
 
@@ -6513,29 +6583,25 @@ function renderPulls() {
     const extraBranches = g.branches.filter(([branch]) => !shownBranches.has(branch));
     const branchRows = extraBranches.map(([branch, list]) => {
       const bName = branch ? `<code>${esc(branch)}</code>` : '<span class="quiet">No branch known</span>';
-      const main = MAIN_BRANCHES.has(branch) ? ' <span class="pill">main</span>' : '';
       return (
-        `<li class="branch-row"><div class="branch-top"><div class="branch-id">${bName}${main}</div>` +
-        `<div class="branch-acts">${branchButtonsHtml(repo, branch)}</div></div>` +
-        `<div class="branch-chips">${list.map(pullSessionChipHtml).join('')}</div></li>`
+        `<li class="branch-row"><div class="branch-id">${bName}</div>` +
+        `<div class="branch-chips">${list.map(pullSessionChipHtml).join('')}</div>` +
+        `<div class="branch-acts">${branchButtonsHtml(repo, branch)}</div></li>`
       );
     });
-    const projBadges = g.projects.map((p) => `<span class="repo-proj-badge">${esc(p)}</span>`).join('');
-    const openBadge = gh.on
-      ? `<span class="pill ${openPulls.length ? 'gh-info' : ''}">${openPulls.length} open</span>`
-      : '';
+    const about = [g.projects.join(', '), gh.on ? `${openPulls.length} open` : ''].filter(Boolean).join(', ');
     const closedBox = closedPulls.length
-      ? `<details class="pulls-closed"${S.pullsUi.filter === 'closed' ? ' open' : ''}><summary>Recent merged &amp; closed (${closedPulls.length})</summary><div class="pull-list">${closedPulls.map((p) => pullHtml(repo, p, gh)).join('')}</div></details>`
+      ? `<details class="pulls-closed"${S.pullsUi.filter === 'closed' ? ' open' : ''}><summary>Merged and closed lately (${closedPulls.length})</summary><div class="pull-list">${closedPulls.map((p) => pullHtml(repo, p, gh)).join('')}</div></details>`
       : '';
     const emptyBody = !pullCards.length && !branchRows.length && !closedBox
-      ? `<p class="repo-empty">${gh.on ? 'No open pull requests or active agent branches right now.' : 'Live GitHub status is off. Click Enable live PRs above to check open pull requests, or open GitHub using the menu.'}</p>`
+      ? `<p class="repo-empty">${gh.on ? 'No open pull requests, and no sessions on a branch, right now.' : 'Live GitHub status is off. Turn it on above to see open pull requests here, or open GitHub from the menu.'}</p>`
       : '';
     return (
       `<section class="repo-card" aria-labelledby="repo-${i}">` +
       '<div class="repo-head">' +
       `<div class="repo-ident"><span class="mark small mk-group" aria-hidden="true">${svgIcon(ICONS.repo)}</span>` +
       `<h2 id="repo-${i}">${owner ? `<span class="repo-owner">${esc(owner)}/</span>` : ''}${esc(repoName)}</h2>` +
-      `${projBadges}${openBadge}</div>` +
+      `${about ? `<span class="repo-about">${esc(about)}</span>` : ''}</div>` +
       `<div class="repo-actions">${ghBtnLink(`https://github.com/${repo}/pulls`, 'Pull requests')}${repoMenuHtml(repo)}</div>` +
       '</div>' +
       (info.error && !sharedError ? `<p class="note bad">${esc(info.error)}</p>` : '') +
@@ -6636,6 +6702,7 @@ function openDrawer(key, opener) {
   fetchDrawerEvents();
   // The map makes room, shows the tile even when it is a quiet one, and lights its chain of command.
   if (S.view === 'map' && !popoutSession()) renderMap();
+  markOpenRow();
 }
 
 function closeDrawer() {
@@ -6650,6 +6717,7 @@ function closeDrawer() {
   $('#drawer').innerHTML = '';
   paintMoved();
   if (S.view === 'map') renderMap();
+  markOpenRow();
   if (away) return;
   let back = opener && opener.isConnected && !opener.closest('[hidden]') ? opener : null;
   if (!back) back = $(`.view:not([hidden]) [data-node="${CSS.escape(key)}"]`) || $('#main');
@@ -6972,8 +7040,7 @@ function spawnedHelpersHtml(n) {
     const sub = ix.counts.get(k.key);
     const nested = sub && sub.total ? ` <span class="quiet">(${plural(sub.total, 'helper', 'helpers')})</span>` : '';
     const model = k.modelLabel || prettyModel(k.model) || '';
-    const right = st ? `<span class="pill st-${st}">${esc(STATUS_WORDS[st])}</span>` : '';
-    return `<li><button type="button" data-node="${esc(k.key)}">${markHtml(k, 'small')}<span class="t">${esc(titleOf(k))}${model ? ` <span class="quiet">· ${esc(model)}</span>` : ''}${nested}</span>${right}</button></li>`;
+    return `<li><button type="button" data-node="${esc(k.key)}">${markHtml(k, 'small')}<span class="t">${esc(titleOf(k))}${model ? ` <span class="quiet">${esc(model)}</span>` : ''}${nested}</span>${st ? stateHtml(st) : ''}</button></li>`;
   });
   return `<h3>Helpers it started <span class="quiet">${c.total}</span></h3><p class="dhelpers-sum">${esc(rollupTip(c).split(' · ').slice(1).join(', '))}</p><ul class="kids">${rows.join('')}</ul>`;
 }
@@ -7687,7 +7754,7 @@ function groupNowHtml(n) {
   const list = kids
     .map((k) => {
       const status = statusOf(k);
-      const right = status ? `<span class="pill st-${status}">${esc(STATUS_WORDS[status])}</span>` : `<span class="quiet">${esc(countsPlain(ix.counts.get(k.key) || { total: 0 }))}</span>`;
+      const right = status ? stateHtml(status) : `<span class="quiet">${esc(countsPlain(ix.counts.get(k.key) || { total: 0 }))}</span>`;
       return `<li><button type="button" data-node="${esc(k.key)}">${markHtml(k, 'small')}<span class="t">${esc(titleOf(k))}</span>${right}</button></li>`;
     })
     .join('');
@@ -8548,8 +8615,8 @@ function keysHtml() {
   ];
   if (canControl()) mouse.push([['Drag a tile'], 'Drop it on another tile to say who it reports to']);
   return (
-    part('Anywhere', [[[MOD, 'K'], 'Find a session, a page or an action'], [['N'], 'Go to the next one that needs you'], [['Esc'], 'Close what is open'], [['?'], 'Show this list']]) +
-    part('On the map', [[['U'], 'Open or close the updates beside the map'], [['F'], 'Full screen'], [['/'], 'Filter the map'], [['Tab'], 'Go from tile to tile'], [['+', '−', '0'], 'Zoom in, zoom out, fit (when the map is selected)']]) +
+    part('Anywhere', [[[MOD, 'K'], 'Find a session, a page or an action'], [['N'], 'Go to the next one that needs you'], [['/'], 'Filter the page you are on'], [['Esc'], 'Close what is open'], [['?'], 'Show this list']]) +
+    part('On the map', [[['U'], 'Open or close the updates beside the map'], [['F'], 'Full screen'], [['Tab'], 'Go from tile to tile'], [['+', '−', '0'], 'Zoom in, zoom out, fit (when the map is selected)']]) +
     part('With the mouse, on the map', mouse) +
     `<div class="keys-single"><button type="button" class="menu-item" data-keys-single aria-pressed="${on}" aria-describedby="keys-single-help">Single-key shortcuts</button>` +
     `<p class="help" id="keys-single-help">These are N, U, F, / and ?. Turn them off if you talk to your computer, or press keys by accident.</p></div>`
@@ -8848,19 +8915,19 @@ function relayStatusHtml() {
           ? item.error
           : '';
     const status = relayStatusKind(item, boxHalt ? 'halted' : overall);
-    const [pillCls, pillLabel] = relayStateMeta(status);
+    const [stateCls, stateLabel] = relayStateMeta(status);
     const rawPending = item ? (item.pendingCount ?? item.pending ?? item.queued ?? item.open ?? 0) : 0;
     const pending = Number.isFinite(Number(rawPending)) && Number(rawPending) >= 0 ? Math.round(Number(rawPending)) : 0;
     const iconCls = spec.id === 'hq' ? 'mk-relay' : `mk-${spec.id}`;
     const iconSvg = svgIcon(ICONS[spec.id === 'hq' ? 'relay' : spec.id]);
     const hqBadges = spec.id === 'hq' && item
-      ? `<span class="pill ${item.coordinator ? 'ok' : 'warn'}">${item.coordinator ? 'Coordinator ready' : 'Coordinator not enrolled'}</span>` +
-        `<span class="pill ${item.planner ? 'ok' : 'warn'}">${item.planner ? 'Planner ready' : 'Planner not enrolled'}</span>`
+      ? `<span class="${item.coordinator ? 'quiet' : 'state gh-wait'}">${item.coordinator ? 'Coordinator ready' : 'Coordinator not enrolled'}</span>` +
+        `<span class="${item.planner ? 'quiet' : 'state gh-wait'}">${item.planner ? 'Planner ready' : 'Planner not enrolled'}</span>`
       : '';
     return (
       `<li class="relay-item${status === 'halted' ? ' is-halted' : ''}">` +
       `<div class="relay-row"><span class="relay-name"><span class="mark small ${iconCls}" aria-hidden="true">${iconSvg}</span>${esc(spec.name)}</span>` +
-      `<span class="relay-meta">${hqBadges}<span class="relay-pending">${esc(`${pending} pending`)}</span><span class="pill ${pillCls}">${esc(pillLabel)}</span></span></div>` +
+      `<span class="relay-meta">${hqBadges}<span class="relay-pending">${esc(`${pending} waiting`)}</span><span class="${stateCls}"><span class="state">${esc(stateLabel)}</span></span></span></div>` +
       `${boxHalt ? `<p class="relay-halt"><b>Halt reason:</b> ${esc(boxHalt)}</p>` : ''}</li>`
     );
   }).join('');
@@ -8878,15 +8945,15 @@ function relayStatusHtml() {
   const toolsHtml = toolItems
     ? '<ul class="relay-list relay-tools-list" aria-label="Subscription AI tools">' +
       toolItems.map((tool) => {
-        const pillCls = !tool.installed ? 'bad' : tool.signedIn ? 'ok' : 'warn';
-        const pillLabel = !tool.installed ? 'Not installed' : tool.signedIn ? 'Signed in' : 'Not signed in';
-        const verTag = tool.version ? `<span class="wtag">${esc(`v${tool.version}`)}</span>` : '';
+        const stateCls = !tool.installed ? 'gh-bad' : tool.signedIn ? 'gh-ok' : 'gh-wait';
+        const stateLabel = !tool.installed ? 'Not installed' : tool.signedIn ? 'Signed in' : 'Not signed in';
+        const verTag = tool.version ? `<span class="relay-ver">${esc(tool.version)}</span>` : '';
         const cmds = !tool.signedIn || !tool.installed
           ? `<p class="relay-tool-cmds">Sign in: <code>${esc(tool.loginCommand)}</code> <button type="button" class="btn-chip" data-copy-text="${esc(tool.loginCommand)}" data-copy-label="Sign-in command copied.">Copy</button> · Update: <code>${esc(tool.updateCommand)}</code> <button type="button" class="btn-chip" data-copy-text="${esc(tool.updateCommand)}" data-copy-label="Update command copied.">Copy</button></p>`
           : `<p class="relay-tool-cmds">Update: <code>${esc(tool.updateCommand)}</code> <button type="button" class="btn-chip" data-copy-text="${esc(tool.updateCommand)}" data-copy-label="Update command copied.">Copy</button></p>`;
         return (
           `<li class="relay-item">` +
-          `<div class="relay-row"><span class="relay-name">${esc(tool.name)}${verTag}</span><span class="pill ${pillCls}">${esc(pillLabel)}</span></div>` +
+          `<div class="relay-row"><span class="relay-name">${esc(tool.name)}${verTag}</span><span class="state ${stateCls}">${esc(stateLabel)}</span></div>` +
           `<p class="relay-tool-sum">${esc(tool.summary || '')}</p>` +
           cmds +
           `</li>`
@@ -8906,7 +8973,7 @@ function relayStatusHtml() {
     ? '<p class="note">A halt means a mailbox paused itself after 3 errors in a row or an unexpected file change. Fix the problem above, then click <b>Clear halt</b> to unpause it.</p>'
     : '<p class="note"><b>Enroll HQ workflow</b> creates HQ’s Codex planner and coordinator threads cleanly in their own folders so you can hand off a project feature list. <b>Clear halt</b> unpauses a mailbox if it ever stops itself after repeated errors.</p>';
   return (
-    `<div class="relay-head"><span class="relay-overall"><b>Relay status:</b> <span class="pill ${overallCls}">${esc(overallLabel)}</span></span>` +
+    `<div class="relay-head"><span class="relay-overall"><b>Relay status:</b> <span class="${overallCls}"><span class="state">${esc(overallLabel)}</span></span></span>` +
     `${when ? `<span class="quiet">${when}</span>` : ''}</div>` +
     (overallHalt ? `<p class="note bad relay-halt-note"><b>Halt reason:</b> ${esc(overallHalt)}</p>` : '') +
     topErr +
@@ -10211,11 +10278,10 @@ function renderSettingsForm() {
   const group = (id, intro, body) =>
     `<div role="tabpanel" class="sgroup" id="spanel-${id}" aria-labelledby="stab-${id}" data-name="${groupName(id)}"><p class="sgroup-intro">${intro}</p>${body}</div>`;
   const html = `<form class="settings" id="settings-form" novalidate>
-    <div class="sfind"><label for="s-find">Find a setting</label>
-      <input class="field" id="s-find" type="search" value="${esc(st.find || '')}" placeholder="For example: name, folder, alerts" autocomplete="off" aria-describedby="s-find-msg">
-      <p class="sfind-msg" id="s-find-msg" role="status"></p></div>
-    <div class="tabs stabs" role="tablist" aria-label="Groups of settings">${SETTINGS_GROUPS.map(([id, label]) =>
+    <div class="sbar"><div class="tabs stabs" role="tablist" aria-label="Groups of settings">${SETTINGS_GROUPS.map(([id, label]) =>
       `<button type="button" role="tab" id="stab-${id}" data-stab="${id}" aria-controls="spanel-${id}" aria-selected="false" tabindex="-1">${label}</button>`).join('')}</div>
+      <label class="page-find"><span class="sr-only">Find a setting</span><input id="s-find" type="search" value="${esc(st.find || '')}" placeholder="Find a setting" autocomplete="off" spellcheck="false" aria-keyshortcuts="/" aria-describedby="s-find-msg"></label></div>
+    <p class="sfind-msg" id="s-find-msg" role="status"></p>
     ${group('orchestrator', 'Your OpenAI planner and coordinator, the subscription relay, and Claude Code question hooks.', `
     ${guideDismissed() ? '<p class="note"><button type="button" class="btn" data-guide-show>Show setup guide</button></p>' : guideHtml('orchestrator')}
     <section class="panel" aria-labelledby="s-h-orchestrator" data-find="orchestrator planner coordinator openai codex model effort gpt-5.4 gpt-5.4-mini gpt-5.3-codex o3 o4-mini"><h2 id="s-h-orchestrator">OpenAI Planner &amp; Coordinator</h2>
@@ -10330,7 +10396,7 @@ function renderSettingsForm() {
       <button type="submit" class="btn primary" id="s-save">Save settings</button>
       <button type="button" class="btn" id="s-undo">Undo changes</button>
       <button type="button" class="btn" id="s-defaults">Restore defaults</button>
-      <span id="s-msg" role="status">${settingsMsgHtml()}</span>
+      <span id="s-msg" role="status" tabindex="-1">${settingsMsgHtml()}</span>
     </div>
   </form>`;
   // Always repaint: typing changes the fields without changing the last painted markup, so after
@@ -10339,6 +10405,7 @@ function renderSettingsForm() {
   painted.delete(box);
   setHtml(box, html);
   applySettingsView();
+  updateSettingsMsg();
 }
 
 function groupName(id) {
@@ -10442,9 +10509,20 @@ function markBadTabs() {
   }
 }
 
+// What became of the changes, in the row that saves them. The row stays in sight while there is
+// something to save or to say, and waits at the end of the page otherwise.
 function updateSettingsMsg() {
   const el = $('#s-msg');
-  if (el) setHtml(el, settingsMsgHtml());
+  if (!el) return;
+  setHtml(el, settingsMsgHtml());
+  const st = S.set;
+  const changed = !!st.info && !same(st.draft, st.info.settings);
+  const row = el.closest('.btnrow');
+  const from = document.activeElement;
+  row.classList.toggle('on', changed || !!st.msg);
+  for (const b of $$('#s-save, #s-undo', row)) b.hidden = !changed;
+  // The button that was used is gone now that nothing is left to save.
+  if (from && from.hidden && row.contains(from)) el.focus({ preventScroll: true });
 }
 
 function readValue(el) {
@@ -10775,18 +10853,18 @@ $('#signin').addEventListener('submit', (ev) => {
 // clicks
 // ---------------------------------------------------------------------------------------------
 
-const mapSearchEl = $('#map-search');
-if (mapSearchEl) {
-  mapSearchEl.addEventListener('beforeinput', (ev) => {
+// Each page's filter box: it filters while you type, and Escape empties it.
+for (const [id, set] of [['map-search', setMapQuery], ['list-search', setListQuery], ['feed-search', setFeedQuery]]) {
+  const box = $(`#${id}`);
+  box.addEventListener('beforeinput', (ev) => {
     if (ev.data === '/' && Date.now() - slashShortcutAt < 100) ev.preventDefault();
   });
-  mapSearchEl.addEventListener('input', () => setMapQuery(mapSearchEl.value));
-  mapSearchEl.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      if (mapSearchEl.value) setMapQuery('');
-      mapSearchEl.blur();
-    }
+  box.addEventListener('input', () => set(box.value));
+  box.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    ev.preventDefault();
+    if (box.value) set('');
+    box.blur();
   });
 }
 
@@ -10851,7 +10929,11 @@ document.addEventListener('click', (ev) => {
     setHandoffEdge(null);
   }
   const el = ev.target.closest('button, a.skip');
-  if (!el) return;
+  if (!el) {
+    const row = ev.target.closest('tr[data-row]');
+    if (row && !ev.target.closest('a') && !String(getSelection())) openDrawer(row.dataset.row, $('.open', row));
+    return;
+  }
   if (el.hasAttribute('data-guide-dismiss')) return setGuideDismissed(true);
   if (el.hasAttribute('data-guide-show')) return setGuideDismissed(false);
   if (el.hasAttribute('data-task-sel-all')) {
@@ -10935,7 +11017,7 @@ document.addEventListener('click', (ev) => {
   if (el.hasAttribute('data-stream-close')) return toggleMapStream(false);
   if (el.hasAttribute('data-all-needs')) {
     S.allNeeds = !S.allNeeds;
-    return paintLive();
+    return render();
   }
   if (el.dataset.zoom) return zoomButton(el.dataset.zoom);
   if (el.dataset.mapMode) return setMapMode(el.dataset.mapMode);
@@ -10975,10 +11057,22 @@ document.addEventListener('click', (ev) => {
     renderList();
     return;
   }
+  if (el.hasAttribute('data-list-reset')) {
+    S.listFilter = 'all';
+    setListQuery('');
+    $('[data-list-filter="all"]').focus();
+    return;
+  }
   if (el.dataset.feedFilter) {
     S.feedFilter = el.dataset.feedFilter;
     S.feedLimit = FEED_PAGE;
     renderActivity();
+    return;
+  }
+  if (el.hasAttribute('data-feed-reset')) {
+    S.feedFilter = 'all';
+    setFeedQuery('');
+    $('[data-feed-filter="all"]').focus();
     return;
   }
   if (el.id === 'feed-older') {
