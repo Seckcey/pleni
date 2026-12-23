@@ -36,7 +36,7 @@ const MAX_LOCK_BYTES = 64 * 1024;
 const MAX_ALERT_BYTES = 64 * 1024;
 const MAX_ALERT_CHARS = 300;
 const START_SETTLE_MS = 300;
-const START_WAIT_MS = 8_000;
+const START_WAIT_MS = 30_000; // a slow computer can need many seconds to start five relays
 const RELAY_COMMAND_TIMEOUT_MS = 45_000;
 const TOOL_CHECK_TIMEOUT_MS = 15_000;
 const ENROLL_TIMEOUT_MS = 90_000;
@@ -115,6 +115,7 @@ export function createWorkspace({
   execFile = nodeExecFile,
   env = process.env,
   now = Date.now,
+  startWaitMs = START_WAIT_MS,
 } = {}) {
   const installed = fs.existsSync(path.join(relaySrcDir, 'bin', 'bridge-relay.ps1'));
   const hqRoot = path.join(dir, 'hq');
@@ -232,7 +233,7 @@ export function createWorkspace({
     const psExe = powershellExe(env);
     const childEnv = stripApiKeys(env);
     let spawned = 0;
-    const startedBoxes = [];
+    const starting = []; // [{ box, child }]
     let hasLiveChild = false;
     for (const box of boxes) {
       if (readLockStatus(box.root).running) continue;
@@ -258,7 +259,7 @@ export function createWorkspace({
       if (!child) continue;
       spawned++;
       if (toPid(child.pid) && processAlive(child.pid)) hasLiveChild = true;
-      startedBoxes.push(box);
+      starting.push({ box, child });
       tracked.add(child);
       child.once?.('exit', () => tracked.delete(child));
       child.once?.('close', () => tracked.delete(child));
@@ -267,14 +268,11 @@ export function createWorkspace({
     }
     if (spawned > 0) {
       if (hasLiveChild) {
-        const deadline = now() + START_WAIT_MS;
-        while (now() < deadline) {
-          const allReady = startedBoxes.every(
-            (box) => readLockStatus(box.root).running && fs.existsSync(path.join(box.root, '.relay', 'state.json')),
-          );
-          if (allReady) break;
-          await delay(150, now);
-        }
+        // A relay is settled once it runs, or once its program has ended.
+        const settled = ({ box, child }) => !tracked.has(child)
+          || (readLockStatus(box.root).running && fs.existsSync(path.join(box.root, '.relay', 'state.json')));
+        const deadline = now() + startWaitMs;
+        while (now() < deadline && !starting.every(settled)) await delay(150, now);
         for (const box of boxes) {
           const stateFile = path.join(box.root, '.relay', 'state.json');
           if (!fs.existsSync(stateFile)) continue;
@@ -287,7 +285,10 @@ export function createWorkspace({
     }
     const result = status(settings);
     if (hasLiveChild && !result.running) {
-      result.message = 'The relay stopped right after starting. Restart Pleni if you just updated it, then try Start relay again.';
+      result.starting = starting.some(({ child }) => tracked.has(child));
+      result.message = result.starting
+        ? 'The relay is still starting. That can take a minute on a slow computer.'
+        : 'The relay stopped right after starting. Restart Pleni if you just updated it, then try Start relay again.';
     }
     return result;
   }

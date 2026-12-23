@@ -1470,9 +1470,10 @@ export function createWorkspace({ dir, relaySrcDir, projectsDir, platform, spawn
   - `start(settings)`: Windows-only (`409` otherwise). Calls `ensure(settings)` then spawns
     `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <box>/bin/bridge-relay.ps1 -Start -DebounceSeconds 3 -PollSeconds 4`
     hidden (`detached: false`, `windowsHide: true`, `stdio: 'ignore'`, `unref()`) with
-    `stripApiKeys(env)` for each non-running box, settles up to `8,000` ms for lock and state
-    files, and bumps unstarted open-task `W*-start.md` files marked `known` at baseline before
-    returning `status(settings)` (setting `message` if live PowerShell children leave `running: false`).
+    `stripApiKeys(env)` for each non-running box, waits up to `30,000` ms (`startWaitMs`) until each
+    one has its lock and state files or has ended, and bumps unstarted open-task `W*-start.md` files
+    marked `known` at baseline before returning `status(settings)`. When none runs by then, it adds
+    `message` and `starting`: true while a program it started is still alive, false when all ended.
   - `stop(settings)`: Windows-only (`409` otherwise). Runs `-StopAll` in `hqRoot` and `-Stop` in
     each still-running box (`45,000` ms command timeout) and kills tracked children.
   - `clearHalt(boxId = 'all', settings)`: validates `boxId` (`'all'` or known box id, else `400`),

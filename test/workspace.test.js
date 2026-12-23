@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -356,6 +357,41 @@ test('createWorkspace enforces Windows PowerShell checks and strips API keys on 
     assert.equal('GEMINI_API_KEY' in call.options.env, false);
     assert.equal(call.options.env.PATH, 'C:\\Windows\\System32');
   }
+});
+
+test('start waits for relays that are still starting, and not for ones that ended', async (t) => {
+  const root = tempDir(t);
+  // A stand-in for PowerShell: `run(box, child)` says what it does once it is started.
+  const start = (name, startWaitMs, run) => {
+    const projectsDir = path.join(root, name, 'projects');
+    fs.mkdirSync(projectsDir, { recursive: true });
+    const spawn = (file, args, { cwd }) => {
+      const child = Object.assign(new EventEmitter(), { pid: process.pid, unref() {}, kill() {} });
+      run(cwd, child);
+      return child;
+    };
+    const dir = path.join(root, name, 'mailboxes');
+    return createWorkspace({ dir, relaySrcDir: RELAY_SRC_DIR, projectsDir, platform: 'win32', env: { SystemRoot: 'C:\\Windows' }, spawn, startWaitMs }).start();
+  };
+  const run = (box) => {
+    fs.mkdirSync(path.join(box, '.relay'), { recursive: true });
+    fs.writeFileSync(path.join(box, '.relay', 'state.json'), '{}');
+    fs.writeFileSync(path.join(box, '.relay', 'relay.lock'), JSON.stringify({ pid: process.pid, mode: 'Start' }));
+  };
+
+  const slow = await start('slow', 20_000, (box) => setTimeout(run, 700, box));
+  assert.deepEqual(slow.boxes.map((b) => b.running), [true, true, true, true, true]);
+  assert.equal(slow.message, undefined);
+
+  const before = Date.now();
+  const ended = await start('ended', 20_000, (box, child) => setTimeout(() => child.emit('exit', 1), 50));
+  assert.ok(Date.now() - before < 5_000, 'it answers once they have all ended');
+  assert.equal(ended.running, false);
+  assert.match(ended.message, /stopped right after starting/);
+
+  const late = await start('late', 300, () => {});
+  assert.deepEqual([late.running, late.starting], [false, true]);
+  assert.match(late.message, /still starting/);
 });
 
 test('status counts waiting starts and unstarted open W*-start files in pending without double-counting', (t) => {
