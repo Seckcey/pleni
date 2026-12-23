@@ -139,7 +139,8 @@ export function createStore({ settings, roots, demo = false, relay = true, now =
   function pollTool(name) {
     const result = poll(sources[name]);
     if (result && result.ok !== false) seen.add(name);
-    return result?.missing && (seen.has(name) || current.sources[name].root) ? { ...result, missing: false } : result;
+    const { root, roots } = current.sources[name]; // `roots`: Claude Code's extra folders
+    return result?.missing && (seen.has(name) || root || roots?.length) ? { ...result, missing: false } : result;
   }
 
   function detail(key, since) {

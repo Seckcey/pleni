@@ -204,6 +204,9 @@ test('an AI tool this computer does not have is missing, not in trouble', (t) =>
   const plain = { enabled: true, ok: false, error: 'Pleni could not find the folder.', count: 0 };
   assert.deepEqual(makeStore({ f }).store.snapshot().sources.codex, { ...plain, missing: true });
   assert.deepEqual(makeStore({ f, settings: { sources: { codex: { root: ROOTS.codex } } } }).store.snapshot().sources.codex, plain);
+  f.behaviour.missingPoll = 'claude';
+  const extra = { claude: { roots: [{ path: '/home/ada/.claude-work', label: 'Work', billing: 'api' }] } };
+  assert.deepEqual(makeStore({ f, settings: { sources: extra } }).store.snapshot().sources.claude, plain);
 
   // So is one that was there before, also after new settings opened the sources again.
   const g = fakes();
