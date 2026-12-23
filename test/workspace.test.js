@@ -89,6 +89,40 @@ test('stripApiKeys removes all 8 API billing env keys case-insensitively and pre
   assert.deepEqual(stripApiKeys(null), {});
 });
 
+test('without the relay files (a copy from npm) the workspace writes nothing and starts nothing', async (t) => {
+  const root = tempDir(t);
+  const projectsDir = path.join(root, 'projects');
+  fs.mkdirSync(projectsDir, { recursive: true });
+  const started = [];
+  const ws = createWorkspace({
+    dir: path.join(root, 'pleni', 'mailboxes'),
+    relaySrcDir: path.join(root, 'pleni', 'relay'),
+    projectsDir,
+    platform: 'win32',
+    env: { PATH: '' },
+    spawn: (...args) => { started.push(args); return { once() {}, unref() {} }; },
+    execFile: (...args) => { started.push(args); args.at(-1)?.(null, '', ''); },
+  });
+  assert.equal(ws.installed, false);
+  assert.equal(ws.hqRoot, null, 'no folder to offer as the mailbox');
+  ws.ensure({ orchestrator: { plannerModel: 'gpt-5.4' } });
+
+  const status = ws.status({});
+  assert.deepEqual([status.ok, status.clone, status.supported, status.running, status.halted], [true, false, false, false, false]);
+  assert.deepEqual(status.boxes, []);
+  for (const run of [ws.start({}), ws.stop({}), ws.clearHalt('all', {}), ws.enroll({})]) {
+    const result = await run;
+    assert.deepEqual([result.ok, result.status], [false, 409]);
+    assert.match(result.error, /comes only with a clone of Pleni/);
+  }
+  // The AI tools can still be checked: that needs no mailbox.
+  const checked = await ws.checkTools({});
+  assert.deepEqual(checked.tools.items.map((tool) => tool.id), ['codex', 'claude', 'antigravity', 'grok']);
+  assert.deepEqual(started, []);
+  assert.deepEqual(fs.readdirSync(root), ['projects']);
+  assert.deepEqual(fs.readdirSync(projectsDir), []);
+});
+
 test('createWorkspace.ensure creates HQ and the 4 lab mailboxes with expected files and settings', (t) => {
   const root = tempDir(t);
   const dir = path.join(root, 'mailboxes');

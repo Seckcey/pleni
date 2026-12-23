@@ -34,9 +34,17 @@ function runCli(args, env) {
   return spawnSync(process.execPath, [CLI, ...args], { cwd: REPO, env, encoding: 'utf8', timeout: 20000 });
 }
 
+// The files the npm package holds, laid out the way npx keeps them.
+function npmCopy(t) {
+  const dir = path.join(tempDir(t), 'node_modules', 'pleni');
+  const { files } = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
+  for (const name of ['package.json', ...files]) fs.cpSync(path.join(REPO, name), path.join(dir, name), { recursive: true });
+  return dir;
+}
+
 // Starts the CLI and resolves once it prints its address.
-function startCli(t, args, env) {
-  const child = spawn(process.execPath, [CLI, ...args], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
+function startCli(t, args, env, script = CLI) {
+  const child = spawn(process.execPath, [script, ...args], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = { stdout: '', stderr: '' };
   child.stdout.setEncoding('utf8').on('data', (text) => { out.stdout += text; });
   child.stderr.setEncoding('utf8').on('data', (text) => { out.stderr += text; });
@@ -281,6 +289,39 @@ test('pleni --demo runs, answers, uses PLENI_HOME and stops', RUN, async (t) => 
   assert.equal(settings.file, path.join(home, 'settings.json'));
 
   await stopCli(cli);
+});
+
+test('a copy from npm has no relay: it makes no mailboxes, and keeps the folder the person chose', RUN, async (t) => {
+  const dir = npmCopy(t);
+  const script = path.join(dir, 'bin', 'pleni.js');
+  const shipped = fs.readdirSync(dir).sort();
+  const get = async (cli, url) => (await fetch(`http://127.0.0.1:${cli.port}${url}`, { headers: { cookie: cli.cookie } })).json();
+
+  const fresh = startCli(t, ['--port', '0'], cliEnv(tempDir(t)), script);
+  const first = await fresh.ready;
+  const snap = await get(first, '/api/snapshot');
+  assert.deepEqual([snap.tasks, snap.sources.mailbox], [null, null], 'no mailbox, and no error about one');
+  assert.deepEqual([snap.actions.relay, snap.actions.dispatchTask], [false, false]);
+  const relay = await get(first, '/api/relay');
+  assert.deepEqual([relay.clone, relay.supported, relay.boxes], [false, false, []]);
+  await stopCli(fresh);
+  // The next update replaces this folder, so anything written here would be lost.
+  assert.deepEqual(fs.readdirSync(dir).sort(), shipped, 'nothing is written beside the program');
+
+  const home = tempDir(t);
+  const root = path.join(tempDir(t), 'my-mailbox');
+  fs.mkdirSync(path.join(root, 'tasks', 'T-001'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'tasks', 'T-001', 'assignment.md'), '# T-001: Tidy the invoices\n');
+  const file = path.join(home, 'settings.json');
+  const saved = JSON.stringify({ sources: { mailbox: { enabled: true, root } } });
+  fs.writeFileSync(file, saved);
+  const own = startCli(t, ['--port', '0'], cliEnv(home), script);
+  const second = await own.ready;
+  const mine = await get(second, '/api/snapshot');
+  assert.deepEqual(mine.tasks.map((task) => task.id), ['T-001']);
+  assert.deepEqual([mine.actions.relay, mine.actions.dispatchTask], [false, true]);
+  await stopCli(own);
+  assert.equal(fs.readFileSync(file, 'utf8'), saved, 'the settings file stays as it was');
 });
 
 test('--config chooses where settings are saved', RUN, async (t) => {

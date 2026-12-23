@@ -330,6 +330,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: true,
     answers: false,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({}, 'linux').snapshot().actions, {
     openTerminal: false,
@@ -337,6 +338,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: false,
     answers: false,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({}, 'darwin').snapshot().actions, {
     openTerminal: false,
@@ -344,6 +346,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: false,
     answers: false,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({ actions: { answers: true } }, 'win32').snapshot().actions, {
     openTerminal: true,
@@ -351,6 +354,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: true,
     answers: true,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({ actions: { answers: true } }, 'linux').snapshot().actions, {
     openTerminal: false,
@@ -358,6 +362,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: false,
     answers: true,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({}, 'win32', true).snapshot().actions, {
     openTerminal: false,
@@ -365,7 +370,18 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: false,
     answers: false,
     dispatchTask: false,
+    relay: true,
   });
+});
+
+test('a copy without the relay reads a mailbox only when the person chose its folder', () => {
+  const make = (roots) => createStore({ settings: cleanSettings({}), roots, relay: false, now: clock(), factories: fakes().factories, platform: 'linux' }).snapshot();
+  const none = make({ ...ROOTS, mailbox: null });
+  assert.deepEqual([none.tasks, none.sources.mailbox], [null, null], 'off, not an error');
+  assert.deepEqual([none.actions.relay, none.actions.dispatchTask], [false, false]);
+  const own = make(ROOTS);
+  assert.equal(own.sources.mailbox.ok, true);
+  assert.deepEqual([own.actions.relay, own.actions.dispatchTask], [false, true]);
 });
 
 test('turning answers on keeps the sources and shows at once', () => {

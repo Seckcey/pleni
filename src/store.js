@@ -37,8 +37,9 @@ const MAX_DISMISSED = 1000;
 // `factories` replaces the source constructors (tests use it to inject fake sources).
 // `stateDir` is where dismissed notices are kept (next to the settings); without it they last
 // only while Pleni runs, which is how the demo works. `platform` decides whether the Open in
-// PowerShell button can work here (Windows only for now).
-export function createStore({ settings, roots, demo = false, now = Date.now, factories = {}, stateDir = null, platform = process.platform } = {}) {
+// PowerShell button can work here (Windows only for now). `relay` is false for a copy of Pleni
+// without the relay's files, which keeps no mailboxes of its own (src/workspace.js).
+export function createStore({ settings, roots, demo = false, relay = true, now = Date.now, factories = {}, stateDir = null, platform = process.platform } = {}) {
   const make = { ...FACTORIES, ...factories };
   let current = cleanSettings(settings);
   let currentRoots = { ...roots };
@@ -71,7 +72,8 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
       grok: config.grok.enabled ? start('grok', { root: r.grok, settings: current, now }, r.grok) : null,
       grokbot: config.grokbot.enabled ? start('grokbot', { root: r.grokbot, settings: current, now }, r.grokbot) : null,
       antigravity: config.antigravity.enabled ? start('antigravity', { root: r.antigravity, settings: current, now }, r.antigravity) : null,
-      mailbox: config.mailbox.enabled ? start('mailbox', { root: r.mailbox, settings: current, now }, r.mailbox) : null,
+      // Without mailboxes of its own (a copy from npm), Pleni reads only a folder the person chose.
+      mailbox: config.mailbox.enabled && (relay || r.mailbox) ? start('mailbox', { root: r.mailbox, settings: current, now }, r.mailbox) : null,
     };
   }
 
@@ -121,7 +123,8 @@ export function createStore({ settings, roots, demo = false, now = Date.now, fac
       newAgent: windows && !demo,
       send: windows && !demo,
       answers: current.actions.answers === true,
-      dispatchTask: !demo,
+      dispatchTask: !demo && !!sources.mailbox,
+      relay: relay === true,
     };
     const snap = buildSnapshot({ now: t, settings: demo ? demoSettings(current) : current, dismissed, actions, asks, demo, ...polled });
     // Not enumerable, so they never show up in the JSON itself.
