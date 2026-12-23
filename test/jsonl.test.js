@@ -321,34 +321,45 @@ test('fileActivityMs catches Windows open-handle ctime updates without misclassi
 
   // Long-open NTFS file: created 25h ago, mtime still stuck at creation, ctime updated now.
   assert.equal(
-    fileActivityMs({ birthtimeMs: now - 25 * H, mtimeMs: now - 25 * H, ctimeMs: now }),
+    fileActivityMs({ birthtimeMs: now - 25 * H, mtimeMs: now - 25 * H, ctimeMs: now }, 'win32'),
     now,
   );
 
   // Partially-flushed NTFS file: created 30h ago, mtime stuck at 25h ago, ctime updated now.
   assert.equal(
-    fileActivityMs({ birthtimeMs: now - 30 * H, mtimeMs: now - 25 * H, ctimeMs: now }),
+    fileActivityMs({ birthtimeMs: now - 30 * H, mtimeMs: now - 25 * H, ctimeMs: now }, 'win32'),
     now,
   );
 
   // Newly-created file backdated via utimesSync (test fixture) or old copied file: keep mtime.
   assert.equal(
-    fileActivityMs({ birthtimeMs: now, mtimeMs: now - 48 * H, ctimeMs: now }),
+    fileActivityMs({ birthtimeMs: now, mtimeMs: now - 48 * H, ctimeMs: now }, 'win32'),
     now - 48 * H,
   );
   assert.equal(
-    fileActivityMs({ birthtimeMs: now - 20_000, mtimeMs: now - 48 * H, ctimeMs: now }),
+    fileActivityMs({ birthtimeMs: now - 20_000, mtimeMs: now - 48 * H, ctimeMs: now }, 'win32'),
     now - 48 * H,
   );
 
   // Systems without birthtime (0) or normal files where mtime >= ctime: keep mtime.
   assert.equal(
-    fileActivityMs({ birthtimeMs: 0, mtimeMs: now - 25 * H, ctimeMs: now }),
+    fileActivityMs({ birthtimeMs: 0, mtimeMs: now - 25 * H, ctimeMs: now }, 'win32'),
     now - 25 * H,
   );
   assert.equal(
-    fileActivityMs({ birthtimeMs: now - 2 * H, mtimeMs: now, ctimeMs: now - 1000 }),
+    fileActivityMs({ birthtimeMs: now - 2 * H, mtimeMs: now, ctimeMs: now - 1000 }, 'win32'),
     now,
   );
   assert.equal(fileActivityMs(null), 0);
+});
+
+test('fileActivityMs goes by the modified time alone on a Mac and on Linux', () => {
+  const H = 3600 * 1000;
+  const now = 1_800_000_000_000;
+  // A Mac moves the creation time back with a backdated modified time, and a rename or a change of
+  // permissions moves ctime: neither makes an old file busy.
+  const old = { birthtimeMs: now - 48 * H, mtimeMs: now - 48 * H, ctimeMs: now };
+  assert.equal(fileActivityMs(old, 'darwin'), now - 48 * H);
+  assert.equal(fileActivityMs(old, 'linux'), now - 48 * H);
+  assert.equal(fileActivityMs(old, 'win32'), now);
 });

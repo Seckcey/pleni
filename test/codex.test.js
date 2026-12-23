@@ -1326,7 +1326,7 @@ test('tracks code-mode load(run)(load(fable)) ProcessStartInfo spawns across >32
   assert.equal(s.shellSpawns[0].endAt, tDone);
 });
 
-test('keeps long-running sessions whose Windows mtime stays stuck past recentHours while ctime updates', (t) => {
+test('keeps long-running sessions whose Windows mtime stays stuck past recentHours while ctime updates', { skip: process.platform !== 'win32' && 'the rule is for Windows only' }, (t) => {
   const root = codexHome(t);
   const HOUR = 60 * MINUTE;
   const liveFile = rollout(root, MAIN, {
