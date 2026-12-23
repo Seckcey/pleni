@@ -55,7 +55,7 @@ function session(key, extra = {}) {
 // Fake sources that record how they were made and used.
 function fakes() {
   const made = [];
-  const behaviour = { throwOnPoll: null, junkPoll: null, throwOnCreate: null, throwOnDetail: false };
+  const behaviour = { throwOnPoll: null, junkPoll: null, throwOnCreate: null, throwOnDetail: false, missingPoll: null };
   const factory = (name) => (options) => {
     if (behaviour.throwOnCreate === name) throw new Error('secret stack detail');
     const source = {
@@ -67,6 +67,7 @@ function fakes() {
         this.polls++;
         if (behaviour.throwOnPoll === name) throw new Error('secret stack detail');
         if (behaviour.junkPoll === name) return 'junk';
+        if (behaviour.missingPoll === name) return { ok: false, missing: true, error: 'Pleni could not find the folder.', root: options.root, sessions: [] };
         if (name === 'mailbox') {
           return { ok: true, error: null, root: options.root, name: 'mailbox', tasks: [], events: [], relay: null };
         }
@@ -182,6 +183,40 @@ test('a failing source shows a plain message and the others keep working', () =>
   assert.deepEqual(shot.sources.codex, { enabled: true, ok: false, error: 'Pleni could not start reading Codex.', count: 0 });
   assert.deepEqual(shot.sources.mailbox, { enabled: true, ok: false, error: 'Choose a mailbox folder in Settings.', count: 0 });
   assert.equal(shot.sources.claude.ok, true);
+});
+
+test('an AI tool this computer does not have is missing, not in trouble', (t) => {
+  const none = fs.mkdtempSync(path.join(os.tmpdir(), 'pleni-store-'));
+  t.after(() => fs.rmSync(none, { recursive: true, force: true }));
+  const tools = ['claude', 'codex', 'grok', 'grokbot', 'antigravity'];
+  const roots = { ...Object.fromEntries(tools.map((name) => [name, path.join(none, name)])), claudeDesktop: null, mailbox: null };
+  const real = createStore({ settings: cleanSettings({}), roots, relay: false, now: clock() });
+  const { sources } = real.snapshot();
+  for (const name of tools) {
+    assert.match(sources[name].error, /^Pleni could not find the /, name);
+    assert.deepEqual(sources[name], { enabled: true, ok: false, missing: true, error: sources[name].error, count: 0 }, name);
+  }
+  real.close();
+
+  // A folder the person typed in Settings is one they expect to be there.
+  const f = fakes();
+  f.behaviour.missingPoll = 'codex';
+  const plain = { enabled: true, ok: false, error: 'Pleni could not find the folder.', count: 0 };
+  assert.deepEqual(makeStore({ f }).store.snapshot().sources.codex, { ...plain, missing: true });
+  assert.deepEqual(makeStore({ f, settings: { sources: { codex: { root: ROOTS.codex } } } }).store.snapshot().sources.codex, plain);
+  f.behaviour.missingPoll = 'claude';
+  const extra = { claude: { roots: [{ path: '/home/ada/.claude-work', label: 'Work', billing: 'api' }] } };
+  assert.deepEqual(makeStore({ f, settings: { sources: extra } }).store.snapshot().sources.claude, plain);
+
+  // So is one that was there before, also after new settings opened the sources again.
+  const g = fakes();
+  const { store, now } = makeStore({ f: g });
+  assert.equal(store.snapshot().sources.codex.ok, true);
+  g.behaviour.missingPoll = 'codex';
+  now.set(NOW + 60_000);
+  assert.deepEqual(store.snapshot().sources.codex, plain);
+  store.reload(cleanSettings({ content: 'none' }), ROOTS);
+  assert.deepEqual(store.snapshot().sources.codex, plain);
 });
 
 test('detail is routed by the key prefix', () => {
@@ -330,6 +365,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: true,
     answers: false,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({}, 'linux').snapshot().actions, {
     openTerminal: false,
@@ -337,6 +373,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: false,
     answers: false,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({}, 'darwin').snapshot().actions, {
     openTerminal: false,
@@ -344,6 +381,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: false,
     answers: false,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({ actions: { answers: true } }, 'win32').snapshot().actions, {
     openTerminal: true,
@@ -351,6 +389,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: true,
     answers: true,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({ actions: { answers: true } }, 'linux').snapshot().actions, {
     openTerminal: false,
@@ -358,6 +397,7 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: false,
     answers: true,
     dispatchTask: true,
+    relay: true,
   });
   assert.deepEqual(make({}, 'win32', true).snapshot().actions, {
     openTerminal: false,
@@ -365,7 +405,18 @@ test('the snapshot enables core window actions on Windows, dispatchTask everywhe
     send: false,
     answers: false,
     dispatchTask: false,
+    relay: true,
   });
+});
+
+test('a copy without the relay reads a mailbox only when the person chose its folder', () => {
+  const make = (roots) => createStore({ settings: cleanSettings({}), roots, relay: false, now: clock(), factories: fakes().factories, platform: 'linux' }).snapshot();
+  const none = make({ ...ROOTS, mailbox: null });
+  assert.deepEqual([none.tasks, none.sources.mailbox], [null, null], 'off, not an error');
+  assert.deepEqual([none.actions.relay, none.actions.dispatchTask], [false, false]);
+  const own = make(ROOTS);
+  assert.equal(own.sources.mailbox.ok, true);
+  assert.deepEqual([own.actions.relay, own.actions.dispatchTask], [false, true]);
 });
 
 test('turning answers on keeps the sources and shows at once', () => {

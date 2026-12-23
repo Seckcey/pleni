@@ -22,7 +22,7 @@ covers everything outside this folder.
 | `public/`                               | Pictures, the tour video, fonts, brand files, the brand kit, the share page    |
 | `legal/`                                | Terms of service and privacy statement, shown at `/terms/` and `/privacy/`     |
 | `scripts/`                              | The build, the release-notes and legal-page renderers, and the tests           |
-| `deploy/`                               | The updater that runs on Coastline, with its systemd service and timer         |
+| `deploy/`                               | The updater that runs on the server, and a systemd service and timer for it    |
 | `Dockerfile`, `nginx.conf`, `compose*`  | The production container                                                       |
 | `../docs/releases/vX.Y.Z.md`            | Pleni's release notes; What's new shows the ones for the version on the page   |
 
@@ -38,7 +38,7 @@ npm run typecheck
 SOURCE_REVISION="$(git rev-parse HEAD)" npm run build   # makes website/dist
 ```
 
-`npm test` runs `scripts/*.test.mjs`. The updater's tests run on Linux only (Coastline is Linux).
+`npm test` runs `scripts/*.test.mjs`. The updater's tests run on Linux only (the server is Linux).
 The GitHub check (`.github/workflows/website.yml`) runs the same, then builds the production
 container, starts it, and checks its pages, `release.json`, a real 404, and the old addresses'
 redirects. It runs when something in `website/`, `docs/releases/`, the root `package.json` or
@@ -69,15 +69,17 @@ notes (`releaseNotes`).
 merge, publish to npm first, then the GitHub release. The site shows the new version within about
 15 minutes of both.
 
-## On Coastline
+## On the server
+
+The site moved to another 8 West server on 2026-11-28. The folder, the port and the public address
+stayed the same.
 
 | Setting                  | Value                                                         |
 | ------------------------ | ------------------------------------------------------------- |
-| Host                     | `ssh coastline`                                               |
 | App folder               | `/srv/8west/apps/plenipo-website`                             |
 | Compose project          | `plenipo-website`                                             |
 | Container port           | `8080`, bound to `127.0.0.1:14380` only                       |
-| Docker network           | `10.204.229.0/28` (`compose.coastline.yaml`)                  |
+| Docker network           | `10.204.229.0/28` (`compose.coastline.yaml`, an older name)   |
 | Cloudflare Tunnel origin | `http://127.0.0.1:14380`                                      |
 | Public address           | `https://getplenipo.com/`                                     |
 
@@ -87,8 +89,9 @@ in Cloudflare, outside this repository.
 
 ### How it updates itself
 
-A systemd timer runs `deploy/auto-release.sh` every 15 minutes, as the account that owns the app
-folder (never as root). Each run:
+A cron line on the server runs `bin/auto-release.sh`, a copy of `deploy/auto-release.sh`, every 15
+minutes, as the account that owns the app folder (never as root). A server that uses systemd timers
+can run it from the service and timer in `deploy/` instead. Each run:
 
 1. finds Pleni's latest published GitHub release (not a draft or pre-release) and checks npm has
    that version, since the page tells people to run `npx pleni`. Until npm has it, the running
@@ -100,9 +103,9 @@ folder (never as root). Each run:
    run at the last commit that changed `website/` or its workflow. `--force` never skips these;
 4. exports the website and the notes into a new folder that is never edited,
    `releases/<commit>-v<version>`, and builds `plenipo-website:<commit>-v<version>`;
-5. swaps the container while holding `/srv/8west/port-allocations/allocations.lock`, then checks
-   health, the home page and its What's new for this version, `release.json`, the terms and
-   privacy pages, a real 404, the image, its restart count, and the loopback-only port;
+5. swaps the container while holding the port lock (`ALLOCATION_LOCK`), then checks health, the
+   home page and its What's new for this version, `release.json`, the terms and privacy pages, a
+   real 404, the image, its restart count, and the loopback-only port;
 6. if a check fails, puts the previous image back, with the Compose files it was started from.
 
 It keeps `auto-release/current.env` (what runs now), `auto-release/release.json`,
@@ -114,84 +117,93 @@ prunes images, and never touches other services, the firewall, DNS or the Tunnel
 Options: `--check` (say what would happen, change nothing), `--force` (rebuild even if up to
 date), `--version X.Y.Z` (show an older Pleni release), and `--source-ref REF` (website code from
 another branch, tag or commit). `PORT`, `SUBNET` and `ALLOCATION_LOCK` can be changed in
-`/srv/8west/apps/plenipo-website/auto-release.env`.
+`/srv/8west/apps/plenipo-website/auto-release.env`. The lock is a file that must already be there;
+without that setting it is `/srv/8west/port-allocations/allocations.lock`.
 
 ### Switch the updater from Plenipo to Pleni (once, after the move)
 
-Until this is done, Coastline keeps showing the site from the Plenipo repository, as before. Run
-it after the pull request that moved the site is merged. Replace `REVIEWED_PLENI_COMMIT` with
-that merge commit on Pleni's `main` (the full 40-character id).
+Until this is done, the server keeps showing the site from the Plenipo repository, as before. Sign
+in to the server as the account that owns the app folder. Replace `REVIEWED_PLENI_COMMIT` with the
+commit on Pleni's `main` to start from (the full 40-character id).
 
 ```sh
-ssh coastline
 cd /srv/8west/apps/plenipo-website
 revision="REVIEWED_PLENI_COMMIT"
-deploy_user="$(stat -c %U .)"
+stamp="$(date +%Y%m%d-%H%M)"
 
-# 1. Pause the timer, and wait until no update is running.
-sudo systemctl disable --now plenipo-website-update.timer
-sudo -u "$deploy_user" flock auto-release/run.lock true
+# 1. Pause the updates: keep a copy of the crontab, put a # in front of the updater's line, and
+#    wait until no update is running.
+crontab -l > "auto-release/crontab.before-pleni-$stamp"
+sed -E '/auto-release\.sh/ s/^[^#]/#&/' "auto-release/crontab.before-pleni-$stamp" | crontab -
+crontab -l | grep auto-release.sh        # the line must now start with #
+flock auto-release/run.lock true
 
 # 2. Keep a copy of the current updater and its settings, to go back if needed.
-stamp="$(date +%Y%m%d-%H%M)"
-sudo -u "$deploy_user" cp -p bin/auto-release.sh "bin/auto-release.sh.before-pleni-$stamp"
-[ -f auto-release.env ] && sudo -u "$deploy_user" cp -p auto-release.env "auto-release.env.before-pleni-$stamp"
+cp -p bin/auto-release.sh "bin/auto-release.sh.before-pleni-$stamp"
+[ -f auto-release.env ] && cp -p auto-release.env "auto-release.env.before-pleni-$stamp"
 
 # 3. The settings must not point at the Plenipo repository. This shows any line that does:
 grep -nE '^(REPO_URL|REPO_API|SOURCE_REF)=' auto-release.env 2> /dev/null || echo "none: good"
 #    If it showed lines, take them out (the new updater knows Pleni's addresses):
-#    sudo -u "$deploy_user" sed -i -E '/^(REPO_URL|REPO_API|SOURCE_REF)=/d' auto-release.env
+#    sed -i -E '/^(REPO_URL|REPO_API|SOURCE_REF)=/d' auto-release.env
+#    The port lock must be there. On a server without the shared one, use a file of the site's own:
+if [ ! -f /srv/8west/port-allocations/allocations.lock ] && ! grep -qs '^ALLOCATION_LOCK=' auto-release.env; then
+  touch auto-release/port.lock
+  echo "ALLOCATION_LOCK=$PWD/auto-release/port.lock" >> auto-release.env
+fi
 
 # 4. Install the reviewed updater from Pleni.
-updater_tmp="$(sudo -u "$deploy_user" mktemp bin/.auto-release.XXXXXX)"
-sudo -u "$deploy_user" curl -fsSL \
+updater_tmp="$(mktemp bin/.auto-release.XXXXXX)"
+curl -fsSL \
   "https://raw.githubusercontent.com/Seckcey/pleni/$revision/website/deploy/auto-release.sh" \
   -o "$updater_tmp"
-sudo -u "$deploy_user" bash -n "$updater_tmp"
-sudo -u "$deploy_user" chmod 755 "$updater_tmp"
-sudo -u "$deploy_user" mv "$updater_tmp" bin/auto-release.sh
+bash -n "$updater_tmp"
+chmod 755 "$updater_tmp"
+mv "$updater_tmp" bin/auto-release.sh
 
 # 5. See what it would do, then do it.
-sudo -u "$deploy_user" bin/auto-release.sh --source-ref "$revision" --check
-sudo -u "$deploy_user" bin/auto-release.sh --source-ref "$revision"
+bin/auto-release.sh --source-ref "$revision" --check
+bin/auto-release.sh --source-ref "$revision"
 
-# 6. Turn the timer back on.
-sudo systemctl enable --now plenipo-website-update.timer
-systemctl list-timers plenipo-website-update.timer
+# 6. Turn the updates back on.
+crontab "auto-release/crontab.before-pleni-$stamp"
+crontab -l | grep auto-release.sh
 ```
 
-Step 5's check should end with a plan for `version 0.2.0` (or the newest Pleni release), and the
-real run with `Done: the site shows v0.2.0 with its notes`. Then open
+Step 5's check should end with a plan for the newest Pleni release, such as `version 0.5.0`, and the
+real run with `Done: the site shows v0.5.0 with its notes`. Then open
 <https://getplenipo.com/release.json>: it should show Pleni's version and a `sourceRevision` from
 Pleni's repository.
 
 - If a download or syntax check fails, stop before `mv`; the installed updater stays as it was.
 - If a run says **Waiting for passing ... checks** or **Waiting for npm**, the current site keeps
-  running. Turn the timer back on; it tries again every 15 minutes.
+  running. Turn the updates back on; it tries again every 15 minutes.
 - If the new site fails a check, the updater puts the old one back by itself and says so.
-- To go back to the Plenipo-based updater: pause the timer, copy the `before-pleni` files back
-  over `bin/auto-release.sh` and `auto-release.env`, and turn the timer back on.
+- To go back to the Plenipo-based updater: pause the updates, copy the `before-pleni` files back
+  over `bin/auto-release.sh` and `auto-release.env`, and turn the updates back on.
 
 ### Check on it, pause it, go back
 
 ```sh
-systemctl status plenipo-website-update          # the last run: finished, or why it stopped
-journalctl -u plenipo-website-update -n 100      # what each run did
-tail -n 5 /srv/8west/apps/plenipo-website/auto-release/history.jsonl
-sudo systemctl disable --now plenipo-website-update.timer    # pause automatic updates
-sudo -u "$(stat -c %U /srv/8west/apps/plenipo-website)" \
-  /srv/8west/apps/plenipo-website/bin/auto-release.sh --version 0.1.0   # show an older release
+cd /srv/8west/apps/plenipo-website
+crontab -l | grep auto-release.sh        # the updater's line, with the log file it writes to
+tail -n 5 auto-release/history.jsonl     # one line per update or roll-back
+bin/auto-release.sh --version 0.4.0      # show an older release
 ```
 
-Going back to an older release while the timer is on lasts only until the next run; pause the
-timer first to stay on it. Release folders are read-only; to delete an old one, run
-`chmod -R u+w` on it first, and keep the current and previous ones (`auto-release/current.env`).
+To pause automatic updates, run `crontab -e` and put a `#` in front of the updater's line. Take it
+out again to turn them back on.
+
+Going back to an older release while the updates are on lasts only until the next run; pause them
+first to stay on it. Release folders are read-only; to delete an old one, run `chmod -R u+w` on it
+first, and keep the current and previous ones (`auto-release/current.env`).
 
 ## Rules
 
-- Container builds, tests and previews run on Coastline, never on Docker Desktop.
-- Hold `/srv/8west/port-allocations/allocations.lock` while checking, reserving and starting a
-  port. Never remove that lock file or the updater's `run.lock`.
+- Container builds, tests and previews run on a server or in the GitHub check, never on Docker
+  Desktop.
+- Hold the port lock (`ALLOCATION_LOCK`) while checking, reserving and starting a port. Never remove
+  that lock file or the updater's `run.lock`.
 - Never prune images, stop another project's containers, or change the firewall, DNS, the Tunnel
   or Docker's address pools for a website release.
 - Pictures of Pleni come from its demo (`npx pleni --demo`), never from real sessions.

@@ -80,7 +80,7 @@ export function createClaudeSource({ root, extraRoots = [], desktopRoot = null, 
         refreshDesktop();
         desktopAt = t;
       }
-      if (!found) return reply(false, 'Pleni could not find the Claude Code projects folder.', []);
+      if (!found) return { ...reply(false, 'Pleni could not find the Claude Code projects folder.', []), missing: true };
       for (const state of files.values()) readTranscript(state);
       for (const journal of journals.values()) readJournal(journal);
       sessions = buildSessions(t);

@@ -33,8 +33,8 @@ const RANKS = {
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 const gitCache = new Map();
 
-// `actions` says which actions the page may offer: { openTerminal, newAgent, send, answers, dispatchTask },
-// each true when that button can work on this computer.
+// `actions` says which actions the page may offer: { openTerminal, newAgent, send, answers, dispatchTask,
+// relay }, each true when that button can work on this computer.
 // `asks` are the questions Pleni holds for the person (src/answers.js), as createAsks().list() gives them.
 export function buildSnapshot({ now, settings, claude = null, codex = null, grok = null, grokbot = null, antigravity = null, mailbox = null, dismissed = null, actions = null, asks = null, demo = false } = {}) {
   const s = cleanSettings(settings);
@@ -120,6 +120,7 @@ export function buildSnapshot({ now, settings, claude = null, codex = null, grok
       send: actions?.send === true,
       answers: actions?.answers === true,
       dispatchTask: actions?.dispatchTask === true,
+      relay: actions?.relay === true,
     },
     // Whether the Map's AI tools button is pressed: each AI tool has a tile, with its sessions under it.
     toolTiles: s.toolTiles,
@@ -2005,7 +2006,7 @@ function dismissedAt(dismissed) {
 function sourceInfo(result, count) {
   if (!isObject(result)) return { enabled: false, ok: true, error: null, count: 0 };
   const error = typeof result.error === 'string' && result.error ? result.error : null;
-  return { enabled: true, ok: result.ok !== false, error, count };
+  return { enabled: true, ok: result.ok !== false, ...(result.missing === true ? { missing: true } : {}), error, count };
 }
 
 function sessionsOf(result) {

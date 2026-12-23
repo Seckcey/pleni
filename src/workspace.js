@@ -43,6 +43,7 @@ const ENROLL_TIMEOUT_MS = 90_000;
 
 const MESSAGES = Object.freeze({
   windowsOnly: 'The mailbox relay runs on Windows PowerShell.',
+  cloneOnly: 'The mailbox relay comes only with a clone of Pleni. The guide on GitHub says how to get one.',
   unknownBox: 'Unknown mailbox.',
   codexMissing: 'Codex CLI was not found on this computer. Install Codex and run "codex login" first.',
   enrollDirMissing: 'Create the projects folder before enrolling HQ.',
@@ -102,7 +103,9 @@ export function stripApiKeys(env = process.env) {
   return out;
 }
 
-// Manages the local HQ and 4 fixed lab mailboxes under `dir`.
+// Manages the local HQ and 4 fixed lab mailboxes under `dir`. Only a clone holds the relay's files.
+// A copy from npm has none, and the next update replaces its folder, so a task kept there would be
+// lost: without them (`installed` is false) nothing is written or started, and `hqRoot` is null.
 export function createWorkspace({
   dir = path.join(DEFAULT_REPO_DIR, 'mailboxes'),
   relaySrcDir = path.join(DEFAULT_REPO_DIR, 'relay'),
@@ -113,6 +116,7 @@ export function createWorkspace({
   env = process.env,
   now = Date.now,
 } = {}) {
+  const installed = fs.existsSync(path.join(relaySrcDir, 'bin', 'bridge-relay.ps1'));
   const hqRoot = path.join(dir, 'hq');
   const boxes = [
     { id: 'hq', name: 'HQ', tool: 'codex', root: hqRoot, isHq: true },
@@ -125,6 +129,7 @@ export function createWorkspace({
 
   function ensure(settings) {
     if (settings !== undefined) lastSettings = settings;
+    if (!installed) return;
     const current = settings ?? lastSettings;
     fs.mkdirSync(dir, { recursive: true });
     for (const box of boxes) {
@@ -185,7 +190,7 @@ export function createWorkspace({
   function status(settings) {
     if (settings !== undefined) lastSettings = settings;
     const current = settings ?? lastSettings;
-    const list = boxes.map((box) => {
+    const list = (installed ? boxes : []).map((box) => {
       const lock = readLockStatus(box.root);
       const state = readJson(path.join(box.root, '.relay', 'state.json'), MAX_JSON_BYTES);
       const coord = readJson(path.join(box.root, '.relay', 'coordinator.json'), MAX_JSON_BYTES);
@@ -209,7 +214,8 @@ export function createWorkspace({
     return {
       ok: true,
       demo: false,
-      supported: platform === 'win32',
+      clone: installed,
+      supported: installed && platform === 'win32',
       running: list.some((b) => b.running),
       halted: list.some((b) => b.halted),
       orchestrator: cleanOrchestrator(current?.orchestrator),
@@ -219,6 +225,7 @@ export function createWorkspace({
   }
 
   async function start(settings) {
+    if (!installed) return refuse(409, MESSAGES.cloneOnly);
     if (platform !== 'win32') return refuse(409, MESSAGES.windowsOnly);
     if (settings !== undefined) lastSettings = settings;
     ensure(settings);
@@ -286,6 +293,7 @@ export function createWorkspace({
   }
 
   async function stop(settings) {
+    if (!installed) return refuse(409, MESSAGES.cloneOnly);
     if (settings !== undefined) lastSettings = settings;
     if (platform === 'win32') {
       const psExe = powershellExe(env);
@@ -301,6 +309,7 @@ export function createWorkspace({
   }
 
   async function clearHalt(boxId = 'all', settings) {
+    if (!installed) return refuse(409, MESSAGES.cloneOnly);
     if (settings !== undefined) lastSettings = settings;
     if (typeof boxId !== 'string') return refuse(400, MESSAGES.unknownBox);
     const targets = boxId === 'all' ? boxes : boxes.filter((b) => b.id === boxId);
@@ -327,6 +336,7 @@ export function createWorkspace({
   }
 
   async function enroll(settings) {
+    if (!installed) return refuse(409, MESSAGES.cloneOnly);
     if (settings !== undefined) lastSettings = settings;
     if (platform !== 'win32') return refuse(409, MESSAGES.windowsOnly);
     if (!coordDir || !projectsDir || !fs.existsSync(projectsDir)) {
@@ -379,7 +389,7 @@ export function createWorkspace({
     terminateTracked(tracked);
   }
 
-  return { dir, hqRoot, ensure, status, start, stop, clearHalt, checkTools, enroll, close };
+  return { dir, hqRoot: installed ? hqRoot : null, installed, ensure, status, start, stop, clearHalt, checkTools, enroll, close };
 }
 
 function powershellExe(env) {

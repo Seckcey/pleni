@@ -360,7 +360,7 @@ export async function start({ port, configFile, demo = false, open = false, rene
   const { createStore } = await import('./store.js');
   // Dismissed notices are kept next to the settings, so every device sees the same; the demo keeps
   // them only while it runs.
-  const store = createStore({ settings: first.settings, roots: first.roots, demo, stateDir: demo ? null : path.dirname(file) });
+  const store = createStore({ settings: first.settings, roots: first.roots, demo, relay: demo || appWorkspace.installed, stateDir: demo ? null : path.dirname(file) });
   // The password and the signed-in devices sit next to the settings; the demo keeps its own in memory.
   const signin = demo ? createSignin() : createSignin({ file });
   const server = createServer({ store, getSettings: settings.get, saveSettings: settings.save, key, hookKey, signin, workspace: appWorkspace });
@@ -1405,6 +1405,7 @@ function demoRelayStatus(settings) {
   return {
     ok: true,
     demo: true,
+    clone: true,
     supported: true,
     running: true,
     halted: false,

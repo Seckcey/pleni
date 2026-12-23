@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { test as nodeTest } from "node:test";
 
 function test(name, fn) {
-  nodeTest(name, { skip: process.platform !== "linux" && "Coastline's updater runs on Linux" }, fn);
+  nodeTest(name, { skip: process.platform !== "linux" && "the server's updater runs on Linux" }, fn);
 }
 
 const updater = fileURLToPath(new URL("../deploy/auto-release.sh", import.meta.url));

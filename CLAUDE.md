@@ -14,9 +14,9 @@ code, and follow its names, shapes, and file paths.
 - **Read-only by design.** Pleni writes nowhere on this computer except its own settings folder and
   its own `mailboxes/` folder. It never stops a session, and never writes into Claude Code's or
   Codex's folders, or into a mailbox, with these opt-in exceptions:
-  - **The workspace** (`src/workspace.js`) keeps `mailboxes/` inside Pleni's own folder ready: `hq`
-    plus the four lab mailboxes `codex`, `claude`, `antigravity` and `grok`. It copies the relay's
-    files into each one, writes `bin/relay-settings.json` only while that mailbox's relay is not
+  - **The workspace** (`src/workspace.js`) keeps `mailboxes/` inside Pleni's own folder ready, only
+    in a clone (the npm package has no relay): `hq` plus the four lab mailboxes `codex`, `claude`,
+    `antigravity` and `grok`. It copies the relay's files into each one, writes `bin/relay-settings.json` only while that mailbox's relay is not
     running, and changes only the `model` and `effort` values in an existing
     `.relay/coordinator.json` and `.relay/codex.json` when the person saves Settings, then
     Orchestrator. Every write goes through a temp file and `rename`.

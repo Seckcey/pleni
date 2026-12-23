@@ -1527,10 +1527,11 @@ function renderNotices() {
   const newer = updatedTo();
   if (newer) out.push(notice(false, 'Pleni was updated.', `It now runs version ${versionText(newer, true)}. Reload this page to use it.`));
   if (S.conn === 'error') out.push(notice(true, 'Cannot reach Pleni.', `${S.connError} The page keeps trying every few seconds.`));
+  // A tool this computer does not have is no trouble; Where Pleni looks says so.
   const src = (S.snap && S.snap.sources) || {};
   for (const [name, label] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['grokbot', 'Grok Bot'], ['antigravity', 'Antigravity CLI'], ['mailbox', 'The mailbox']]) {
     const s = src[name];
-    if (s && s.enabled && s.ok === false) out.push(notice(false, `${label} could not be read.`, s.error || 'Pleni will try again.'));
+    if (s && s.enabled && s.ok === false && !s.missing) out.push(notice(false, `${label} could not be read.`, s.error || 'Pleni will try again.'));
   }
   // HQ's own trouble is the mailbox's, above; each project mailbox says its own.
   for (const b of hqBoxes()) {
@@ -1688,11 +1689,14 @@ function welcomeHtml() {
   const state = (info) => {
     if (!info) return '';
     if (!info.enabled) return ' <span class="quiet">Turned off.</span>';
+    if (info.missing) return ' <span class="quiet">Not found on this computer.</span>';
     if (info.ok === false) return ` <span class="src-bad">Could not read it. ${esc(String(info.error || 'Pleni will try again.').replace(/\.?$/, '.'))}</span>`;
     return ` <span class="src-ok">On, found ${num(info.count)}.</span>`;
   };
   const where = (path, fallback) => `<code>${esc(path || fallback)}</code>`;
-  const mailbox = `<li><b>Mailboxes:</b> ${where(roots.mailbox, './mailboxes/')}, the automatic workspace for HQ and the four subscription labs.${state(src.mailbox)}</li>`;
+  const mailbox = hasRelay()
+    ? `<li><b>Mailboxes:</b> ${where(roots.mailbox, './mailboxes/')}, the automatic workspace for HQ and the four subscription labs.${state(src.mailbox)}</li>`
+    : roots.mailbox ? `<li><b>Mailbox:</b> ${where(roots.mailbox, '')}, the folder you chose.${state(src.mailbox)}</li>` : '';
   return `<div class="welcome panel">
     <img src="/brand/pip-welcome.webp" alt="" width="168" height="168">
     <div>
@@ -1713,7 +1717,7 @@ function welcomeHtml() {
         <p><a href="#/settings/sources">Change where Pleni looks</a></p>
       </details>
       <h3>Just want to look around?</h3>
-      <p>In the Pleni folder, run <code>node bin/pleni.js --demo</code> in a terminal and open the address it prints. The demo uses made-up sessions, so it needs nothing from you.</p>
+      <p>${hasRelay() ? 'In the Pleni folder, run <code>node bin/pleni.js --demo</code> in a terminal' : 'Run <code>npx pleni --demo</code> in a terminal'} and open the address it prints. The demo uses made-up sessions, so it needs nothing from you.</p>
     </div>
   </div>`;
 }
@@ -2531,7 +2535,7 @@ function setupSteps(where) {
   ];
 }
 
-const guideWanted = () => !watchOnlyOn() && !guideDismissed() && !S.popout;
+const guideWanted = () => hasRelay() && !watchOnlyOn() && !guideDismissed() && !S.popout;
 
 // The guide in full, for Tasks and for Settings, then Orchestrator.
 function guideHtml(where) {
@@ -2559,6 +2563,15 @@ function setupHtml() {
     `<section class="live-setup" aria-labelledby="live-setup-h"><h3 id="live-setup-h">Set up your AI team <span class="quiet">${done} of ${steps.length} done</span></h3>` +
     `<ol>${steps.map(row).join('')}</ol><button type="button" class="link" data-guide-dismiss>Hide this</button></section>`
   );
+}
+
+// False in a copy from npm (npx pleni): the relay and its mailboxes come only with a clone of Pleni.
+function hasRelay() {
+  return !(S.snap && S.snap.actions && S.snap.actions.relay === false);
+}
+
+function cloneNoteHtml() {
+  return `The mailbox relay and its tasks come only with a clone of Pleni, not with <code>npx pleni</code>. ${githubLink('Seckcey/pleni', '#start-here', 'See how to get one')}`;
 }
 
 function watchOnlyOn() {
@@ -2863,7 +2876,7 @@ function paintMapButtons() {
   for (const b of $$('.seg [data-map-layout]')) b.setAttribute('aria-pressed', String(b.dataset.mapLayout === S.mapLayout));
   for (const b of $$('[data-tool-tiles]')) b.setAttribute('aria-pressed', String(toolTilesOn()));
   for (const b of $$('[data-stream-toggle]')) b.setAttribute('aria-pressed', String(liveOpen() && !docked()));
-  for (const b of $$('[data-guide-show]')) b.hidden = watchOnlyOn() || !guideDismissed() || !!S.popout;
+  for (const b of $$('[data-guide-show]')) b.hidden = !hasRelay() || watchOnlyOn() || !guideDismissed() || !!S.popout;
 }
 
 // A box that floats over the map: hidden when it has nothing to say.
@@ -4900,7 +4913,7 @@ function taskHtml(t) {
 }
 
 function canDispatchTask() {
-  return !watchOnlyOn() && canControl() && !!S.snap && !(S.snap.demo === true);
+  return !watchOnlyOn() && canControl() && !!S.snap && !(S.snap.demo === true) && !(S.snap.actions && S.snap.actions.dispatchTask === false);
 }
 
 function tasksBarHtml(tasks) {
@@ -4965,7 +4978,7 @@ async function bulkDeleteSelectedTasks() {
 
 function renderTasks() {
   const showDispatch = canDispatchTask();
-  const guideBtn = S.snap && guideDismissed() && !S.popout ? '<button type="button" class="btn" data-guide-show>Setup guide</button>' : '';
+  const guideBtn = S.snap && hasRelay() && guideDismissed() && !S.popout ? '<button type="button" class="btn" data-guide-show>Setup guide</button>' : '';
   setHtml(
     $('#tasks-actions'),
     guideBtn + (showDispatch ? '<button type="button" class="btn primary" id="tasks-dispatch-btn" data-dispatch-open="">Dispatch task</button>' : ''),
@@ -4978,7 +4991,9 @@ function renderTasks() {
     setText($('#tasks-meta'), '');
     setHtml(
       $('#tasks'),
-      '<p class="empty">No tasks in the workspace mailboxes yet. Check the relay in <a href="#/settings/orchestrator">Settings, under Orchestrator</a>.</p>',
+      hasRelay()
+        ? '<p class="empty">No tasks in the workspace mailboxes yet. Check the relay in <a href="#/settings/orchestrator">Settings, under Orchestrator</a>.</p>'
+        : `<p class="empty">No tasks here. ${cloneNoteHtml()}</p>`,
     );
     return;
   }
@@ -9025,6 +9040,14 @@ function relayStatusHtml() {
   const haltHelp = d.halted || overall === 'halted'
     ? '<p class="note">A halt means a mailbox paused itself after 3 errors in a row or an unexpected file change. Fix the problem above, then click <b>Clear halt</b> to unpause it.</p>'
     : '<p class="note"><b>Enroll HQ workflow</b> creates HQ’s Codex planner and coordinator threads cleanly in their own folders so you can hand off a project feature list. <b>Clear halt</b> unpauses a mailbox if it ever stops itself after repeated errors.</p>';
+  const tools =
+    '<div class="relay-tools"><h4>Subscription AI tools</h4>' +
+    '<p class="note">Pleni uses each lab’s CLI tool signed in with your own subscription (and strips pay-per-use API keys before workers start). Make sure each tool is installed, updated, and signed in on this computer.</p>' +
+    toolsHtml +
+    '</div>' +
+    msg +
+    staleErr;
+  if (d.clone === false) return `<p class="note">${cloneNoteHtml()}</p>${tools}<div class="roll-btns">${checkBtn}</div>`;
   return (
     `<div class="relay-head"><span class="relay-overall"><b>Relay status:</b> <span class="${overallCls}"><span class="state">${esc(overallLabel)}</span></span></span>` +
     `${when ? `<span class="quiet">${when}</span>` : ''}</div>` +
@@ -9035,12 +9058,7 @@ function relayStatusHtml() {
     `<ul class="relay-list" aria-label="Workspace mailboxes">${rows}</ul>` +
     `<div class="roll-btns">${btn('start', r.acting === 'start' ? 'Starting…' : 'Start relay', overall === 'stopped' && !hqNeedsEnroll)}${btn('stop', r.acting === 'stop' ? 'Stopping…' : 'Stop relay', false)}${btn('clearHalt', r.acting === 'clearHalt' ? 'Clearing…' : 'Clear halt', overall === 'halted', !d.halted && overall !== 'halted')}${btn('enroll', r.acting === 'enroll' ? 'Enrolling HQ…' : 'Enroll HQ workflow', hqNeedsEnroll)}${checkBtn}</div>` +
     haltHelp +
-    '<div class="relay-tools"><h4>Subscription AI tools</h4>' +
-    '<p class="note">Pleni uses each lab’s CLI tool signed in with your own subscription (and strips pay-per-use API keys before workers start). Make sure each tool is installed, updated, and signed in on this computer.</p>' +
-    toolsHtml +
-    '</div>' +
-    msg +
-    staleErr
+    tools
   );
 }
 
@@ -10335,14 +10353,14 @@ function renderSettingsForm() {
       `<button type="button" role="tab" id="stab-${id}" data-stab="${id}" aria-controls="spanel-${id}" aria-selected="false" tabindex="-1">${label}</button>`).join('')}</div>
       <label class="page-find"><span class="sr-only">Find a setting</span><input id="s-find" type="search" value="${esc(st.find || '')}" placeholder="Find a setting" autocomplete="off" spellcheck="false" aria-keyshortcuts="/" aria-describedby="s-find-msg"></label></div>
     <p class="sfind-msg" id="s-find-msg" role="status"></p>
-    ${group('orchestrator', 'Your OpenAI planner and coordinator, the subscription relay, and Claude Code question hooks.', `
-    ${guideDismissed() ? '<p class="note"><button type="button" class="btn" data-guide-show>Show setup guide</button></p>' : guideHtml('orchestrator')}
-    <section class="panel" aria-labelledby="s-h-orchestrator" data-find="orchestrator planner coordinator openai codex model effort gpt-5.4 gpt-5.4-mini gpt-5.3-codex o3 o4-mini"><h2 id="s-h-orchestrator">OpenAI Planner &amp; Coordinator</h2>
+    ${group('orchestrator', hasRelay() ? 'Your OpenAI planner and coordinator, the subscription relay, and Claude Code question hooks.' : 'Your AI tools, and answering Claude Code’s questions from here.', `
+    ${hasRelay() && guideDismissed() ? '<p class="note"><button type="button" class="btn" data-guide-show>Show setup guide</button></p>' : guideHtml('orchestrator')}
+    ${hasRelay() ? `<section class="panel" aria-labelledby="s-h-orchestrator" data-find="orchestrator planner coordinator openai codex model effort gpt-5.4 gpt-5.4-mini gpt-5.3-codex o3 o4-mini"><h2 id="s-h-orchestrator">OpenAI Planner &amp; Coordinator</h2>
       <p class="note">Choose the OpenAI models and effort levels for your HQ planner and coordinator.</p>
       ${orchestratorCardHtml()}
-    </section>
+    </section>` : ''}
     <section class="panel" aria-labelledby="s-h-relay" data-find="relay subscription mailbox mailboxes hq codex claude antigravity grok start stop halt clear"><h2 id="s-h-relay">Subscription Relay</h2>
-      <p class="note">Starts and watches the relay for HQ and the four subscription-lab mailboxes under <code>./mailboxes/</code>.</p>
+      ${hasRelay() ? '<p class="note">Starts and watches the relay for HQ and the four subscription-lab mailboxes under <code>./mailboxes/</code>.</p>' : ''}
       <div id="relay-status-box">${relayStatusHtml()}</div>
     </section>
     <section class="panel" aria-labelledby="s-h-answers" data-find="answer answers question questions plan approve permission allow deny hooks connect claude code wait"><h2 id="s-h-answers">Answer questions</h2>

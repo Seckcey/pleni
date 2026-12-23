@@ -4,7 +4,7 @@ All notable changes to Pleni are listed here, newest first. The format is based 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.5.0 (2026-12-23)
 
 A new look for every page, built for watching: the map fills your screen, says who needs you, and
 stays easy to read with hundreds of sessions.
@@ -53,6 +53,10 @@ stays easy to read with hundreds of sessions.
 - **First run, sign-in and a lost connection** say what to do next. When Pleni cannot be reached, the
   map dims, so an old picture is not taken for a live one.
 - **The relay's Claude workers** use Opus 5.6 unless a task says otherwise.
+- **The relay checks for more stray orders files.** An AI tool reads some files as standing orders. The
+  relay will not wake an agent when such a file, one that is not the agent's own, is in its folder or a
+  folder above it. It now also looks for `.claude\CLAUDE.md` and `.claude\rules` (Claude Code), and for a
+  `GEMINI.md` in your home folder (Gemini CLI). The alert names the file to move.
 
 ### Fixed
 
@@ -60,7 +64,15 @@ stays easy to read with hundreds of sessions.
   call, then drop the rest of that session.
 - **Sessions that looked quiet while they worked.** On Windows, a file that a tool keeps open can show
   an old time. Pleni now sees that it is still being written.
+- **No warning for an AI tool you do not have.** Every page said "could not be read" for each tool that
+  was not on your computer. Now Pleni warns only about a folder you typed in Settings, or one that was
+  there before.
 - **Arrows in mailbox hand-offs** point the right way: down for work handed out, up for a report.
+- **Short Windows folder names in relay messages.** A mailbox in a folder with a short name, such as
+  `ADA~1`, lost its `~` in the relay's messages to Codex, so the path did not work.
+- **No lost tasks with `npx pleni`.** The relay comes only with a clone, but a copy from npm still made
+  mailboxes inside its own folder, where the next update deletes them, and it forgot a mailbox folder
+  you had chosen. Now it makes none and keeps your choice. The page says how to get the relay.
 
 ## 0.4.0 (2026-12-14)
 

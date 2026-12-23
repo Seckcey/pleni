@@ -1,7 +1,7 @@
 name: Website
 
 # getplenipo.com (website/): its tests, its build, and the production container it runs as.
-# The updater on Coastline publishes a change only after this check passes (website/README.md).
+# The updater on the server publishes a change only after this check passes (website/README.md).
 on:
   push:
     branches: ["**"]

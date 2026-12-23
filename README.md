@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-demo.gif" alt="A 20-second tour of Pleni in demo mode: the live map with moving hand-off lines between made-up AI coding sessions such as Claude Code, OpenAI Codex and Grok, a session's side panel, the Find box, the list of sessions, the activity page, and back to the map." width="900">
+  <img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-demo.gif" alt="A 20-second tour of Pleni in demo mode: the live map with moving hand-off lines between made-up AI coding sessions such as Claude Code, OpenAI Codex and Grok, a session's side panel, the Find box, the list of sessions, the activity page, and the same map in columns." width="900">
 </p>
 
 <p align="center"><sub>A 20-second tour of the demo (<code>npx pleni --demo</code>). All the names and work in it are made up. <a href="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png">See a still picture of the map.</a></sub></p>
@@ -71,7 +71,7 @@ means it runs on your own computer, not on someone's server.
   `~/.claude-api` (strictly read-only, keeping Console API token and cost totals separate from your
   plan).
 
-<p align="center"><img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png" alt="Pleni's map in the demo: you at the top, then projects, relays, sessions and their helpers, each in its AI lab's color, with teal and purple lines for work going down and reports coming up. Beside the map, Updates says who needs you." width="900"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png" alt="Pleni's map in the demo: you on the left, then projects, relays, sessions and their helpers, each in its AI lab's color, with teal and purple lines for work going down and reports coming up. Beside the map, Updates says who needs you." width="900"></p>
 
 ## Start here
 
@@ -181,7 +181,7 @@ If you close Pleni, it also ends the relay programs it started.
 ## What you see
 
 - **Map** — you on the left, then your projects, then each session and the helpers it started. The map
-  fills the window and picks the layout that shows your team as large as it can. A line glows while
+  fills the window, as a tree or as columns: you pick in the **View** menu. A line glows while
   work moves along it: teal dots travel down when work is handed out, and purple dots travel up when a
   report comes back. Drag to move around. Use Ctrl + scroll, a pinch, or the `+` and `−` buttons to
   zoom. Names stay readable when you zoom out, and resting the mouse on a small tile shows the rest.
@@ -493,7 +493,7 @@ Pleni finds the usual folders on its own. You can change them in **Settings → 
 | Grok sessions                        | `~/.grok` (on Windows, `C:\Users\<you>\.grok`)                                                          | `GROK_HOME`         |
 | Antigravity CLI sessions and helpers | `~/.gemini/antigravity-cli` (on Windows, `C:\Users\<you>\.gemini\antigravity-cli`)                      | Settings            |
 | Antigravity desktop app sessions     | `~/.gemini/antigravity` (on Windows, `C:\Users\<you>\.gemini\antigravity`)                              | Found with the CLI  |
-| Your mailboxes                       | `./mailboxes/hq` in the clone, and the four lab boxes it lists                                          | `settings.json`     |
+| Your mailboxes                       | In a clone: `./mailboxes/hq` and the four lab boxes it lists. With `npx pleni`: none until you name one | `settings.json`, with `npx pleni` only |
 
 Antigravity keeps its files in two folders: `~/.gemini/antigravity-cli` for the command-line tool
 (CLI), and `~/.gemini/antigravity` for the Antigravity desktop app. Pleni reads both. If you move

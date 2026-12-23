@@ -1,5 +1,6 @@
 # getplenipo.com: follow Pleni's published releases and checked website changes.
-# Installed to /etc/systemd/system/ on Coastline; see website/README.md in the Pleni repository.
+# For a server that uses systemd timers (/etc/systemd/system/); see website/README.md in the Pleni
+# repository. The server in use today runs the updater from cron.
 [Unit]
 Description=Plenipo website: publish checked website changes and release notes
 Wants=network-online.target docker.service

@@ -36,7 +36,7 @@ export function createGrokBotSource({ root, settings, now = Date.now } = {}) {
     const fail = (error) => ({ ok: false, error, root: root ?? null, sessions: [] });
     try {
       if (!root) return fail('No Grok Bot folder is set.');
-      if (!isDirectory(root)) return fail('Pleni could not find the Grok Bot folder.');
+      if (!isDirectory(root)) return { ...fail('Pleni could not find the Grok Bot folder.'), missing: true };
       const t = now();
       const persistDir = resolvePersistenceDir(root);
       if (scannedAt === null || t - scannedAt >= SCAN_MS || t < scannedAt) {

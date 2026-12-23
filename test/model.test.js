@@ -1302,13 +1302,14 @@ test('a model picked by its exact name beats the words', () => {
 
 test('the snapshot says which window buttons the page may offer', () => {
   const build = (actions) => buildSnapshot({ now: NOW, settings: cleanSettings({}), actions }).actions;
-  const off = { openTerminal: false, newAgent: false, send: false, answers: false, dispatchTask: false };
+  const off = { openTerminal: false, newAgent: false, send: false, answers: false, dispatchTask: false, relay: false };
   assert.deepEqual(build(undefined), off);
   assert.deepEqual(build({ openTerminal: true }), { ...off, openTerminal: true });
   assert.deepEqual(build({ newAgent: true }), { ...off, newAgent: true });
   assert.deepEqual(build({ send: true }), { ...off, send: true });
   assert.deepEqual(build({ answers: true }), { ...off, answers: true });
   assert.deepEqual(build({ dispatchTask: true }), { ...off, dispatchTask: true });
+  assert.deepEqual(build({ relay: true }), { ...off, relay: true });
   assert.deepEqual(build({ openTerminal: 'yes', newAgent: {}, send: 'yes', answers: 'on', dispatchTask: 'yes', rollover: true, teleport: true }), off);
 });
 
