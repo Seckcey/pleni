@@ -31,7 +31,7 @@
   <img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-demo.gif" alt="A 20-second tour of Pleni in demo mode: the live map with glowing hand-off lines between made-up AI coding sessions such as Claude Code, OpenAI Codex and Grok, a session's side panel with its recent steps, the list of sessions, the activity feed, and back to the map." width="900">
 </p>
 
-<p align="center"><sub>A 20-second tour of the demo (<code>npx pleni --demo</code>). All the names and work in it are made up. It was recorded with an earlier version, so some buttons look a little different now. <a href="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png">See a still picture of the map.</a></sub></p>
+<p align="center"><sub>A 20-second tour of the demo (<code>npx pleni --demo</code>). All the names and work in it are made up. <a href="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png">See a still picture of the map.</a></sub></p>
 
 ## What Pleni is
 
@@ -55,8 +55,8 @@ means it runs on your own computer, not on someone's server.
   active sessions from different chains editing the **Same folder** at the same time before they
   overwrite each other's files.
 - **Watching hand-offs live on a second screen.** Pop out the map or hit **Full screen** (`F` or
-  `F11`) to fill an entire monitor with the org chart and the collapsible **Stream** ticker. Click
-  any glowing line between two tiles to inspect the exact work handed down and report coming back.
+  `F11`) to fill an entire monitor with the org chart, with the newest **Updates** beside it if you
+  like. Click any line between two tiles to see the work handed down and the report coming back.
 - **Pure watch-only observability (zero clutter).** Don't want Pleni to start tasks or message
   agents? Turn on **Watch-only mode** in **Settings → Basics**. Pleni hides Tasks, Dispatch, Chat,
   Open in PowerShell, New agent, Answer questions, and Merge buttons so it works purely as a
@@ -180,44 +180,46 @@ If you close Pleni, it also ends the relay programs it started.
 
 ## What you see
 
-- **Map** — you on the left, then your projects, then each session and the helpers it started.
-  A line glows while work moves along it: teal dots travel down when work is handed out, and
-  purple dots travel up when a report comes back. Drag to move around. Use Ctrl + scroll, a pinch,
-  or the `+` and `−` buttons to zoom.
+- **Map** — you on the left, then your projects, then each session and the helpers it started. The map
+  fills the window and picks the layout that shows your team as large as it can. A line glows while
+  work moves along it: teal dots travel down when work is handed out, and purple dots travel up when a
+  report comes back. Drag to move around. Use Ctrl + scroll, a pinch, or the `+` and `−` buttons to
+  zoom. Names stay readable when you zoom out, and resting the mouse on a small tile shows the rest.
+  On a phone, the map is one column of tiles that you scroll.
+  - **Tiles.** A tile says what the session is doing or said last, how long ago, its model, the
+    repository or project folder it works in, its branch, and **Started by …**, so you see which session
+    started it (in amber if it sits outside its starter's chain, or its starter is unknown). The number
+    on the colored edge is how many helpers it started. Tiles that need you stand out a little.
   - **Lab colors.** Each AI lab has its own color, on its tool tile, its lab relay tile, its
     sessions and their helpers: Claude Code is orange, OpenAI Codex is emerald green, Antigravity
-    Gemini is blue, and Grok Build is violet-magenta. The HQ relay is the Pleni relay, with a
-    purple dashed edge. So you can tell the labs apart at a glance.
-  - **Repo badges and starter lineage.** Each session and agent card shows which repository or
-    project folder it works in, its branch or worktree slice, and **Started by …** so you can see
-    which session spawned it (highlighted in amber if it sits outside its starter's chain or its
-    starter is unknown). Parent sessions also show a helper rollup badge (such as `4 helpers · 2
-    working`).
-  - **Runtime, retry, and same-folder warnings.** Working sub-agents show how long they have been
-    running (turning amber past your alert threshold). Multiple sibling runs on the same branch or
-    worktree slice show a round counter (`2/3 runs`). If two active working sessions from different
-    chains touch the exact same folder, both cards show a **Same folder** warning badge (without
-    exposing local folder paths).
-  - **Clickable `+N quiet` tags.** In **Working** mode, sessions quiet for 5 minutes fold into a
-    clickable **+N quiet** button on their parent tile. Click it to expand just that parent's quiet
-    helpers (and **Hide N quiet** to fold them back) without switching the whole map to **Everyone**.
-  - **Filter map (`/`), Focus this chain, and Unplaced tray.** Press `/` to search tiles live by
-    name, tool, repo, branch, model, starter, or last text — even matching quiet helpers pop into
-    view. Open any tile's side panel and click the crosshair **Focus this chain** icon to spotlight
-    just its ancestors and spawned helpers. When headless workers are unlinked, an **N unplaced**
-    button offers one-click **Move under `<lead>`** placement with Undo.
-  - **Clickable hand-off lines and live `Stream` ticker.** Click any connecting line (or live flow
-    chip above the map) to open the **Hand-off Inspector** with work handed down, reports coming
-    back, and recent messages between those two tiles. Click **Stream** to dock a live scrolling
-    feed of spawned agents, reports, and **Needs you** alerts right inside the map canvas (also
-    toggleable inside full screen).
-  - **Detailed / Compact** picks the card size. Detailed cards show the repo, branch, starter,
-    helper rollups, and last text. Compact cards fit many more agents on the screen.
-  - **AI tools** gives each AI tool a tile of its own, with its sessions under it.
-  - **Full screen** (the **Full screen** button, `F`, or `F11`) fills the entire monitor screen with
-    the map canvas and shows a small `Press Esc to exit full screen` note. Esc leaves it.
+    Gemini is blue, and Grok Build is violet-magenta. So you can tell the labs apart at a glance.
+  - **Runtime, retry, and same-folder warnings.** Working helpers show how long they have been
+    running (turning amber past your alert threshold). Several runs on the same branch or worktree
+    slice show a round counter (`2/3 runs`). If two working sessions from different chains touch the
+    exact same folder, both tiles show a **Same folder** warning (without showing the folder's path).
+  - **Working / Everyone.** **Working** leaves out sessions that have been quiet for 5 minutes. Their
+    parent tile gets a **+N quiet** button: click it to see just that parent's quiet helpers, and **Hide
+    N quiet** to fold them back. **Everyone** shows them all.
+  - **Updates (`U`)**, beside the map: who **Needs you**, then the newest hand-offs between your
+    sessions. On a wide window it is open until you close it.
+  - **Filter the map (`/`), Focus this chain, and unplaced workers.** Press `/` to filter tiles live by
+    name, tool, repo, branch, model, starter, or last text; matching quiet helpers pop into view. Open a
+    tile's side panel and click the crosshair **Focus this chain** button to see only its bosses and its
+    helpers. When Pleni cannot tell who started a worker, an **N unplaced** button offers one-click
+    **Move under `<lead>`**, with Undo.
+  - **Hand-off details.** Click any line to see the work handed down, the report coming back, and the
+    newest messages between those two tiles.
+  - **View** holds the tile size and more. **Detailed** tiles show the last text, the branch and the
+    starter in full. **Compact** tiles fit many more agents on the screen. Pleni also uses compact tiles
+    by itself when detailed ones would be too small to read. **Group by AI tool** gives each AI tool a
+    tile of its own, with its sessions under it.
+  - **Full screen** (the button, `F`, or `F11`) fills the entire monitor with the map and shows a small
+    `Press Esc to exit full screen` note. Move the mouse to the top edge to get the buttons back. Esc
+    leaves it.
   - **Watch-only mode** (**Settings → Basics**) hides Tasks, Dispatch, Chat, Open in PowerShell, New
     agent, Answer questions, and Merge buttons when you only want to observe your sessions.
+- **Find** (`Ctrl+K`, or `⌘K` on a Mac) — type a few letters of a session, a project, a page or an action,
+  and press Enter to go there. It finds quiet sessions too.
 - **List** — the same sessions as a table, grouped by project, with filters. It works well with a
   screen reader.
 - **Projects** — your projects, each with its folders and GitHub repositories. See
@@ -225,7 +227,8 @@ If you close Pleni, it also ends the relay programs it started.
 - **Activity** — every hand-off, newest first.
 - **Tasks** — shown when a mailbox is on. It lists each task, its state, and which ones need you.
   See [Tasks and the Task Inspector](#tasks-and-the-task-inspector).
-- **Pull requests** — shown when [Live GitHub status](#live-github-status) is on.
+- **Pull requests** — shown when you have a project, or a session works in a GitHub repository. With
+  [Live GitHub status](#live-github-status) on, it also shows each one's checks and reviews.
 - **Usage** — the **Usage** button on the Map and the List opens a window with a card for each AI
   tool. Each card shows the tokens used today and in the last 7 days, counted from the session
   files on this computer. Codex also shows its 5-hour and weekly plan limits, which it saves in its
@@ -241,9 +244,21 @@ If you close Pleni, it also ends the relay programs it started.
   **Devices** (passwords, phones, Wi-Fi and Tailscale). Type in **Find a setting** to find one by
   name.
 
-Click any tile to see its chain-of-command breadcrumb (`You › Project › Coordinator › Lead ›
-Helper`), any same-folder warning, its spawned helpers rollup, **Started by** link, and live recent
-steps. Press Esc to close it.
+Click any tile to open its side panel. It shows who the session reports to (`You › Project ›
+Coordinator › Lead › Helper`), any same-folder warning, the helpers it started, its hand-offs, and its
+live recent steps. **Manage** has the buttons that change something. On a wide window the panel stands
+beside the map, so you can click the next tile right away. Press Esc to close it.
+
+A few keys help you get around. Press `?` to see them all, or to turn the single-key ones off.
+
+| Key              | What it does                                              |
+| ---------------- | --------------------------------------------------------- |
+| `Ctrl+K` or `⌘K` | Find a session, a page or an action                       |
+| `N`              | Go to the next one that needs you                         |
+| `U`              | Open or close the updates beside the map                  |
+| `F`              | Show the map full screen                                  |
+| `/`              | Filter the page you are on                                |
+| `?`              | Show the list of keys                                     |
 
 Each tile says what the session is doing:
 
@@ -266,11 +281,12 @@ project you add on the **Projects** page. A session that works in none of your p
 sits right under **You** instead. So the map never fills up with tiles for random folders.
 
 **Move anything.** Drag a tile onto another session, or onto a project tile, to say who it
-reports to. Or use the **Reports to** menu in its side panel, which also has **You / General**.
+reports to. Or use the **Reports to** menu under **Manage** in its side panel, which also has **You /
+General**.
 Pick **Automatic** to undo.
 
-**Hide a session.** Click it, then choose **Hide from the map** in its side panel. Nothing is
-deleted, and **Undo** brings it back. To show it again later, go to **Settings → Team → Names and
+**Hide a session.** Click it, then choose **Hide from the map** under **Manage** in its side panel.
+Nothing is deleted, and **Undo** brings it back. To show it again later, go to **Settings → Team → Names and
 roles** and set its Role back to **Automatic**.
 
 **Which Pleni is this?** The version shows beside the name at the top of the page, and Settings
@@ -345,8 +361,8 @@ The **Needs you** strip at the top of the Map and the List shows what waits on y
 
 Click a notice to open its tile. Click its **×** to hide it until something newer happens.
 
-**Tell me if this stops working.** Click a session or a relay, and tick this box in its side
-panel. If it does no work for 15 minutes, it shows under Needs you. Change the time in
+**Tell me if this stops working.** Click a session or a relay, and tick this box under **Manage** in
+its side panel. If it does no work for 15 minutes, it shows under Needs you. Change the time in
 **Settings → Alerts**.
 
 **Pop-ups.** In **Settings → Alerts**, tick **Pop up an alert in this browser when something new
@@ -388,8 +404,8 @@ approve, or "may I run this command?". Pleni can show those to you, so you answe
    Code**. Pleni adds two hooks to Claude Code's settings file. A hook is a small command that
    Claude Code runs at certain moments. Pleni keeps a copy of the file first and changes nothing
    else in it.
-2. Click a Claude Code session on the map. In its side panel, tick **Answer its questions in
-   Pleni**.
+2. Click a Claude Code session on the map. In its side panel, under **Manage**, tick **Answer its
+   questions in Pleni**.
 3. When it asks, the question shows under **Needs you**. Pick the answer, approve the plan, or
    allow or deny the tool. **Answer in the session instead** gives it back.
 
@@ -406,8 +422,8 @@ approve, or "may I run this command?". Pleni can show those to you, so you answe
 
 ### Open a session in PowerShell
 
-Click a Claude Code session or a Codex thread, and choose **Open in PowerShell** in its side panel.
-A new PowerShell window opens in that session's folder and runs `claude --resume <session id>`, or
+Click a Claude Code session or a Codex thread, and choose **Open in PowerShell** under **Manage** in
+its side panel. A new PowerShell window opens in that session's folder and runs `claude --resume <session id>`, or
 `codex resume <thread id>` for Codex. You see the whole conversation, and what you type goes to
 that session.
 
@@ -423,8 +439,8 @@ that session.
 
 ### Start a new agent
 
-Click a Claude Code session or Codex thread, and choose **New agent here…**. Pick **Claude Code**
-or **Codex**, type a name such as `Sergeant 3`, and choose **Start in PowerShell**. A new window
+Click a Claude Code session or Codex thread, and choose **New agent here…** under **Manage** in its
+side panel. Pick **Claude Code** or **Codex**, type a name such as `Sergeant 3`, and choose **Start in PowerShell**. A new window
 opens in the same folder and runs `claude --name <name>`, or `codex`. Type the first message
 there. Pleni sends it nothing.
 
@@ -439,8 +455,8 @@ GitHub itself: it asks the GitHub CLI (`gh`) on your computer, with your own gh 
 2. In Pleni, open **Settings → Sources**. Under **GitHub**, tick **Ask GitHub about pull
    requests**. To merge from Pleni too, tick **Show the Merge button** and pick **How to merge**.
    Then choose **Save settings**.
-3. Open **Pull requests**. Each branch shows pills such as **Checks pass**, **Needs a review** and
-   **Ready to merge**. **Look again** asks GitHub right away.
+3. Open **Pull requests**. Each one says how it stands, such as **Checks pass**, **Needs a review** and
+   **Ready to merge**. **Refresh** asks GitHub right away.
 
 Pleni asks about once a minute, and only while the page is open. **Merge** works only when every
 check passes and GitHub says the pull request is ready. Pleni asks you first, then checks once more
