@@ -137,9 +137,8 @@ test("search metadata describes the actual free releases without fabricated rati
   assert.match(data.license, /\/LICENSE$/);
   assert.ok(!/Free\s+<span>Planned<\/span>/.test(html));
   assert.ok(!/Pro\s+<span>Planned<\/span>/.test(html));
-  for (const path of ["/", "/signin", "/signup", "/account"]) {
-    assert.ok(html.includes(`href="https://account.getplenipo.com${path}"`));
-  }
+  // The account site is switched off, so nothing on the page may send a visitor there.
+  assert.ok(!html.includes("account.getplenipo.com"));
   assert.match(html, /Paid purchases are not open yet/);
   assert.ok(!html.includes("$9") && !html.includes("$99"));
 });
