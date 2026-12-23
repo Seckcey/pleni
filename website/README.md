@@ -118,13 +118,15 @@ Options: `--check` (say what would happen, change nothing), `--force` (rebuild e
 date), `--version X.Y.Z` (show an older Pleni release), and `--source-ref REF` (website code from
 another branch, tag or commit). `PORT`, `SUBNET` and `ALLOCATION_LOCK` can be changed in
 `/srv/8west/apps/plenipo-website/auto-release.env`. The lock is a file that must already be there;
-without that setting it is `/srv/8west/port-allocations/allocations.lock`.
+without that setting it is `/srv/8west/port-allocations/allocations.lock`. The current server sets it
+to `auto-release/port.lock` in the app folder.
 
-### Switch the updater from Plenipo to Pleni (once, after the move)
+### Put a new updater on the server
 
-Until this is done, the server keeps showing the site from the Plenipo repository, as before. Sign
-in to the server as the account that owns the app folder. Replace `REVIEWED_PLENI_COMMIT` with the
-commit on Pleni's `main` to start from (the full 40-character id).
+The server runs its own copy of the updater, so a change to `deploy/auto-release.sh` does nothing
+there until you put the new copy in place. Sign in to the server as the account that owns the app
+folder. Replace `REVIEWED_PLENI_COMMIT` with the commit on Pleni's `main` to take it from (the full
+40-character id).
 
 ```sh
 cd /srv/8west/apps/plenipo-website
@@ -133,26 +135,15 @@ stamp="$(date +%Y%m%d-%H%M)"
 
 # 1. Pause the updates: keep a copy of the crontab, put a # in front of the updater's line, and
 #    wait until no update is running.
-crontab -l > "auto-release/crontab.before-pleni-$stamp"
-sed -E '/auto-release\.sh/ s/^[^#]/#&/' "auto-release/crontab.before-pleni-$stamp" | crontab -
+crontab -l > "auto-release/crontab.before-$stamp"
+sed -E '/auto-release\.sh/ s/^[^#]/#&/' "auto-release/crontab.before-$stamp" | crontab -
 crontab -l | grep auto-release.sh        # the line must now start with #
 flock auto-release/run.lock true
 
-# 2. Keep a copy of the current updater and its settings, to go back if needed.
-cp -p bin/auto-release.sh "bin/auto-release.sh.before-pleni-$stamp"
-[ -f auto-release.env ] && cp -p auto-release.env "auto-release.env.before-pleni-$stamp"
+# 2. Keep a copy of the current updater, to go back if needed.
+cp -p bin/auto-release.sh "bin/auto-release.sh.before-$stamp"
 
-# 3. The settings must not point at the Plenipo repository. This shows any line that does:
-grep -nE '^(REPO_URL|REPO_API|SOURCE_REF)=' auto-release.env 2> /dev/null || echo "none: good"
-#    If it showed lines, take them out (the new updater knows Pleni's addresses):
-#    sed -i -E '/^(REPO_URL|REPO_API|SOURCE_REF)=/d' auto-release.env
-#    The port lock must be there. On a server without the shared one, use a file of the site's own:
-if [ ! -f /srv/8west/port-allocations/allocations.lock ] && ! grep -qs '^ALLOCATION_LOCK=' auto-release.env; then
-  touch auto-release/port.lock
-  echo "ALLOCATION_LOCK=$PWD/auto-release/port.lock" >> auto-release.env
-fi
-
-# 4. Install the reviewed updater from Pleni.
+# 3. Put the reviewed updater in place.
 updater_tmp="$(mktemp bin/.auto-release.XXXXXX)"
 curl -fsSL \
   "https://raw.githubusercontent.com/Seckcey/pleni/$revision/website/deploy/auto-release.sh" \
@@ -161,26 +152,24 @@ bash -n "$updater_tmp"
 chmod 755 "$updater_tmp"
 mv "$updater_tmp" bin/auto-release.sh
 
-# 5. See what it would do, then do it.
-bin/auto-release.sh --source-ref "$revision" --check
-bin/auto-release.sh --source-ref "$revision"
+# 4. See what it would do, then do it.
+bin/auto-release.sh --check
+bin/auto-release.sh
 
-# 6. Turn the updates back on.
-crontab "auto-release/crontab.before-pleni-$stamp"
+# 5. Turn the updates back on.
+crontab "auto-release/crontab.before-$stamp"
 crontab -l | grep auto-release.sh
 ```
-
-Step 5's check should end with a plan for the newest Pleni release, such as `version 0.5.0`, and the
-real run with `Done: the site shows v0.5.0 with its notes`. Then open
-<https://getplenipo.com/release.json>: it should show Pleni's version and a `sourceRevision` from
-Pleni's repository.
 
 - If a download or syntax check fails, stop before `mv`; the installed updater stays as it was.
 - If a run says **Waiting for passing ... checks** or **Waiting for npm**, the current site keeps
   running. Turn the updates back on; it tries again every 15 minutes.
 - If the new site fails a check, the updater puts the old one back by itself and says so.
-- To go back to the Plenipo-based updater: pause the updates, copy the `before-pleni` files back
-  over `bin/auto-release.sh` and `auto-release.env`, and turn the updates back on.
+- To go back: pause the updates, copy the `before` file back over `bin/auto-release.sh`, and turn
+  the updates back on.
+
+Until 2026-12-23 the server ran the updater from the Plenipo repository. That copy is still there, as
+`bin/auto-release.sh.before-pleni-*`.
 
 ### Check on it, pause it, go back
 
@@ -188,7 +177,7 @@ Pleni's repository.
 cd /srv/8west/apps/plenipo-website
 crontab -l | grep auto-release.sh        # the updater's line, with the log file it writes to
 tail -n 5 auto-release/history.jsonl     # one line per update or roll-back
-bin/auto-release.sh --version 0.4.0      # show an older release
+bin/auto-release.sh --version 0.3.0      # show an older release (one that npm has)
 ```
 
 To pause automatic updates, run `crontab -e` and put a `#` in front of the updater's line. Take it

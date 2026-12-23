@@ -68,6 +68,7 @@ test("production build includes every local asset and valid internal destination
       assert.ok(page.includes(`href="https://getplenipo.com/${slug}/"`));
       assert.ok(page.includes('href="mailto:admin@8westventures.com"'));
       assert.ok(page.includes('href="/terms/"') && page.includes('href="/privacy/"'));
+      assert.ok(!page.includes("account.getplenipo.com"), "the account site is switched off");
       assert.ok(!page.includes("<script"), "Reading a policy must not require scripts");
       for (const [, url] of page.matchAll(/(?:href|src)="([^"]+)"/g)) {
         if (url.startsWith("/") && !url.startsWith("//")) {
@@ -137,9 +138,8 @@ test("search metadata describes the actual free releases without fabricated rati
   assert.match(data.license, /\/LICENSE$/);
   assert.ok(!/Free\s+<span>Planned<\/span>/.test(html));
   assert.ok(!/Pro\s+<span>Planned<\/span>/.test(html));
-  for (const path of ["/", "/signin", "/signup", "/account"]) {
-    assert.ok(html.includes(`href="https://account.getplenipo.com${path}"`));
-  }
+  // The account site is switched off, so nothing on the page may send a visitor there.
+  assert.ok(!html.includes("account.getplenipo.com"));
   assert.match(html, /Paid purchases are not open yet/);
   assert.ok(!html.includes("$9") && !html.includes("$99"));
 });
@@ -278,6 +278,12 @@ test("the web server gives every name the same share page, marked never to be in
   // At the server's level, so every other security header still applies under /c/.
   assert.match(conf, /add_header X-Robots-Tag \$robots_tag always;/);
   assert.ok(!/location \^~ \/c\/ \{[^}]*add_header/.test(conf));
+});
+
+test("an address without its last slash stays on the address the visitor used", async () => {
+  // Without this, nginx sends /terms to http://getplenipo.com:8080/terms/: its own port, not encrypted.
+  const conf = await readFile(join(websiteRoot, "nginx.conf"), "utf8");
+  assert.match(conf, /^ {4}absolute_redirect off;$/m);
 });
 
 test("the share page's script shows only a Community name, as text", async () => {
