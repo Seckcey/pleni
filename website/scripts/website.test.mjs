@@ -68,6 +68,7 @@ test("production build includes every local asset and valid internal destination
       assert.ok(page.includes(`href="https://getplenipo.com/${slug}/"`));
       assert.ok(page.includes('href="mailto:admin@8westventures.com"'));
       assert.ok(page.includes('href="/terms/"') && page.includes('href="/privacy/"'));
+      assert.ok(!page.includes("account.getplenipo.com"), "the account site is switched off");
       assert.ok(!page.includes("<script"), "Reading a policy must not require scripts");
       for (const [, url] of page.matchAll(/(?:href|src)="([^"]+)"/g)) {
         if (url.startsWith("/") && !url.startsWith("//")) {

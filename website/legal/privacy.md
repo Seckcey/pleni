@@ -1,6 +1,6 @@
 # Privacy statement
 
-**Last updated: September 30, 2026**
+**Last updated: December 23, 2026**
 
 This statement describes how information is handled when you use the Plenipo desktop
 application, visit its website, or contact 8 West Ventures, LLC ("8 West", "we", "us").
@@ -110,8 +110,7 @@ A copy of Plenipo with no license key (Free) never contacts 8 West. A copy with 
 license key checks with 8 West about once a week, to learn whether its subscription is
 still paid. That check sends exactly two things: the key's ID and the version of Plenipo.
 It never sends your projects, files, folder names, tasks, workers' answers, or anything
-from your records. If you buy Pro, your account, payments, and emails are covered by the
-account [privacy notice](https://account.getplenipo.com/privacy).
+from your records.
 
 ## Sharing and the reasons for handling information
 
