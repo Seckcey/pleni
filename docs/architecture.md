@@ -2223,29 +2223,41 @@ export function browserCommand(url, platform)  // -> [command, args]
 - **Map:** the map fills the window under one row of controls (`.map-bar`): how many sessions show
   ("9 of 200 sessions"; a pop-out, which has no app bar, adds how many are working and need you),
   **Working / Everyone**, **Filter the map**, **N unplaced** (only when there are some), **Updates**, a
-  **View** menu (Detailed or Compact tiles, **Group by AI tool**, **Keyboard shortcuts**, and **Show the
-  setup guide** once it is hidden), **Usage**, **Full screen** and **Pop out**.
+  **View** menu (**Layout**, **Tile size**, **Group by AI tool**, **Reset the map**, **Keyboard
+  shortcuts**, and **Show the setup guide** once it is hidden), **Usage**, **Full screen** and **Pop
+  out**.
   - **Where tiles go (`public/map-layout.js`):** a pure module, tested on its own, that gets the top
-    tiles, a function for the children of a tile, a tile size and the size of the free space.
-    `bestMap` picks what shows the map largest. When a left-to-right tree fits at full size, it is that
-    tree (`layoutTree`). Else it compares two ways: the tree, with a group of five or more childless
-    helpers (`GROUP_MIN`) in several columns inside one frame (`bestTree`), and an outline in columns,
-    with each tile under the one it reports to (`bestColumns`). The outline is used only when it shows
-    the map at least 1.2 times as large. A tile keeps its element from one drawing to the next and
-    slides to a new place, so focus and the mouse stay on it. Tiles are always in map order in the
-    page, a parent before everyone under it, which is also the order of the Tab key.
+    tiles, a function for the children of a tile, a tile size and the size of the free space. It has two
+    layouts, and the person picks one (**Tree / Columns**, `data-map-layout="tree" | "columns"`, kept in
+    `localStorage` as `pleni.mapLayout`, default `tree`). Pleni never changes the layout by itself. When
+    nobody has picked one yet, the tree is drawn below half size (`OFFER_ZOOM`), and columns would show
+    the map at least 1.25 times as large (`OFFER_WORTH`), the row at the bottom of the map offers **Show
+    it larger, as columns** (`#map-offer`), with a cross that keeps the tree. Either answer is a pick.
+    - **Tree** (`bestTree`) runs left to right, one column for each level. When it does not fit at full
+      size, a group of five or more childless helpers (`GROUP_MIN`) goes in several columns inside one
+      frame. A **+N quiet** button stands beside its tile, in the gap before the next level.
+    - **Columns** (`bestColumns`) are an outline, with each tile under the one it reports to, in as many
+      columns side by side as show the map largest. A **+N quiet** button has a short row under the
+      helpers that show.
+  - A tile keeps its element from one drawing to the next and slides to a new place, so focus and the
+    mouse stay on it. Tiles are always in map order in the page, a parent before everyone under it,
+    which is also the order of the Tab key.
   - **Two tile sizes** (**Detailed / Compact**, `data-map-density="detailed" | "compact"`, persisted in
     `localStorage` as `pleni-density` and synced with `settings.mapDensity`): `FL_DETAILED` is
     300 × 114, `FL_COMPACT` 252 × 54, and a tile that holds no session (a project, a tool, you) is
-    lower. Detailed tiles that would be drawn smaller than 0.8 of their size (`READABLE`) turn compact
-    by themselves until there is room again; the choice in the View menu stays as it was.
+    lower. The map always uses the size that was picked, however small the window is.
+  - **Reset the map** (`data-map-reset`) brings the regular map back: the whole tree with detailed
+    tiles, no picked layout, Group by AI tool off, and no filter, focused chain or unfolded quiet
+    helpers. Working / Everyone stays as it was.
   - **On a very big screen** a small team is drawn larger, since people sit further back from it: up to
     1.3 times (`FIT_MAX`) on most screens, growing with the free space to 1.8 times (`fitMax`,
     `FIT_BIG`). From 2200 × 1100 pixels, the preview, and in full screen the updates and the side panel
     too, have larger letters.
   - **Readable at every zoom:** a map that is zoomed out keeps the names on its tiles at 12 pixels or
-    more on the screen (`--grow`, set by `applyView`). Below 0.7 (`FAR_ZOOM`) a tile shows only its
-    name, its status and its helper count, and below 0.42 (`TINY_ZOOM`) not even the status word. On a
+    more on the screen (`--grow`, set by `applyView`), for as long as that fits the tile: down to about
+    0.33 for the lowest tiles. Below 0.7 (`FAR_ZOOM`) a tile shows only its name, its status and its
+    helper count, below 0.42 (`TINY_ZOOM`) not even the status word, and below 0.25 (`LINE_ZOOM`) a name
+    has one line. No line of a name is ever cut in half. On a
     map drawn below 0.85, or with compact tiles, resting the mouse or the focus on a tile shows a
     preview beside it with all that a detailed tile says. It opens on the right when there is room, over
     the updates if need be, since who started the tile is on its left. Only a mouse that moves, or the Tab key,
@@ -2254,9 +2266,10 @@ export function browserCommand(url, platform)  // -> [command, args]
     a small tile give way from the left: first how many are working, so an error or a session that
     needs you stays in sight.
   - **On a phone** (720 pixels wide or less), the map is one column of tiles at full size, each stepped
-    in under the one it reports to, that scrolls with the page. "Needs you" stands above it and the
-    newest hand-offs below it. On any touch screen (`pointer: coarse`), everything to press on the map
-    and in a side panel is at least 24 pixels wide and high.
+    in under the one it reports to, that scrolls with the page. The View menu has no **Layout** there.
+    "Needs you" stands above the tiles and the newest hand-offs below them. On any touch screen
+    (`pointer: coarse`), everything to press in a side panel is at least 24 pixels wide and high. So is
+    everything on the map, except the tiles of a map that is zoomed far out.
   - **Colors:** each AI lab has its own (`--pl-claude` orange, `--pl-codex` emerald, `--pl-antigravity`
     blue, `--pl-grok` magenta, `--pl-grokbot` cyan), on the edge of its tool tile, its relay tile, its
     sessions and their helpers (`pf-<lab>` / `mk-<lab>`).

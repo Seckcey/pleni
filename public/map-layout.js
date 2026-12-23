@@ -1,15 +1,17 @@
 // Where each tile on the map goes. Pure maths: no page, no snapshot, so it is tested on its own
 // (test/map-layout.test.js).
 //
-// There are two arrangements of the same tree, and app.js picks the one that shows larger:
+// There are two arrangements of the same map, and the person picks one in the View menu:
 // - The tree runs left to right, one column for each level. When a parent has many children with
 //   nothing under them, those are packed into a framed group a few columns wide.
 // - Columns hang everyone below their parent, stepped in like an outline. A parent whose helpers would
-//   run too far down puts them side by side. A narrow screen gets one such column (layoutOutline).
+//   run too far down puts them side by side.
+// A narrow screen always gets a single such column (layoutOutline).
 //
 // size: { W, H, GX, GY, PAD } plus GC (the gap between columns), GP (the room between a group's frame
 // and its tiles) and STEP (how far a level steps in).
 // roots: the top nodes. kidsOf(node) -> the children to show, in order.
+// extraOf(node) -> the height of its "+3 quiet" button, or 0 when it has none.
 // Each layout is { pos: Map key -> { n, x, y, parent, kids, depth, ... }, groups, w, h, size }, with pos
 // in map order: a parent, then everyone under it. That is also the order the Tab key follows.
 
@@ -20,17 +22,18 @@ const MAX_COLS = 10;
 const WORTH_IT = 1.04;
 // An outline steps in this often at most, or its deepest tiles would have no width left.
 const MAX_STEPS = 6;
-// The tree shows the chain of command best, so columns must show this much larger to be chosen.
-const COLUMNS_WORTH = 1.2;
 
 // ---- the tree ----
 
-// cols: the most columns a group may have. A place in a group has that group as `group`.
-export function layoutTree(roots, kidsOf, size, cols = 1) {
+// cols: the most columns a group may have. A place in a group has that group as `group`. The quiet
+// button stands beside its tile, in the gap before the next level. A group has no such gaps, so a tile
+// with a button stays out of one.
+export function layoutTree(roots, kidsOf, size, cols = 1, extraOf = () => 0) {
   const { W, H, GX, GY, PAD, GC, GP } = size;
   const pos = new Map();
   const groups = [];
   let right = PAD + W;
+  const bare = (n) => !kidsOf(n).length && !extraOf(n);
 
   const put = (n, at) => {
     pos.set(n.key, { n, group: null, ...at });
@@ -44,11 +47,12 @@ export function layoutTree(roots, kidsOf, size, cols = 1) {
     const kids = kidsOf(n);
     if (!kids.length) {
       put(n, { x, y: y0, parent, kids: 0, depth });
+      if (extraOf(n)) right = Math.max(right, x + W + GX);
       return y0 + H;
     }
-    const leaves = cols > 1 ? kids.filter((k) => !kidsOf(k).length) : [];
+    const leaves = cols > 1 ? kids.filter(bare) : [];
     const wrap = leaves.length >= GROUP_MIN;
-    const inLine = wrap ? kids.filter((k) => kidsOf(k).length) : kids;
+    const inLine = wrap ? kids.filter((k) => !bare(k)) : kids;
     let y = y0;
     const mids = [];
     for (const k of inLine) {
@@ -98,12 +102,12 @@ export function fitScale(layout, cw, ch) {
 
 // The tree that can be shown largest on a board of cw x ch pixels. One that already fits at full size
 // keeps its groups one column wide, so a small map always looks the same.
-export function bestTree(roots, kidsOf, size, cw, ch) {
-  let best = layoutTree(roots, kidsOf, size, 1);
+export function bestTree(roots, kidsOf, size, cw, ch, extraOf) {
+  let best = layoutTree(roots, kidsOf, size, 1, extraOf);
   if (!(cw > 0) || !(ch > 0)) return best;
   let scale = fitScale(best, cw, ch);
   for (let cols = 2; cols <= MAX_COLS && scale < 1; cols++) {
-    const next = layoutTree(roots, kidsOf, size, cols);
+    const next = layoutTree(roots, kidsOf, size, cols, extraOf);
     if (!next.groups.length) break; // nothing to pack, so more columns change nothing
     const k = fitScale(next, cw, ch);
     if (k > scale * WORTH_IT) {
@@ -143,8 +147,8 @@ export function groupPoints(a, group, size, { shiftA = 0 } = {}) {
 // ---- columns ----
 
 // limit: how far down one column may run before the next one starts; Infinity keeps a single column.
-// heightOf(node) -> its tile's height. extraOf(node) -> the height of a short row after its children
-// (the "+3 quiet" button), or 0; `extras` says where those rows went.
+// heightOf(node) -> its tile's height. Here the quiet button has a short row of its own after the
+// children; `extras` says where those rows went.
 // Each place also has its height (h) and width (w): the tiles that stand in one column all end at the
 // same right edge. For the line from its parent it has trunk, where the line runs down beside the
 // column, and bus, the height at which it crosses to a column further right (or null).
@@ -154,13 +158,14 @@ export function layoutColumns(roots, kidsOf, size, limit = Infinity, heightOf = 
   const pos = new Map();
   const extras = new Map();
 
-  // Puts blocks into columns, in order. As many columns as the limit asks for, then as even as they can be.
+  // Puts blocks into columns, in order. As many columns as the limit asks for, then as even as they can
+  // be. The short row with the quiet button (it has no n) always stays under the last of them.
   const pack = (blocks, room) => {
     const fill = (most) => {
       const cols = [];
       let col = null;
       for (const b of blocks) {
-        if (!col || col.h + GY + b.h > most) cols.push((col = { list: [], w: 0, h: -GY }));
+        if (!col || (b.n && col.h + GY + b.h > most)) cols.push((col = { list: [], w: 0, h: -GY }));
         col.list.push(b);
         col.h += GY + b.h;
         col.w = Math.max(col.w, b.w);
@@ -253,14 +258,6 @@ export function bestColumns(roots, kidsOf, size, cw, ch, heightOf, extraOf) {
     }
   }
   return best;
-}
-
-// The arrangement to use on a board of cw x ch pixels.
-export function bestMap(roots, kidsOf, size, cw, ch, heightOf, extraOf) {
-  const tree = bestTree(roots, kidsOf, size, cw, ch);
-  if (!(cw > 0) || !(ch > 0) || fitScale(tree, cw, ch) >= 1) return tree;
-  const columns = bestColumns(roots, kidsOf, size, cw, ch, heightOf, extraOf);
-  return fitScale(columns, cw, ch) > fitScale(tree, cw, ch) * COLUMNS_WORTH ? columns : tree;
 }
 
 // One column as wide as a narrow screen, at full size, that scrolls with the page.

@@ -18,6 +18,10 @@ stays easy to read with hundreds of sessions.
   action, and press Enter to go there. It finds quiet sessions too.
 - **Keys.** `N` goes to the next one that needs you, `/` goes to the filter of the page you are on,
   and `?` lists every key. You can turn the single-key ones off in that list.
+- **Tree or Columns, and Reset the map.** Two layouts in the map's **View** menu: a tree that runs from
+  left to right, or columns with everyone under the one they report to, which show larger in a small
+  window. When a tree gets too small to read well, a button offers columns. **Reset the map** brings
+  the regular map back.
 - **A look without a click.** Rest the mouse on a small tile, and a preview shows what it says in
   full. The lines from that tile up to you light up at the same time.
 - **Filter boxes** on the List and on Activity, and Activity has buttons for work handed out, reports
@@ -30,10 +34,9 @@ stays easy to read with hundreds of sessions.
 
 ### Changed
 
-- **The map fills the window.** It picks the layout that shows your team as large as it can: a tree,
-  or columns when there are many tiles. Names never get smaller than 12 pixels when you zoom out, and
-  a tile slides to its new place when the team changes. On a very big screen everything is drawn
-  larger, so you can read it from further back.
+- **The map fills the window.** Names keep a size you can read when you zoom out, and a tile slides to
+  its new place when the team changes. On a very big screen everything is drawn larger, so you can read
+  it from further back.
 - **Easier tiles.** Wider and shorter, with a solid edge in the AI lab's color, the time in the
   corner, and the state as a colored dot and a word. Every tile still says who started it.
 - **The side panel stands beside the page** on a wide window, so you can click from tile to tile. News
