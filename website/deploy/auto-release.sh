@@ -2,7 +2,7 @@
 # getplenipo.com: follow Pleni's published releases and checked website changes. Moved from the
 # Plenipo repository on 2026-10-22, where its ADR-069 set this up (website/README.md).
 #
-# Runs on Coastline from a systemd timer (plenipo-website-update.timer), every 15 minutes. Each run:
+# Runs on the web server every 15 minutes, from cron or from the systemd timer beside it. Each run:
 #   1. asks GitHub for Pleni's latest published release (not a draft or pre-release) and checks
 #      npm has that version, since the page tells people to run npx pleni;
 #   2. reads the release's notes, docs/releases/vX.Y.Z.md, from `main` (so a correction made after

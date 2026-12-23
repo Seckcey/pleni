@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-demo.gif" alt="A 20-second tour of Pleni in demo mode: the live map with moving hand-off lines between made-up AI coding sessions such as Claude Code, OpenAI Codex and Grok, a session's side panel, the Find box, the list of sessions, the activity page, and back to the map." width="900">
+  <img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-demo.gif" alt="A 20-second tour of Pleni in demo mode: the live map with moving hand-off lines between made-up AI coding sessions such as Claude Code, OpenAI Codex and Grok, a session's side panel, the Find box, the list of sessions, the activity page, and the same map in columns." width="900">
 </p>
 
 <p align="center"><sub>A 20-second tour of the demo (<code>npx pleni --demo</code>). All the names and work in it are made up. <a href="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png">See a still picture of the map.</a></sub></p>
@@ -71,7 +71,7 @@ means it runs on your own computer, not on someone's server.
   `~/.claude-api` (strictly read-only, keeping Console API token and cost totals separate from your
   plan).
 
-<p align="center"><img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png" alt="Pleni's map in the demo: you at the top, then projects, relays, sessions and their helpers, each in its AI lab's color, with teal and purple lines for work going down and reports coming up. Beside the map, Updates says who needs you." width="900"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Seckcey/pleni/main/docs/assets/pleni-map.png" alt="Pleni's map in the demo: you on the left, then projects, relays, sessions and their helpers, each in its AI lab's color, with teal and purple lines for work going down and reports coming up. Beside the map, Updates says who needs you." width="900"></p>
 
 ## Start here
 
