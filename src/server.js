@@ -1405,6 +1405,7 @@ function demoRelayStatus(settings) {
   return {
     ok: true,
     demo: true,
+    clone: true,
     supported: true,
     running: true,
     halted: false,

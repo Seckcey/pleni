@@ -181,7 +181,7 @@ If you close Pleni, it also ends the relay programs it started.
 ## What you see
 
 - **Map** — you on the left, then your projects, then each session and the helpers it started. The map
-  fills the window and picks the layout that shows your team as large as it can. A line glows while
+  fills the window, as a tree or as columns: you pick in the **View** menu. A line glows while
   work moves along it: teal dots travel down when work is handed out, and purple dots travel up when a
   report comes back. Drag to move around. Use Ctrl + scroll, a pinch, or the `+` and `−` buttons to
   zoom. Names stay readable when you zoom out, and resting the mouse on a small tile shows the rest.
@@ -493,7 +493,7 @@ Pleni finds the usual folders on its own. You can change them in **Settings → 
 | Grok sessions                        | `~/.grok` (on Windows, `C:\Users\<you>\.grok`)                                                          | `GROK_HOME`         |
 | Antigravity CLI sessions and helpers | `~/.gemini/antigravity-cli` (on Windows, `C:\Users\<you>\.gemini\antigravity-cli`)                      | Settings            |
 | Antigravity desktop app sessions     | `~/.gemini/antigravity` (on Windows, `C:\Users\<you>\.gemini\antigravity`)                              | Found with the CLI  |
-| Your mailboxes                       | `./mailboxes/hq` in the clone, and the four lab boxes it lists                                          | `settings.json`     |
+| Your mailboxes                       | In a clone: `./mailboxes/hq` and the four lab boxes it lists. With `npx pleni`: none until you name one | `settings.json`, with `npx pleni` only |
 
 Antigravity keeps its files in two folders: `~/.gemini/antigravity-cli` for the command-line tool
 (CLI), and `~/.gemini/antigravity` for the Antigravity desktop app. Pleni reads both. If you move

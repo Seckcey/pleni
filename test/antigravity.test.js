@@ -1169,7 +1169,7 @@ test('without its folder, the source says so in plain words', (t) => {
   });
   const missing = path.join(agyHome(t), 'missing');
   const out = createAntigravitySource({ root: missing, settings: cleanSettings({}) }).poll();
-  assert.deepEqual(out, { ok: false, error: 'Pleni could not find the Antigravity CLI folder.', root: missing, sessions: [] });
+  assert.deepEqual(out, { ok: false, error: 'Pleni could not find the Antigravity CLI folder.', root: missing, sessions: [], missing: true });
   // A folder with no brain folder yet is fine: there is simply nothing to show.
   const empty = agyHome(t);
   assert.deepEqual(createAntigravitySource({ root: empty, settings: cleanSettings({}) }).poll(), { ok: true, error: null, root: empty, sessions: [] });

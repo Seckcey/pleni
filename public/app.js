@@ -1527,10 +1527,11 @@ function renderNotices() {
   const newer = updatedTo();
   if (newer) out.push(notice(false, 'Pleni was updated.', `It now runs version ${versionText(newer, true)}. Reload this page to use it.`));
   if (S.conn === 'error') out.push(notice(true, 'Cannot reach Pleni.', `${S.connError} The page keeps trying every few seconds.`));
+  // A tool this computer does not have is no trouble; Where Pleni looks says so.
   const src = (S.snap && S.snap.sources) || {};
   for (const [name, label] of [['claude', 'Claude Code'], ['codex', 'Codex'], ['grok', 'Grok'], ['grokbot', 'Grok Bot'], ['antigravity', 'Antigravity CLI'], ['mailbox', 'The mailbox']]) {
     const s = src[name];
-    if (s && s.enabled && s.ok === false) out.push(notice(false, `${label} could not be read.`, s.error || 'Pleni will try again.'));
+    if (s && s.enabled && s.ok === false && !s.missing) out.push(notice(false, `${label} could not be read.`, s.error || 'Pleni will try again.'));
   }
   // HQ's own trouble is the mailbox's, above; each project mailbox says its own.
   for (const b of hqBoxes()) {
@@ -1688,6 +1689,7 @@ function welcomeHtml() {
   const state = (info) => {
     if (!info) return '';
     if (!info.enabled) return ' <span class="quiet">Turned off.</span>';
+    if (info.missing) return ' <span class="quiet">Not found on this computer.</span>';
     if (info.ok === false) return ` <span class="src-bad">Could not read it. ${esc(String(info.error || 'Pleni will try again.').replace(/\.?$/, '.'))}</span>`;
     return ` <span class="src-ok">On, found ${num(info.count)}.</span>`;
   };
@@ -10351,7 +10353,7 @@ function renderSettingsForm() {
       `<button type="button" role="tab" id="stab-${id}" data-stab="${id}" aria-controls="spanel-${id}" aria-selected="false" tabindex="-1">${label}</button>`).join('')}</div>
       <label class="page-find"><span class="sr-only">Find a setting</span><input id="s-find" type="search" value="${esc(st.find || '')}" placeholder="Find a setting" autocomplete="off" spellcheck="false" aria-keyshortcuts="/" aria-describedby="s-find-msg"></label></div>
     <p class="sfind-msg" id="s-find-msg" role="status"></p>
-    ${group('orchestrator', 'Your OpenAI planner and coordinator, the subscription relay, and Claude Code question hooks.', `
+    ${group('orchestrator', hasRelay() ? 'Your OpenAI planner and coordinator, the subscription relay, and Claude Code question hooks.' : 'Your AI tools, and answering Claude Code’s questions from here.', `
     ${hasRelay() && guideDismissed() ? '<p class="note"><button type="button" class="btn" data-guide-show>Show setup guide</button></p>' : guideHtml('orchestrator')}
     ${hasRelay() ? `<section class="panel" aria-labelledby="s-h-orchestrator" data-find="orchestrator planner coordinator openai codex model effort gpt-5.4 gpt-5.4-mini gpt-5.3-codex o3 o4-mini"><h2 id="s-h-orchestrator">OpenAI Planner &amp; Coordinator</h2>
       <p class="note">Choose the OpenAI models and effort levels for your HQ planner and coordinator.</p>

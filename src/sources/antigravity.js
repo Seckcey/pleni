@@ -105,7 +105,7 @@ export function createAntigravitySource({ root, desktopRoot = null, settings, no
     try {
       if (!root) return fail('No Antigravity CLI folder is set.');
       const roots = activeRoots(root, desktopRoot);
-      if (!roots.length) return fail('Pleni could not find the Antigravity CLI folder.');
+      if (!roots.length) return { ...fail('Pleni could not find the Antigravity CLI folder.'), missing: true };
       const t = now();
       const cutoff = t - windowOf(settings).recentHours * HOUR;
       const due = scannedAt === null || t - scannedAt >= SCAN_MS || t < scannedAt;

@@ -56,7 +56,7 @@ export function createGrokSource({ root, settings, now = Date.now } = {}) {
     const fail = (error) => ({ ok: false, error, root: root ?? null, sessions: [] });
     try {
       if (!root) return fail('No Grok folder is set.');
-      if (!isDirectory(root)) return fail('Pleni could not find the Grok folder.');
+      if (!isDirectory(root)) return { ...fail('Pleni could not find the Grok folder.'), missing: true };
       const t = now();
       if (scannedAt === null || t - scannedAt >= SCAN_MS || t < scannedAt) {
         folders = scan(root, folders, t - windowOf(settings).recentHours * HOUR);

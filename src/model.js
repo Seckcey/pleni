@@ -2006,7 +2006,7 @@ function dismissedAt(dismissed) {
 function sourceInfo(result, count) {
   if (!isObject(result)) return { enabled: false, ok: true, error: null, count: 0 };
   const error = typeof result.error === 'string' && result.error ? result.error : null;
-  return { enabled: true, ok: result.ok !== false, error, count };
+  return { enabled: true, ok: result.ok !== false, ...(result.missing === true ? { missing: true } : {}), error, count };
 }
 
 function sessionsOf(result) {

@@ -64,9 +64,15 @@ stays easy to read with hundreds of sessions.
   call, then drop the rest of that session.
 - **Sessions that looked quiet while they worked.** On Windows, a file that a tool keeps open can show
   an old time. Pleni now sees that it is still being written.
+- **No warning for an AI tool you do not have.** Every page said "could not be read" for each tool that
+  was not on your computer. Now Pleni warns only about a folder you typed in Settings, or one that was
+  there before.
 - **Arrows in mailbox hand-offs** point the right way: down for work handed out, up for a report.
 - **Short Windows folder names in relay messages.** A mailbox in a folder with a short name, such as
   `ADA~1`, lost its `~` in the relay's messages to Codex, so the path did not work.
+- **No lost tasks with `npx pleni`.** The relay comes only with a clone, but a copy from npm still made
+  mailboxes inside its own folder, where the next update deletes them, and it forgot a mailbox folder
+  you had chosen. Now it makes none and keeps your choice. The page says how to get the relay.
 
 ## 0.4.0 (2026-12-14)
 

@@ -49,6 +49,7 @@ export function createStore({ settings, roots, demo = false, relay = true, now =
   let polled = null; // what the sources said for the cached snapshot
   let asks = []; // the questions Pleni holds for the person (src/answers.js)
   const dismissed = loadDismissed(stateDir);
+  const seen = new Set(); // the tools that were read well at least once since Pleni started
 
   openSources();
 
@@ -104,7 +105,7 @@ export function createStore({ settings, roots, demo = false, relay = true, now =
   }
 
   function pollAll() {
-    if (!demo) return { ...Object.fromEntries(TOOLS.map((name) => [name, poll(sources[name])])), mailbox: poll(sources.mailbox) };
+    if (!demo) return { ...Object.fromEntries(TOOLS.map((name) => [name, pollTool(name)])), mailbox: poll(sources.mailbox) };
     const result = sources.demo ? poll(sources.demo) : null;
     if (result && result.ok !== false) {
       return { ...Object.fromEntries(TOOLS.map((name) => [name, result[name] ?? null])), mailbox: result.mailbox ?? null };
@@ -131,6 +132,14 @@ export function createStore({ settings, roots, demo = false, relay = true, now =
     Object.defineProperties(snap, { etag: { value: snapshotTag(snap) }, json: { value: JSON.stringify(snap) } });
     cache = { at: t, snapshot: snap };
     return snap;
+  }
+
+  // A tool this computer does not have (`missing`) is no trouble. A folder the person typed in
+  // Settings is, and so is one that was there before.
+  function pollTool(name) {
+    const result = poll(sources[name]);
+    if (result && result.ok !== false) seen.add(name);
+    return result?.missing && (seen.has(name) || current.sources[name].root) ? { ...result, missing: false } : result;
   }
 
   function detail(key, since) {

@@ -85,7 +85,7 @@ export function createCodexSource({ root, settings, now = Date.now, stat = fs.st
     const fail = (error) => ({ ok: false, error, root: root ?? null, sessions: [] });
     try {
       if (!root) return fail('No Codex folder is set.');
-      if (!isDirectory(root)) return fail('Pleni could not find the Codex folder.');
+      if (!isDirectory(root)) return { ...fail('Pleni could not find the Codex folder.'), missing: true };
       const t = now();
       if (registryAt === null || t - registryAt >= SCAN_MS || t < registryAt) {
         registry = readRegistry(root);

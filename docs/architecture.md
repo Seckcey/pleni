@@ -9,8 +9,9 @@ relay from its own `mailboxes/` folder.
 Pleni mostly **watches**. It never stops or changes a session, and it never writes into Claude
 Code's or Codex's folders, except for opt-in tools and clicks:
 
-- **The workspace** (`src/workspace.js`) keeps `mailboxes/` inside Pleni's own folder ready: `hq`
-  plus the four lab mailboxes `codex`, `claude`, `antigravity` and `grok`. When you open
+- **The workspace** (`src/workspace.js`) keeps `mailboxes/` inside Pleni's own folder ready, only in
+  a clone (the npm package has no relay): `hq` plus the four lab mailboxes `codex`, `claude`,
+  `antigravity` and `grok`. When you open
   **Settings -> Orchestrator** and save, or start the relay (Windows only), it copies the relay's
   files into each mailbox, writes `bin/relay-settings.json` while that relay is not running, and
   updates only `model` and `effort` in `.relay/coordinator.json` and `.relay/codex.json`.
@@ -113,7 +114,7 @@ public/qr.js            a small QR code maker for the Wi-Fi address (ES module)
 public/styles.css       Plenipo design tokens and page styles
 public/brand/           logos, favicons, mascot
 test/                   node:test suites; fixtures are generated into temp folders
-mailboxes/              runtime workspace created on startup (gitignored; hq, codex, claude, antigravity, grok)
+mailboxes/              runtime workspace created on startup in a clone (gitignored; hq, codex, claude, antigravity, grok)
 relay/                  the mailbox relay: a separate Windows PowerShell program (relay/README.md)
 ```
 
@@ -218,7 +219,7 @@ Exports:
   moves it); `claudeDesktop` = `%APPDATA%\Claude` on Windows,
   `~/Library/Application Support/Claude` on macOS, `~/.config/Claude` elsewhere; `mailbox` =
   explicit `sources.mailbox.root` if set, else `defaultMailbox` (the built-in `./mailboxes/hq`
-  workspace root) when `sources.mailbox.enabled` is true.
+  workspace root, or null in a copy without the relay's files) when `sources.mailbox.enabled` is true.
 - `isNodeKey(s)`: `/^(claude|codex|grok|grokbot|antigravity):[0-9a-f-]{8,64}(\/[0-9a-z_-]{1,64})?$/`, `you`,
   `relay`, `mailbox:<task id>/W<n>`, or `project:<name>` (name 1–120 chars, no control characters). In
   an HQ (see Mailbox), a project mailbox's relay is `relay:<box>` and its worker runs
@@ -855,13 +856,13 @@ Snapshot = {
   boxes?: [{ id, name, root: null, error, project }],  // only for an HQ: HQ first ({ id: 'hq', name: 'HQ' }), then each listed mailbox; error: why Pleni cannot read it, else null; project: linked project tile name or null; never a folder path
   hiddenSessions: [{ key, title, platform, kind }],  // recent sessions with Role "Hide it": off the map, named in Settings
   projects: [{ id, name, folders: [{ label }], repos: [{ repo, label }] }],  // the Projects page, in projectList order; each folder's short name only, never a folder path (the paths stay in settings); outside the demo, repos also include any github.com origin remotes detected from local project folders' .git/config
-  actions: { openTerminal: boolean, newAgent: boolean, send: boolean, answers: boolean, dispatchTask: boolean },  // the page may show each button (window buttons and Send: Pleni on Windows and not demo; answers: setting on any system; dispatchTask: false in demo)
+  actions: { openTerminal: boolean, newAgent: boolean, send: boolean, answers: boolean, dispatchTask: boolean, relay: boolean },  // the page may show each button (window buttons and Send: Pleni on Windows and not demo; answers: setting on any system; dispatchTask: a mailbox is read, and not demo; relay: false only in a copy without the relay's files, such as npx pleni)
   asks: Ask[],  // the questions Pleni holds for the person (src/answers.js), oldest first
   toolTiles: boolean,  // settings.toolTiles: the Map's AI tools button is pressed, and the tree has tool tiles
   mapDensity: 'detailed' | 'compact',  // settings.mapDensity: detailed or compact Map tiles
   watchOnly: boolean,  // settings.watchOnly: hides write/task/messaging/merge actions so Pleni stays watch-only
 }
-SourceInfo = { enabled, ok, error, count }
+SourceInfo = { enabled, ok, missing?, error, count }  // missing: true (with ok: false): the tool's usual folder was never there since Pleni started, so this computer does not have it; never for a folder the person typed in Settings
 Node = {
   key, parent, spawnedBy, spawnedByTitle, // spawnedBy: session/coordinator key that started it, else null; spawnedByTitle: its readable name even when archived or unlisted
   platform: 'human' | 'group' | 'claude' | 'codex' | 'grok' | 'antigravity' | 'relay',
@@ -1059,7 +1060,7 @@ Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'wake' | 'error
 
 ```js
 export const POLL_MS = 2000;
-export function createStore({ settings, roots, demo = false, now = Date.now, factories = {}, stateDir = null, platform = process.platform } = {})
+export function createStore({ settings, roots, demo = false, relay = true, now = Date.now, factories = {}, stateDir = null, platform = process.platform } = {})
 // -> { snapshot(): Snapshot, detail(key, since), reload(settings, roots), close(), dismiss(id, at),
 //      session(key): { id, cwd, status, entrypoint, kind, title, titleSource, model, effort, mode } | null, setAsks(list), demo: boolean }
 ```
@@ -1069,12 +1070,16 @@ Creates the enabled sources for `TOOLS` (`['claude', 'codex', 'grok', 'antigravi
 with its JSON and its ETag, and rebuilds when settings change (`VIEW_ONLY` settings — `displayName`,
 `titles`, `groupBy`, `mapDensity`, `toolTiles`, `watchOnly`, `modelTiers`, `people`, `projects`, `remote`,
 `port`, `actions`, `send`, `answers`, `alerts`, `models`, `orchestrator` — skip re-opening sources).
-Its `mailbox` source is `createMailboxesSource` (a lone mailbox or an HQ). `detail` answers
+A source whose folder is not there answers `missing: true`; the store takes that back for a folder typed
+in Settings, and for a tool it has read since it started, so the page warns only about those.
+Its `mailbox` source is `createMailboxesSource` (a lone mailbox or an HQ). With `relay: false` (a copy
+without the relay's files, which has no mailboxes of its own) it opens only for a folder the person
+chose, `roots.mailbox`, and is otherwise off rather than an error. `detail` answers
 `{ events: [], next: null }` for a relay (`relay`, `relay:<box>`) and a worker run (`mailbox:` keys),
 and returns synthetic start/status events for background CLI worker nodes (`<tool>:<leadId>/spawn-<slug>`,
 honoring `content: 'none'`). In `snapshot().actions`, `openTerminal`, `newAgent` and `send` are
-`platform === 'win32' && !demo`, `answers` is `current.actions.answers === true`, and `dispatchTask`
-is `!demo`. `setAsks(list)` takes the questions the server holds (`createAsks().list()`) and drops
+`platform === 'win32' && !demo`, `answers` is `current.actions.answers === true`, `dispatchTask`
+is `!demo` with a mailbox source open, and `relay` is the option above. `setAsks(list)` takes the questions the server holds (`createAsks().list()`) and drops
 the cached snapshot, so the next one shows them. `session(key)` gives what the newest poll knows
 about a top-level Claude Code session or a Codex thread (`{ id, cwd, status, entrypoint, kind,
 title, titleSource, model, effort, mode }`) for Open in PowerShell, New agent and Send, and `null`
@@ -1427,8 +1432,14 @@ export const FIXED_LAB_BOXES = [
 export const ORCHESTRATOR_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 export function stripApiKeys(env = process.env)  // shallow copy without API billing keys
 export function createWorkspace({ dir, relaySrcDir, projectsDir, platform, spawn, execFile, env, now } = {})
-// -> { dir, hqRoot, ensure(settings), status(settings), start(settings), stop(settings), clearHalt(boxId, settings), checkTools(settings), enroll(settings), close() }
+// -> { dir, hqRoot, installed, ensure(settings), status(settings), start(settings), stop(settings), clearHalt(boxId, settings), checkTools(settings), enroll(settings), close() }
 ```
+
+- **Only in a clone (`installed`):** true when `relaySrcDir` holds `bin/bridge-relay.ps1`. The npm
+  package has no `relay/`, and an update replaces its whole folder, so mailboxes made there would be
+  lost. Without the relay's files `hqRoot` is null, `ensure` writes nothing, `status` answers
+  `clone: false`, `supported: false` and `boxes: []`, and `start`, `stop`, `clearHalt` and `enroll`
+  are refused (`409`). `checkTools` still works.
 
 - **API key stripping (`stripApiKeys`):** removes `OPENAI_API_KEY`, `OPENAI_BASE_URL`,
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `XAI_API_KEY`, `GROK_API_KEY`, `GEMINI_API_KEY`,
@@ -1448,7 +1459,7 @@ export function createWorkspace({ dir, relaySrcDir, projectsDir, platform, spawn
 - **Status (`status(settings)`):** reads `.relay/relay.lock` (`MAX_LOCK_BYTES = 64 KB`),
   `.relay/state.json`, `.relay/coordinator.json`, `.relay/codex.json`, and the last non-empty line
   of `.relay/alerts.md` (`MAX_ALERT_BYTES = 64 KB`, `MAX_ALERT_CHARS = 300`). Returns
-  `{ ok: true, demo: false, supported: platform === 'win32', running, halted, orchestrator, boxes }`
+  `{ ok: true, demo: false, clone: installed, supported: installed && platform === 'win32', running, halted, orchestrator, boxes }`
   where each entry in `boxes` has `{ id, name, tool, running, pid, halted, haltReason, pending,
   coordinator, planner }`. `halted` is true when `state.halted === true`, `haltText !== null`, or
   consecutive failures ≥ 3; `pending` counts items with `state === 'pending'` in `state.notes`
@@ -1874,7 +1885,8 @@ export function browserCommand(url, platform)  // -> [command, args]
 
 - Bind `127.0.0.1`. `start()` creates the `./mailboxes/` workspace (`createWorkspace()`), passes its
   `hqRoot` as the `defaultMailbox` fallback to `resolveRoots` (clearing any legacy
-  `sources.mailbox.root` override when `defaultMailbox` is active and keeping `sources.mailbox.enabled: true`),
+  `sources.mailbox.root` override when `defaultMailbox` is active and keeping `sources.mailbox.enabled: true`;
+  without the relay's files there is no default, and the person's own `sources.mailbox` stays as it is),
   ensures workspace files exist via `workspace.ensure(first.settings)`, and closes the workspace
   alongside the server and LAN listeners on shutdown. With Wi-Fi access on (see Wi-Fi access),
   more listeners answer on this
@@ -2054,7 +2066,7 @@ export function browserCommand(url, platform)  // -> [command, args]
   settings, gives back every held question on Disconnect, and saves `actions.answers`. It answers
   `{ ok: true, backup }`, or `{ error }` with the status it gives.
 - **GET /api/relay** needs an authenticated `controlSession`. In the demo, returns a fixed running
-  demo status (`demoRelayStatus`: HQ plus `FIXED_LAB_BOXES`, `supported: true`); otherwise returns
+  demo status (`demoRelayStatus`: HQ plus `FIXED_LAB_BOXES`, `clone: true`, `supported: true`); otherwise returns
   `workspace.status(state.settings)`.
 - **POST /api/relay** `{ action?: 'start' | 'stop' | 'clearHalt' | 'checkTools' | 'enroll', box?, orchestrator? }` requires
   `controlSession` and `readJsonPost`. Any `action` is refused in the demo (`409`). When
@@ -2322,6 +2334,10 @@ export function browserCommand(url, platform)  // -> [command, args]
   tick once it is done, in Tasks, in Settings → Orchestrator, and small in the updates panel. It shows
   by itself until there is a project and a first task. **Hide this guide** and **Show the setup guide**
   are remembered in `localStorage` as `pleni.guide.dismissed` (`'1'` hidden, `'show'` asked for).
+- **Without the relay (`snapshot.actions.relay === false`, a copy from npm):** no setup guide, no
+  Orchestrator models, and no Tasks page or Dispatch unless the person chose a mailbox folder of
+  their own. Subscription Relay says that the relay comes with a clone, with a link to the README, and
+  keeps **Check AI tool CLIs**.
 - **First run:** with no sessions to show, the Map and the List say what to do first (start a session
   in a tool, as usual), with **Where Pleni looks** in a fold (each tool's folder, and whether it is
   there) and a tip about the demo.
