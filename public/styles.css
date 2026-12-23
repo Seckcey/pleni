@@ -178,7 +178,7 @@
     --pl-up-text: #5b3cc4;
     --pl-up-packet: #7c5ce6;
     --pl-claude: #c24e16;
-    --pl-codex: #0d8a56;
+    --pl-codex: #0b8553;
     --pl-grok: #a21caf;
     --pl-grokbot: #0e7490;
     --pl-antigravity: #2563eb;
@@ -253,7 +253,7 @@
   --pl-up-text: #5b3cc4;
   --pl-up-packet: #7c5ce6;
   --pl-claude: #c24e16;
-  --pl-codex: #0d8a56;
+  --pl-codex: #0b8553;
   --pl-grok: #a21caf;
   --pl-grokbot: #0e7490;
   --pl-antigravity: #2563eb;
@@ -410,11 +410,14 @@ main:focus { outline: none; }
 .notice .v { color: var(--ui-text-secondary); min-width: 0; overflow-wrap: anywhere; }
 
 .signin {
-  max-width: 640px; margin: 0 0 var(--ui-space-6); padding: var(--ui-space-6);
+  max-width: 560px; margin: 0 auto var(--ui-space-6); padding: var(--ui-space-7);
   border-radius: var(--ui-radius-lg); background: var(--ui-surface-raised); border: 1px solid var(--ui-border-strong);
 }
-.signin > * + * { margin-top: var(--ui-space-4); }
-.signin h2 { margin: 0; font-size: var(--ui-font-lg); }
+body.signed-out .signin { margin-top: min(16vh, 140px); }
+body.signed-out :is(.views, .find-btn, .view) { display: none; }
+body.signed-out .facts { margin-left: auto; }
+.signin > * + * { margin-top: var(--ui-space-5); }
+.signin h2 { margin: 0; font-size: var(--ui-font-2xl); }
 .signin p { margin-bottom: 0; color: var(--ui-text-secondary); }
 .signin-row { display: flex; flex-wrap: wrap; gap: var(--ui-space-4); align-items: center; }
 .signin-row label { font-weight: var(--ui-weight-semibold); }
@@ -518,8 +521,8 @@ body:not(.board-on) .map-bar { display: none; }
 }
 .map-canvas:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .map-canvas.dragging { cursor: grabbing; }
-.map-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-.map-stage.glide { transition: transform 280ms var(--ui-ease); }
+.map-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; transition: opacity 280ms var(--ui-ease); }
+.map-stage.glide { transition: transform 280ms var(--ui-ease), opacity 280ms var(--ui-ease); }
 .map-wires { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .map-nodes { position: absolute; left: 0; top: 0; }
 
@@ -581,14 +584,18 @@ body:not(.board-on) .map-bar { display: none; }
 .tile.sel { border-color: var(--ui-accent); box-shadow: 0 0 0 2px var(--ui-accent); }
 .tile:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
 
+/* --grow is over 1 on a map that is zoomed out (app.js), so that letters keep their size on the screen. */
+.tile { --fine: max(var(--ui-font-sm), calc(10.5px * var(--grow, 1))); }
 .tile-top { display: flex; align-items: baseline; gap: var(--ui-space-4); min-width: 0; }
-.tile-title { flex: 1; min-width: 0; font-weight: var(--ui-weight-semibold); font-size: 14px; line-height: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tile-time { flex: none; font-size: var(--ui-font-sm); color: var(--ui-text-muted); font-variant-numeric: tabular-nums; }
-.tile-state { display: flex; align-items: baseline; gap: var(--ui-space-4); min-width: 0; font-size: var(--ui-font-sm); line-height: 17px; white-space: nowrap; overflow: hidden; }
+.tile-title { flex: 1; min-width: 0; font-weight: var(--ui-weight-semibold); font-size: max(14px, calc(12px * var(--grow, 1))); line-height: max(19px, 1.2em); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile-time { flex: none; font-size: var(--fine); color: var(--ui-text-muted); font-variant-numeric: tabular-nums; }
+.tile-state { display: flex; align-items: baseline; gap: var(--ui-space-4); min-width: 0; font-size: var(--fine); line-height: max(17px, 1.15em); white-space: nowrap; overflow: hidden; }
 .state { flex: none; color: var(--pc, var(--ui-text-secondary)); font-weight: var(--ui-weight-semibold); }
 .state::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--pd, var(--ui-offline)); vertical-align: 1px; }
 .st-working .state::before { animation: breathe 2.4s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: 0.35; } }
+.stale .state::before { animation: none; }
+.stale .map-stage { opacity: 0.5; }
 .tile-run { flex: none; color: var(--ui-text-secondary); font-variant-numeric: tabular-nums; }
 .tile-run.slow, .tile-warn { flex: none; color: var(--ui-warn-text); font-weight: var(--ui-weight-semibold); }
 .tile-warn svg { width: 13px; height: 13px; vertical-align: -2px; }
@@ -596,14 +603,21 @@ body:not(.board-on) .map-bar { display: none; }
 .tile-acct { color: var(--ui-warn-text); }
 .tile-model { flex: 1 1 0; min-width: 0; text-align: right; color: var(--ui-text-muted); overflow: hidden; text-overflow: ellipsis; }
 .tile-text {
-  font-size: 12.5px; line-height: 16px; max-height: 32px; color: var(--ui-text-secondary);
+  font-size: max(12.5px, calc(10.5px * var(--grow, 1))); line-height: 1.28; max-height: 2.56em; color: var(--ui-text-secondary);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
 }
 .tile-text b { color: var(--ui-text-primary); font-weight: var(--ui-weight-semibold); }
 .tile.st-needs .tile-text { color: var(--ui-text-primary); }
-.tile-foot { display: flex; align-items: baseline; gap: var(--ui-space-4); min-width: 0; margin-top: auto; font-size: var(--ui-font-sm); line-height: 17px; color: var(--ui-text-muted); white-space: nowrap; overflow: hidden; }
+.tile-foot { display: flex; align-items: baseline; gap: var(--ui-space-4); min-width: 0; margin-top: auto; font-size: var(--fine); line-height: max(17px, 1.15em); color: var(--ui-text-muted); white-space: nowrap; overflow: hidden; }
 .tile.compact .tile-foot { margin-top: 0; }
-.tile-repo { display: flex; align-items: baseline; gap: 5px; min-width: 0; flex: 0 40 auto; overflow: hidden; }
+/* A helper in its starter's folder: both show whole, or only who started it. The folder is then on
+   the line above, out of sight. */
+.tile:not(.compact) .tile-foot.either { flex-wrap: wrap; align-content: flex-end; justify-content: space-between; height: max(17px, 1.15em); }
+.tile:not(.compact) .either > .tile-from { margin-left: 0; }
+.tile:not(.compact) .either > .tile-repo { flex-shrink: 0; max-width: 100%; }
+.tile-repo { min-width: 0; flex: 0 40 auto; overflow: hidden; }
+/* Cut down to a letter or two (--n is its length), a folder says nothing: it leaves instead. */
+.tile-repo-in { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: calc((100% - min(56px, 14px + var(--n) * 5px)) * 999); overflow: hidden; }
 .tile-repo svg { width: 11px; height: 11px; flex: none; align-self: center; }
 .tile-repo-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ui-text-secondary); }
 .tile-repo-branch { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -617,14 +631,15 @@ body:not(.board-on) .map-bar { display: none; }
 .c-needs { color: var(--ui-warn-text); }
 .c-error { color: var(--ui-error-text); }
 
-/* Far out, a tile is its name in letters that keep their size on the screen (--grow, app.js). */
-.far :is(.tile-time, .tile-text, .tile-foot, .tile-quiet, .tile-model, .tile-rank, .tile-acct, .tile-note, .tile-run) { display: none; }
+/* Far out, a tile is only its name. */
+.far :is(.tile-time, .tile-text, .tile-foot, .tile-quiet > span, .tile-model, .tile-rank, .tile-acct, .tile-note, .tile-run) { display: none; }
 .far .tile { justify-content: center; }
 .far .tile-title { font-size: calc(12px * var(--grow)); line-height: 1.14; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .far .tile-state { font-size: calc(10.5px * var(--grow)); line-height: 1.2; }
 .far .tile:is(.low, .compact) .tile-title { -webkit-line-clamp: 1; }
 .far .tile:is(.low, .compact) .tile-state, .tiny .tile-state { display: none; }
 .far .tile { border-width: 2px; }
+.far .tile-quiet.tile-quiet { font-size: min(19px, calc(10.5px * var(--grow))); }
 
 /* "+3 quiet" sits on the line that would lead to them. */
 .tile-quiet {
@@ -632,6 +647,8 @@ body:not(.board-on) .map-bar { display: none; }
   background: var(--ui-map-canvas); color: var(--ui-text-secondary); font-size: var(--ui-font-xs); line-height: 20px; white-space: nowrap; cursor: pointer;
   transition: left 260ms var(--ui-ease), top 260ms var(--ui-ease);
 }
+.tile-quiet.on-line { translate: -50% 0; }
+.tile-quiet:not(.on-line) { font-size: clamp(var(--ui-font-xs), calc(10px * var(--grow, 1)), 14px); }
 .tile-quiet:hover { border-color: var(--ui-accent); color: var(--ui-text-primary); }
 .tile-quiet.expanded { border-color: var(--ui-accent); color: var(--ui-accent-strong); }
 
@@ -864,6 +881,8 @@ p + .pk-row, .pk-state + .pk-row { margin-top: 10px; }
 .welcome { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--ui-space-8); align-items: start; margin-top: var(--ui-space-6); }
 .welcome img { width: var(--ui-pip-lg); height: var(--ui-pip-lg); }
 .welcome h2 { margin: 0 0 var(--ui-space-4); font-size: var(--ui-font-2xl); }
+.welcome .welcome-lead { color: var(--ui-text-primary); }
+.welcome .fold { margin: var(--ui-space-5) 0; }
 .welcome h3 { margin: var(--ui-space-7) 0 var(--ui-space-3); font-size: var(--ui-font-lg); }
 .welcome p { margin: var(--ui-space-3) 0; max-width: 75ch; color: var(--ui-text-secondary); }
 .welcome ul { margin: var(--ui-space-3) 0; padding-left: var(--ui-space-7); max-width: 80ch; }

@@ -19,7 +19,7 @@ const ZOOM_MIN = 0.2;
 const ZOOM_MAX = 2;
 const FIT_MAX = 1.3; // a small map is never blown up past this
 const WORTH_REFIT = 1.25; // a map that fits is fitted again only when it would show this much larger
-const FAR_ZOOM = 0.62; // below this, tiles show only their names, in letters that stay readable
+const FAR_ZOOM = 0.7; // below this, tiles show only their names
 const TINY_ZOOM = 0.42; // and below this, not even the status word
 const PEEK_ZOOM = 0.85; // below this, resting on a tile shows a preview beside it
 const LIVE_WIDE = 1180; // from this width on, the updates panel is open until the person closes it
@@ -667,7 +667,7 @@ function sessionTokensShort(n) {
   const hasTok = t && typeof t === 'object' && (t.total > 0 || t.cacheRead > 0);
   const tok = hasTok ? `${tokenWords(t.total > 0 ? t.total : t.cacheRead)} tok` : '';
   const cost = n && n.billing === 'api' ? formatUsd(n.costUsd) : '';
-  return [tok, cost].filter(Boolean).join(' · ');
+  return [tok, cost].filter(Boolean).join(', ');
 }
 
 function sessionTokensFull(t) {
@@ -677,18 +677,18 @@ function sessionTokensFull(t) {
   if (t.output > 0) bits.push(`written back ${tokenWords(t.output)}`);
   if (t.cacheWrite > 0) bits.push(`saved to memory ${tokenWords(t.cacheWrite)}`);
   if (t.cacheRead > 0) bits.push(`read again from memory ${tokenWords(t.cacheRead)}`);
-  return bits.length ? `${tokenCount(t.total, false)} (${bits.join(' · ')})` : tokenCount(t.total, false);
+  return bits.length ? `${tokenCount(t.total, false)} (${bits.join(', ')})` : tokenCount(t.total, false);
 }
 
 function rankLine(n) {
-  if (n.kind === 'person') return [n.rank, n.subtitle].filter(Boolean).join(' · ') || 'Your sessions';
-  if (n.kind === 'project') return [n.rank, n.subtitle].filter(Boolean).join(' · ') || 'Project';
-  if (n.kind === 'tool') return [n.rank, n.subtitle].filter(Boolean).join(' · ') || 'AI tool';
-  if (isRelay(n)) return ['Relay', n.subtitle].filter(Boolean).join(' · ');
+  if (n.kind === 'person') return [n.rank, n.subtitle].filter(Boolean).join(', ') || 'Your sessions';
+  if (n.kind === 'project') return [n.rank, n.subtitle].filter(Boolean).join(', ') || 'Project';
+  if (n.kind === 'tool') return [n.rank, n.subtitle].filter(Boolean).join(', ') || 'AI tool';
+  if (isRelay(n)) return ['Relay', n.subtitle].filter(Boolean).join(', ');
   // A session under a project tile does not need its folder said again.
   const folder = underProject(n) ? null : n.projectLabel;
   const acct = isExtraClaude(n) ? (n.accountLabel || 'Console (API credits)') : null;
-  return [n.rank, PLATFORM_WORDS[n.platform], acct, folder, n.subtitle].filter(Boolean).join(' · ');
+  return [n.rank, PLATFORM_WORDS[n.platform], acct, folder, n.subtitle].filter(Boolean).join(', ');
 }
 
 function underProject(n) {
@@ -704,9 +704,9 @@ function modelText(n) {
   const model = n.modelLabel || prettyModel(n.model);
   const effort = EFFORT_WORDS[n.effort] || (n.effort ? `${n.effort} effort` : '');
   const c = n.chosen;
-  if (c && model && effort && !c.model && !c.effort) return `${model} · ${effort} (defaults)`;
+  if (c && model && effort && !c.model && !c.effort) return `${model}, ${effort} (defaults)`;
   const mark = (part, chosen) => (part && c && !chosen ? `${part} (default)` : part);
-  return [mark(model, c && c.model), mark(effort, c && c.effort)].filter(Boolean).join(' · ');
+  return [mark(model, c && c.model), mark(effort, c && c.effort)].filter(Boolean).join(', ');
 }
 
 // Who chose a worker's model and effort: the session that started it, or Claude Code's defaults.
@@ -1152,13 +1152,13 @@ function usageTokensHtml(t) {
   const part = (label, v, cost) => {
     const x = v && typeof v === 'object' ? v : {};
     const usd = formatUsd(cost);
-    const line = `<p class="u-line"><b>${label}:</b> ${esc(tokenCount(x.total, t.atLeast === true))}${usd ? ` · <span class="u-cost">${esc(usd)}</span>` : ''}</p>`;
+    const line = `<p class="u-line"><b>${label}:</b> ${esc(tokenCount(x.total, t.atLeast === true))}${usd ? `, <span class="u-cost">${esc(usd)}</span>` : ''}</p>`;
     if (!(x.total > 0) && !(x.cacheRead > 0)) return line;
     // A part that is zero is left out: Codex, for one, never reports what it saved to memory.
     const bits = [`Sent ${tokenWords(x.input)}`, `written back ${tokenWords(x.output)}`];
     if (x.cacheWrite > 0) bits.push(`saved to memory ${tokenWords(x.cacheWrite)}`);
     if (x.cacheRead > 0) bits.push(`read again from memory ${tokenWords(x.cacheRead)} (not counted)`);
-    return `${line}<p class="u-split">${bits.join(' · ')}</p>`;
+    return `${line}<p class="u-split">${bits.join(', ')}</p>`;
   };
   const cut = t.atLeast === true ? '<p class="u-split">Pleni stopped reading early, so these numbers are at least this much.</p>' : '';
   return `<div class="u-tokens">${part('Today', t.today, t.costToday)}${part('Last 7 days', t.week, t.costWeek)}${cut}</div>`;
@@ -1517,6 +1517,8 @@ function updatedTo() {
 
 function renderNotices() {
   const out = [];
+  // The map steps back while it only shows how things were.
+  document.body.classList.toggle('stale', S.conn === 'error');
   const newer = updatedTo();
   if (newer) out.push(notice(false, 'Pleni was updated.', `It now runs version ${versionText(newer, true)}. Reload this page to use it.`));
   if (S.conn === 'error') out.push(notice(true, 'Cannot reach Pleni.', `${S.connError} The page keeps trying every few seconds.`));
@@ -1544,6 +1546,8 @@ const WIFI_PAGE = !LOCAL_PAGE && location.protocol === 'http:';
 function renderSignIn() {
   const box = $('#signin');
   const locked = S.conn === 'locked';
+  // Before the first answer there is no page to go to yet.
+  document.body.classList.toggle('signed-out', locked && !S.snap);
   if (box.hidden !== locked) return;
   box.hidden = !locked;
   $('#signin-key-note').hidden = WIFI_PAGE;
@@ -1688,21 +1692,23 @@ function welcomeHtml() {
     <img src="/brand/pip-welcome.webp" alt="" width="168" height="168">
     <div>
       <h2>No sessions to show yet</h2>
-      <p>Pleni shows the Claude Code, Codex, Grok, Grok Bot and Antigravity CLI sessions on this computer that were active in the last ${esc(plural(hours, 'hour', 'hours'))}, the helpers they start, and the work they hand to each other. It only reads their files. It never changes them, and nothing leaves this computer.</p>
-      <h3>Where Pleni looks</h3>
-      <ul>
-        <li><b>Claude Code:</b> ${where(join(roots.claude, 'projects'), '~/.claude/projects')}, or the folder in <code>CLAUDE_CONFIG_DIR</code>.${state(src.claude)}</li>
-        <li><b>Claude desktop app:</b> ${where(roots.claudeDesktop, 'its own settings folder')}, for better session names.</li>
-        <li><b>Codex:</b> ${where(join(roots.codex, 'sessions'), '~/.codex/sessions')}, or the folder in <code>CODEX_HOME</code>.${state(src.codex)}</li>
-        <li><b>Grok:</b> ${where(join(roots.grok, 'sessions'), '~/.grok/sessions')}, or the folder in <code>GROK_HOME</code>.${state(src.grok)}</li>
-        <li><b>Grok Bot:</b> ${where(join(roots.grokbot, 'sand-client-persistence'), 'the Grok Bot desktop app folder')}.${state(src.grokbot)}</li>
-        <li><b>Antigravity CLI:</b> ${where(join(roots.antigravity, 'brain'), '~/.gemini/antigravity-cli/brain')}.${state(src.antigravity)}</li>
-        ${mailbox}
-      </ul>
-      <p>Start a Claude Code, Codex, Grok, Grok Bot or Antigravity CLI session and it shows up here within a few seconds.</p>
+      <p class="welcome-lead">Start a Claude Code, Codex, Grok, Grok Bot or Antigravity CLI session on this computer. It shows up here within a few seconds, with the helpers it starts and the work they hand to each other.</p>
+      <p>Pleni shows sessions that were active in the last ${esc(plural(hours, 'hour', 'hours'))}. It only reads their files. It never changes them, and nothing leaves this computer.</p>
+      <details class="fold">
+        <summary>Where Pleni looks</summary>
+        <ul>
+          <li><b>Claude Code:</b> ${where(join(roots.claude, 'projects'), '~/.claude/projects')}, or the folder in <code>CLAUDE_CONFIG_DIR</code>.${state(src.claude)}</li>
+          <li><b>Claude desktop app:</b> ${where(roots.claudeDesktop, 'its own settings folder')}, for better session names.</li>
+          <li><b>Codex:</b> ${where(join(roots.codex, 'sessions'), '~/.codex/sessions')}, or the folder in <code>CODEX_HOME</code>.${state(src.codex)}</li>
+          <li><b>Grok:</b> ${where(join(roots.grok, 'sessions'), '~/.grok/sessions')}, or the folder in <code>GROK_HOME</code>.${state(src.grok)}</li>
+          <li><b>Grok Bot:</b> ${where(join(roots.grokbot, 'sand-client-persistence'), 'the Grok Bot desktop app folder')}.${state(src.grokbot)}</li>
+          <li><b>Antigravity CLI:</b> ${where(join(roots.antigravity, 'brain'), '~/.gemini/antigravity-cli/brain')}.${state(src.antigravity)}</li>
+          ${mailbox}
+        </ul>
+        <p><a href="#/settings/sources">Change where Pleni looks</a></p>
+      </details>
       <h3>Just want to look around?</h3>
       <p>In the Pleni folder, run <code>node bin/pleni.js --demo</code> in a terminal and open the address it prints. The demo uses made-up sessions, so it needs nothing from you.</p>
-      <p><a href="#/settings/sources">Change where Pleni looks</a></p>
     </div>
   </div>`;
 }
@@ -2166,7 +2172,7 @@ function unplacedTrayHtml(items) {
   const canMoveNow = canControl() && !(S.snap && S.snap.demo === true);
   const rows = items.map(({ node: n, from, suggestion }) => {
     const repo = sessionRepoInfo(n);
-    const meta = [repo ? (repo.branch ? `${repo.short} · ${repo.branch}` : repo.short) : '', from.text].filter(Boolean).join(' · ');
+    const meta = [repo ? (repo.branch ? `${repo.short}, ${repo.branch}` : repo.short) : '', from.text].filter(Boolean).join(', ');
     const moveBtn = canMoveNow && suggestion
       ? `<button type="button" class="btn primary" data-quick-move="${esc(n.key)}" data-quick-boss="${esc(suggestion.key)}">Move under ${esc(titleOf(suggestion))}</button>`
       : '';
@@ -2195,7 +2201,7 @@ function rollupTip(c) {
   if (c.tokens > 0) parts.push(`${tokensText(c.tokens)} tokens combined`);
   const usd = formatUsd(c.costUsd);
   if (usd) parts.push(usd);
-  return parts.join(' · ');
+  return parts.join(', ');
 }
 
 // The model and effort in a few words: "Opus 5.6 high". Who chose them is in the side panel.
@@ -2223,16 +2229,17 @@ function sessionLines(n, compact, status, ix) {
   const words = STATUS_WORDS[status] || 'Unknown';
   const state = `<span class="state">${esc(words)}</span>${elapsedBadgeHtml(n)}`;
   // A helper's tile says who started it. Its folder shows when it is not its starter's folder, or
-  // when there is room for both, and its branch is in the side panel.
+  // when there is room for both whole, and its branch is in the side panel.
   const starter = from && from.key && from.key !== 'you' ? ix.byKey.get(from.key) : null;
   const starterRepo = starter ? sessionRepoInfo(starter) : null;
   const helper = !!from && !from.direct;
   const branch = repo && !helper ? repo.branch : '';
   let repoHtml = repo
-    ? `<span class="tile-repo" title="${esc(repo.branch ? `${repo.full} (${repo.branch})` : repo.full)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span>${branch ? `<span class="tile-repo-branch">${esc(branch)}</span>` : ''}</span>`
+    ? `<span class="tile-repo" title="${esc(repo.branch ? `${repo.full} (${repo.branch})` : repo.full)}"><span class="tile-repo-in" style="--n:${repo.short.length}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span>${branch ? `<span class="tile-repo-branch">${esc(branch)}</span>` : ''}</span></span>`
     : '<span class="tile-repo none">No folder</span>';
-  if (compact && helper && (!repo || (starterRepo && starterRepo.full === repo.full))) repoHtml = '';
-  const foot = `<span class="tile-foot">${compact ? state + conflict : ''}${repoHtml}${spawnerTileHtml(from)}</span>`;
+  const sameRepo = helper && (!repo || (!!starterRepo && starterRepo.full === repo.full));
+  if (compact && sameRepo) repoHtml = '';
+  const foot = `<span class="tile-foot${sameRepo ? ' either' : ''}">${compact ? state + conflict : ''}${repoHtml}${spawnerTileHtml(from)}</span>`;
   const model = [shortModel(n), tokens].filter(Boolean).join(', ');
   const html = compact
     ? foot
@@ -2293,11 +2300,11 @@ function tileHtml(p, L, ix, hits = null) {
 }
 
 // "+3 quiet", for the helpers of a tile that are left out because they are quiet: a button of its own.
-function quietHtml(n, q) {
+function quietHtml(n, q, onLine) {
   const count = q.hidden || q.open;
   const helpers = plural(count, 'quiet helper', 'quiet helpers');
   const tip = `${q.hidden ? 'Show' : 'Hide'} ${helpers} under ${titleOf(n)}`;
-  return `<button type="button" class="tile-quiet${q.open ? ' expanded' : ''}" data-quiet-toggle="${esc(n.key)}" aria-pressed="${!q.hidden}" aria-label="${esc(tip)}" title="${esc(tip)}">${q.hidden ? `+${count} quiet` : `Hide ${count}`}</button>`;
+  return `<button type="button" class="tile-quiet${q.open ? ' expanded' : ''}${onLine ? ' on-line' : ''}" data-quiet-toggle="${esc(n.key)}" aria-pressed="${!q.hidden}" aria-label="${esc(tip)}" title="${esc(tip)}">${q.hidden ? `+${count}<span> quiet</span>` : `Hide<span> ${count}</span>`}</button>`;
 }
 
 // ---- keeping tiles in place ----
@@ -2410,7 +2417,7 @@ function peekHtml(n) {
     if (repo) out.push(row('Works in', repo.branch ? `${repo.full}, ${repo.branch}` : repo.full));
     if (from) out.push(row('Started by', from.unknown ? 'An unknown session' : from.name));
     if (n.parent && from && n.parent !== from.key) out.push(row('Reports to', bossName(n.parent)));
-    out.push(row('Model', modelText(n).replaceAll(' · ', ', ')));
+    out.push(row('Model', modelText(n)));
     if (isTime(n.lastAt)) out.push(`<div class="pk-row"><span>Last active</span><span>${agoHtml(n.lastAt)}</span></div>`);
   }
   if (c.total) out.push(row(isSession(n) ? 'Helpers' : 'Sessions', `${c.total}, ${countsPlain(c)}`));
@@ -2769,7 +2776,7 @@ function arrange(ix, keep, quiet) {
 }
 
 function paintStrips(L, ix, hits) {
-  const { W, H, LOW, QUIET } = L.size;
+  const { W, H, LOW, GX, QUIET } = L.size;
   const items = [];
   for (const [key, p] of L.pos) {
     const pull = pullOf(p.n, L.size);
@@ -2780,7 +2787,7 @@ function paintStrips(L, ix, hits) {
     if (!q) continue;
     // In the tree it sits on the line to the helpers it stands for. Elsewhere it has a row of its own.
     const row = L.extras && L.extras.get(key);
-    items.push({ id: `quiet|${key}`, html: quietHtml(p.n, q), x: row ? row.x : x + W + 5, y: row ? row.y : p.y + (H - QUIET) / 2, w: null });
+    items.push({ id: `quiet|${key}`, html: quietHtml(p.n, q, !row), x: row ? row.x : x + W + (GX - pull) / 2, y: row ? row.y : p.y + (H - QUIET) / 2, w: null });
   }
   patchStrips($('#map-nodes'), items);
 }
@@ -2970,8 +2977,8 @@ function glide(on = true) {
   if (on) glideTimer = setTimeout(() => glide(false), 320);
 }
 
-// Puts the map where S.fv says. Far out, tiles show only their names, in letters that grow as the
-// tiles shrink (--grow, in small steps, so that zooming stays smooth).
+// Puts the map where S.fv says. As tiles shrink, their letters grow to stay readable (--grow, in
+// small steps, so that zooming stays smooth). Far out, tiles show only their names.
 function applyView() {
   const v = S.fv;
   const stage = $('#map-stage');
@@ -2980,7 +2987,7 @@ function applyView() {
   const far = !outline && v.k < FAR_ZOOM;
   stage.classList.toggle('far', far);
   stage.classList.toggle('tiny', far && v.k < TINY_ZOOM);
-  const grow = far ? String(Math.ceil(10 / v.k) / 10) : '1';
+  const grow = outline || v.k >= 1 ? '1' : String(Math.ceil(10 / v.k) / 10);
   if (stage.dataset.grow !== grow) {
     stage.dataset.grow = grow;
     stage.style.setProperty('--grow', grow);
@@ -5736,7 +5743,7 @@ function taskModalHtml() {
   const top =
     '<div class="ti-top">' +
     `<span class="task-state ${st.cls}">${esc(st.label)}</span>` +
-    `<span>${esc(t.id)}</span><span>${esc(t.boxName || 'Mailbox')}</span>` +
+    `<span>${esc(t.id)}</span>` +
     '</div>' +
     (t.startError ? `<p class="note bad">${esc(t.startError)}</p>` : '') +
     (workers.length ? `<div class="ti-workers">${workers.join('')}</div>` : '') +
@@ -5792,7 +5799,7 @@ function paintTaskModal() {
     const bits = [];
     if (TASK_MODAL.task && TASK_MODAL.task.boxName) bits.push(TASK_MODAL.task.boxName);
     if (TASK_MODAL.task && isTime(TASK_MODAL.task.updatedAt)) bits.push(`Updated ${stamp(TASK_MODAL.task.updatedAt)}`);
-    setText(metaEl, bits.join(' · '));
+    setText(metaEl, bits.join(', '));
   }
   if (!body) return;
   const top = body.scrollTop;
@@ -6933,9 +6940,9 @@ function bossOptionsHtml(n) {
     if (!match && b.named !== false && count.get(title) === 1) return title;
     const place = [PLATFORM_WORDS[b.platform], b.project ? projectLabel(b.project) : ''].filter(Boolean).join(', ');
     const branch = isFeatureBranch(b.subtitle) ? b.subtitle : '';
-    const extra = [place, branch].filter(Boolean).join(' · ');
+    const extra = [place, branch].filter(Boolean).join(', ');
     const tag = match === 'spawner' ? 'started it' : match === 'branch' && !branch ? 'same branch' : '';
-    const detail = [extra, tag].filter(Boolean).join(' · ');
+    const detail = [extra, tag].filter(Boolean).join(', ');
     return detail ? `${title} (${detail})` : title;
   };
   const opt = (value, text) => `<option value="${esc(value)}"${value === choice ? ' selected' : ''}>${esc(text)}</option>`;
@@ -7042,7 +7049,7 @@ function spawnedHelpersHtml(n) {
     const model = k.modelLabel || prettyModel(k.model) || '';
     return `<li><button type="button" data-node="${esc(k.key)}">${markHtml(k, 'small')}<span class="t">${esc(titleOf(k))}${model ? ` <span class="quiet">${esc(model)}</span>` : ''}${nested}</span>${st ? stateHtml(st) : ''}</button></li>`;
   });
-  return `<h3>Helpers it started <span class="quiet">${c.total}</span></h3><p class="dhelpers-sum">${esc(rollupTip(c).split(' · ').slice(1).join(', '))}</p><ul class="kids">${rows.join('')}</ul>`;
+  return `<h3>Helpers it started <span class="quiet">${c.total}</span></h3><p class="dhelpers-sum">${esc(rollupTip(c).split(', ').slice(1).join(', '))}</p><ul class="kids">${rows.join('')}</ul>`;
 }
 
 // What it asks for, with the buttons that answer that. A question Pleni holds has its own box above.
@@ -10037,7 +10044,7 @@ function claudeExtraRow() {
   const autoList = Array.isArray(S.set.info?.roots?.claudeExtra) ? S.set.info.roots.claudeExtra : [];
   if (!Array.isArray(raw)) {
     const autoText = autoList.length
-      ? autoList.map((e) => `Automatic: ${e.path} (${e.label || 'Console (API credits)'})`).join(' · ')
+      ? autoList.map((e) => `Automatic: ${e.path} (${e.label || 'Console (API credits)'})`).join(', ')
       : 'Automatic: .claude-api in your home folder (Console (API credits))';
     return (
       `<div class="srow"><span class="lbl" id="${id}-lbl">Extra Claude Code folders</span><div class="src">` +
