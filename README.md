@@ -209,10 +209,12 @@ If you close Pleni, it also ends the relay programs it started.
     **Move under `<lead>`**, with Undo.
   - **Hand-off details.** Click any line to see the work handed down, the report coming back, and the
     newest messages between those two tiles.
-  - **View** holds the tile size and more. **Detailed** tiles show the last text, the branch and the
-    starter in full. **Compact** tiles fit many more agents on the screen. Pleni also uses compact tiles
-    by itself when detailed ones would be too small to read. **Group by AI tool** gives each AI tool a
-    tile of its own, with its sessions under it.
+  - **View** holds the layout, the tile size and more. The **Tree** runs from you on the left to the
+    newest helpers on the right. **Columns** put everyone under the one they report to, which shows
+    larger in a small window. When a tree gets too small to read well, a button at the bottom of the map
+    offers columns. **Detailed** tiles show the last text, the branch and the starter in full.
+    **Compact** tiles fit many more agents on the screen. **Group by AI tool** gives each AI tool a tile
+    of its own, with its sessions under it. **Reset the map** brings the regular map back.
   - **Full screen** (the button, `F`, or `F11`) fills the entire monitor with the map and shows a small
     `Press Esc to exit full screen` note. Move the mouse to the top edge to get the buttons back. Esc
     leaves it.

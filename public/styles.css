@@ -534,7 +534,7 @@ body:not(.board-on) .map-bar { display: none; }
   --ink: var(--pl-on-lab);
   --edge: var(--ui-map-node-border);
   position: absolute; width: 300px; height: 114px; overflow: hidden;
-  display: flex; flex-direction: column; gap: 3px; padding: 8px 12px 8px 46px;
+  display: flex; flex-direction: column; gap: calc(3px / var(--grow, 1)); padding: calc(8px / var(--grow, 1)) 12px calc(8px / var(--grow, 1)) 46px;
   text-align: left; color: var(--ui-text-primary); cursor: pointer;
   background: var(--ui-map-node); border: 1px solid var(--edge); border-radius: 5px;
   transition: left 260ms var(--ui-ease), top 260ms var(--ui-ease), border-color var(--ui-motion-fast), box-shadow var(--ui-motion-fast);
@@ -584,7 +584,8 @@ body:not(.board-on) .map-bar { display: none; }
 .tile.sel { border-color: var(--ui-accent); box-shadow: 0 0 0 2px var(--ui-accent); }
 .tile:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
 
-/* --grow is over 1 on a map that is zoomed out (app.js), so that letters keep their size on the screen. */
+/* --grow is over 1 on a map that is zoomed out (app.js), so that letters keep their size on the screen.
+   The room around them shrinks to make place. */
 .tile { --fine: max(var(--ui-font-sm), calc(10.5px * var(--grow, 1))); }
 .tile-top { display: flex; align-items: baseline; gap: var(--ui-space-4); min-width: 0; }
 .tile-title { flex: 1; min-width: 0; font-weight: var(--ui-weight-semibold); font-size: max(14px, calc(12px * var(--grow, 1))); line-height: max(19px, 1.2em); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -646,6 +647,11 @@ body:not(.board-on) .map-bar { display: none; }
 .far .tile:is(.low, .compact) .tile-title { -webkit-line-clamp: 1; }
 .far .tile:is(.low, .compact) .tile-state, .tiny .tile-state { display: none; }
 .far .tile { border-width: 2px; }
+.one-line .tile .tile-title { display: block; white-space: nowrap; }
+/* On the lowest tiles, a name grows only as far as it fits. */
+.far .tile.low .tile-title { font-size: min(46px, calc(12px * var(--grow))); }
+.far .tile.compact .tile-title { font-size: min(43px, calc(12px * var(--grow))); }
+.far .tile.compact.low .tile-title { font-size: min(36px, calc(12px * var(--grow))); }
 .far .tile-quiet.tile-quiet { font-size: min(19px, calc(10.5px * var(--grow))); }
 
 /* "+3 quiet" sits on the line that would lead to them. */
@@ -701,6 +707,8 @@ body:not(.board-on) .map-bar { display: none; }
 .map-ctrl button:focus-visible { outline-offset: -2px; }
 .map-ctrl button[aria-pressed="true"] { background: var(--ui-accent-soft); color: var(--ui-accent-strong); }
 .map-ctrl svg { width: 16px; height: 16px; }
+.map-offer { flex: none; border-color: var(--ui-accent); font-size: var(--ui-font-md); }
+.map-offer button:first-child { width: auto; padding: 0 12px; color: var(--ui-text-primary); }
 body:not(.map-full) .full-only { display: none; }
 .map-legend { display: flex; flex-wrap: wrap; gap: var(--ui-space-1) var(--ui-space-6); color: var(--ui-text-muted); font-size: var(--ui-font-sm); }
 .map-legend .ln { display: inline-block; width: 20px; height: 2px; border-radius: 2px; vertical-align: middle; margin-right: var(--ui-space-3); }
@@ -778,6 +786,7 @@ kbd {
 }
 .menu-label { margin: 0; color: var(--ui-text-muted); font-size: var(--ui-font-sm); }
 .menu-pop .seg { margin-bottom: var(--ui-space-3); }
+#map-layout-row { display: contents; }
 .menu-pop .seg button { flex: 1; }
 .menu-item { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding: 0 var(--ui-space-4); border: 0; border-radius: var(--ui-radius-md); background: none; text-align: left; }
 .menu-item:hover { background: var(--ui-accent-soft); }
@@ -1652,7 +1661,7 @@ body.popout-session .drawer { position: static; width: auto; min-height: 100vh; 
   .map-bar { padding: var(--ui-space-4) var(--ui-space-5); }
   .map-bar .btn-ic { width: 34px; padding: 0; justify-content: center; font-size: 0; gap: 0; }
   .map-bar #map-unplaced-btn { width: auto; padding: 0 var(--ui-space-4); font-size: var(--ui-font-sm); }
-  .map-bar .meta, .map-bar .map-bar-gap, .map-bar #live-toggle, .map-bar [data-map-full], .map-bar [data-popout], .map-base, .live-top { display: none; }
+  .map-bar .meta, .map-bar .map-bar-gap, .map-bar #live-toggle, .map-bar [data-map-full], .map-bar [data-popout], .map-base, .live-top, #map-layout-row { display: none; }
   /* While all is well, the green dot says so by itself. */
   .facts .live:not(.bad, .paused) > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .facts .live::before { margin-right: 0; }
@@ -1695,6 +1704,8 @@ body.map-full.docked .map-bar { right: var(--dock-w); }
 
 @media (pointer: coarse) {
   .tile-quiet::after { content: ""; position: absolute; inset: -5px -4px; }
+  /* On a line it has room around it, so there it can stay 24 pixels on the screen. */
+  .tile-quiet.on-line::after { inset: min(-5px, calc((22px - 24px * var(--grow, 1)) / 2)) -8px; }
   .pass-who, .pass-text { font-size: 14px; }
   .pass-who { line-height: 1.75; }
   .gh-links { line-height: 1.9; }

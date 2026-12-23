@@ -2,7 +2,7 @@
 // Plain ES module, no build step. Every value from the server is escaped or set with textContent.
 import { qrSvg } from './qr.js';
 import { pieces, rank } from './find.js';
-import { bestMap, fitScale, groupPoints, hangPoints, layoutColumns, layoutOutline, layoutTree, linkPoints } from './map-layout.js';
+import { bestColumns, bestTree, fitScale, groupPoints, hangPoints, layoutColumns, layoutOutline, layoutTree, linkPoints } from './map-layout.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -21,10 +21,12 @@ const FIT_MAX = 1.3; // a small map is never blown up past this,
 const FIT_BIG = 1.8; // or past this on a very big screen (fitMax)
 const WORTH_REFIT = 1.25; // a map that fits is fitted again only when it would show this much larger
 const FAR_ZOOM = 0.7; // below this, tiles show only their names
-const TINY_ZOOM = 0.42; // and below this, not even the status word
+const TINY_ZOOM = 0.42; // below this, not even the status word,
+const LINE_ZOOM = 0.25; // and below this, a name has one line
+const OFFER_ZOOM = 0.5; // a tree drawn smaller than this comes with an offer to show columns instead,
+const OFFER_WORTH = 1.25; // when they would show the map at least this much larger
 const PEEK_ZOOM = 0.85; // below this, resting on a tile shows a preview beside it
 const LIVE_WIDE = 1180; // from this width on, the updates panel is open until the person closes it
-const READABLE = 0.8; // detailed tiles drawn smaller than this turn compact
 const NARROW = 720; // up to this many pixels wide, the map is an outline that scrolls with the page
 const VIEWS = ['map', 'list', 'projects', 'activity', 'tasks', 'pulls', 'settings'];
 const VIEW_NAMES = { map: 'Map', list: 'List', projects: 'Projects', activity: 'Activity', tasks: 'Tasks', pulls: 'Pull requests', settings: 'Settings' };
@@ -133,6 +135,8 @@ const S = {
   aboutNow: null, // the same, from the newest answer
   mapMode: readStore('pleni.mapMode') === 'all' ? 'all' : 'working',
   mapDensity: readStore('pleni-density') === 'compact' ? 'compact' : 'detailed',
+  mapLayout: readStore('pleni.mapLayout') === 'columns' ? 'columns' : 'tree',
+  layoutPicked: readStore('pleni.mapLayout') !== null, // whether the person chose that layout
   expandedQuiet: new Set(),
   focusKey: null,
   mapQuery: '',
@@ -142,8 +146,8 @@ const S = {
   streamOpen: { 0: false, 1: true }[readStore('pleni.mapStream')] ?? null, // the updates panel; null until the person chooses
   // Where the map is: its place and scale, whether the person put it there, whether it was fitted since
   // the last change that calls for it, how the tiles are arranged (cols, limit: map-layout.js), and
-  // whether detailed tiles are compact for now, to fit.
-  fv: { x: 0, y: 0, k: 1, user: false, fitted: false, cols: 1, limit: 0, small: false },
+  // whether to offer columns.
+  fv: { x: 0, y: 0, k: 1, user: false, fitted: false, cols: 1, limit: Infinity, offer: false },
   pointKey: null, // the tile the mouse rests on
   popout: null, // { kind: 'map' | 'list' | 'session', key } when this window is a pop-out (popoutFromHash)
   layout: null,
@@ -1843,8 +1847,9 @@ function mapDensityNow() {
   return S.snap && S.snap.mapDensity === 'compact' ? 'compact' : 'detailed';
 }
 
+// The size and the arrangement are always the ones the person chose, never swapped behind their back.
 function mapSize() {
-  return mapDensityNow() === 'compact' || S.fv.small ? FL_COMPACT : FL_DETAILED;
+  return mapDensityNow() === 'compact' ? FL_COMPACT : FL_DETAILED;
 }
 
 // Orthogonal line with softened corners.
@@ -2752,31 +2757,25 @@ function arrange(ix, keep, quiet) {
   const room = boardRoom();
   const v = S.fv;
   if (boardNarrow()) {
-    Object.assign(v, { x: 0, y: 0, k: 1, user: false, fitted: false, small: false });
+    Object.assign(v, { x: 0, y: 0, k: 1, user: false, fitted: false, offer: false });
     const size = { ...mapSize(), STEP: 16, PAD: 12 };
     return layoutOutline(roots, kidsOf, size, room.w || innerWidth, heightOf(size), extraOf(size));
   }
   const size = mapSize();
-  const now = v.limit
+  const columns = S.mapLayout === 'columns';
+  const now = columns
     ? layoutColumns(roots, kidsOf, size, v.limit, heightOf(size), extraOf(size))
-    : layoutTree(roots, kidsOf, size, v.cols);
+    : layoutTree(roots, kidsOf, size, v.cols, extraOf(size));
   if (v.user || !room.w) return now;
-  const bestAt = (sz) => bestMap(roots, kidsOf, sz, room.w, room.h, heightOf(sz), extraOf(sz));
-  let best = bestAt(mapDensityNow() === 'compact' ? FL_COMPACT : FL_DETAILED);
-  let at = fitTo(best, room);
-  // Detailed tiles too small to read say less than compact ones that can be read.
-  let small = false;
-  if (!best.size.compact && at.k < READABLE) {
-    const tight = bestAt(FL_COMPACT);
-    const tightAt = fitTo(tight, room);
-    if (tightAt.k > at.k * 1.1) [best, at, small] = [tight, tightAt, true];
-  }
+  const inColumns = () => bestColumns(roots, kidsOf, size, room.w, room.h, heightOf(size), extraOf(size));
+  const best = columns ? inColumns() : bestTree(roots, kidsOf, size, room.w, room.h, extraOf(size));
+  const at = fitTo(best, room);
+  // Pleni never swaps the layout by itself. It asks, until the person has picked one.
+  v.offer = !S.layoutPicked && at.k < OFFER_ZOOM && fitTo(inColumns(), room).k >= at.k * OFFER_WORTH;
   const fits = v.x >= -1 && v.y >= room.top - 1 && v.x + now.w * v.k <= room.w + 1 && v.y + now.h * v.k <= room.top + room.h + 1;
-  // Going back to detailed tiles waits until they have some room to spare.
-  const better = v.small && !small ? at.k > READABLE * 1.1 : at.k >= v.k * WORTH_REFIT;
-  if (v.fitted && fits && !better) return now;
+  if (v.fitted && fits && at.k < v.k * WORTH_REFIT) return now;
   if (v.fitted) glide();
-  Object.assign(v, at, { cols: best.cols || 1, limit: best.limit || 0, small, fitted: true });
+  Object.assign(v, at, { cols: best.cols || 1, limit: best.limit || Infinity, fitted: true });
   return best;
 }
 
@@ -2861,6 +2860,7 @@ function paintMapButtons() {
   const density = mapDensityNow();
   for (const b of $$('[data-map-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mapMode === S.mapMode));
   for (const b of $$('[data-map-density]')) b.setAttribute('aria-pressed', String(b.dataset.mapDensity === density));
+  for (const b of $$('.seg [data-map-layout]')) b.setAttribute('aria-pressed', String(b.dataset.mapLayout === S.mapLayout));
   for (const b of $$('[data-tool-tiles]')) b.setAttribute('aria-pressed', String(toolTilesOn()));
   for (const b of $$('[data-stream-toggle]')) b.setAttribute('aria-pressed', String(liveOpen() && !docked()));
   for (const b of $$('[data-guide-show]')) b.hidden = watchOnlyOn() || !guideDismissed() || !!S.popout;
@@ -2941,11 +2941,30 @@ function setMapDensity(density) {
   const next = density === 'compact' ? 'compact' : 'detailed';
   S.mapDensity = next;
   writeStore('pleni-density', next);
-  S.fv.small = false;
   refitNow();
-  if (canControl()) {
-    changeSetting('mapDensity', () => next, (v) => (v === 'compact' ? 'compact' : 'detailed')).catch(() => {});
-  }
+  if (!canControl()) return Promise.resolve();
+  return changeSetting('mapDensity', () => next, (v) => (v === 'compact' ? 'compact' : 'detailed')).catch(() => {});
+}
+
+function setMapLayout(layout, picked = true) {
+  S.mapLayout = layout === 'columns' ? 'columns' : 'tree';
+  S.layoutPicked = picked;
+  writeStore('pleni.mapLayout', picked ? S.mapLayout : null);
+  // The offer goes away once it is answered, so the keyboard moves on to the map.
+  if ($('#map-offer').contains(document.activeElement)) $('#map-canvas').focus({ preventScroll: true });
+  refitNow();
+}
+
+// The regular map again: the tree with detailed tiles, shown whole, with nothing filtered, focused,
+// unfolded or grouped by AI tool. The last two are saved settings, so they are changed one by one.
+async function resetMap() {
+  S.focusKey = null;
+  S.expandedQuiet.clear();
+  setMapQuery('');
+  setMapLayout('tree', false);
+  say('This is the regular map again.');
+  if (mapDensityNow() !== 'detailed') await setMapDensity('detailed');
+  if (toolTilesOn()) await toggleToolTiles($('[data-tool-tiles]'));
 }
 
 // Whether the Map's AI tools button is pressed (settings.toolTiles, from the snapshot).
@@ -2992,11 +3011,13 @@ function applyView() {
   const far = !outline && v.k < FAR_ZOOM;
   stage.classList.toggle('far', far);
   stage.classList.toggle('tiny', far && v.k < TINY_ZOOM);
+  stage.classList.toggle('one-line', far && v.k < LINE_ZOOM);
   const grow = outline || v.k >= 1 ? '1' : String(Math.ceil(10 / v.k) / 10);
   if (stage.dataset.grow !== grow) {
     stage.dataset.grow = grow;
     stage.style.setProperty('--grow', grow);
   }
+  $('#map-offer').hidden = v.user || !v.offer;
   paintOff();
 }
 
@@ -8502,6 +8523,9 @@ function actionItems() {
   add('Show the map full screen', 'whole monitor fill window', onMap(() => mapFull() || toggleFull()), 'F');
   const compact = mapDensityNow() === 'compact';
   add(`Use ${compact ? 'detailed' : 'compact'} tiles`, 'size density smaller bigger', onMap(() => setMapDensity(compact ? 'detailed' : 'compact')));
+  const columns = S.mapLayout === 'columns';
+  if (!boardNarrow()) add(`Show the map as ${columns ? 'a tree' : 'columns'}`, 'layout view arrange', onMap(() => setMapLayout(columns ? 'tree' : 'columns')));
+  add('Reset the map', 'regular view default layout tree detailed fit whole', onMap(resetMap));
   if (!S.popout) add('Open the map in a window of its own', 'pop out popout', () => popOut('map'));
   add('Token use and plan limits', 'usage cost', () => openUsage(null));
   const light = (storedTheme() || (lightQuery.matches ? 'light' : 'dark')) === 'light';
@@ -11051,6 +11075,8 @@ document.addEventListener('click', (ev) => {
   if (el.dataset.zoom) return zoomButton(el.dataset.zoom);
   if (el.dataset.mapMode) return setMapMode(el.dataset.mapMode);
   if (el.dataset.mapDensity) return setMapDensity(el.dataset.mapDensity);
+  if (el.dataset.mapLayout) return setMapLayout(el.dataset.mapLayout);
+  if (el.hasAttribute('data-map-reset')) return void resetMap();
   if (el.hasAttribute('data-tool-tiles')) return toggleToolTiles(el);
   if (el.dataset.tab) return selectTab(el.dataset.tab, false);
   if (el.dataset.dismiss) return dismissNotice(el);

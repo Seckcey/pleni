@@ -73,12 +73,20 @@
       <details class="menu" id="map-menu">
         <summary class="btn btn-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>View</summary>
         <div class="menu-pop">
+          <div id="map-layout-row">
+            <p class="menu-label" id="map-layout-label">Layout</p>
+            <div class="seg" role="group" aria-labelledby="map-layout-label">
+              <button type="button" data-map-layout="tree" aria-pressed="true" title="From you on the left to the newest helper on the right">Tree</button>
+              <button type="button" data-map-layout="columns" aria-pressed="false" title="Everyone below the one they report to. Shows larger in a small window">Columns</button>
+            </div>
+          </div>
           <p class="menu-label" id="map-size-label">Tile size</p>
           <div class="seg" role="group" aria-labelledby="map-size-label">
             <button type="button" data-map-density="detailed" aria-pressed="true">Detailed</button>
             <button type="button" data-map-density="compact" aria-pressed="false">Compact</button>
           </div>
           <button type="button" class="menu-item" data-tool-tiles aria-pressed="false" title="A tile for each AI tool, with its sessions under it. The relay stays on the map too.">Group by AI tool</button>
+          <button type="button" class="menu-item" data-map-reset title="Back to the regular map: the whole tree with detailed tiles, and no filter">Reset the map</button>
           <button type="button" class="menu-item" data-keys>Keyboard shortcuts</button>
           <button type="button" class="menu-item" data-guide-show hidden>Show the setup guide</button>
         </div>
@@ -110,6 +118,10 @@
             <div class="map-legend" aria-hidden="true">
               <span><span class="ln ln-down"></span>Work going down</span>
               <span><span class="ln ln-up"></span>Report coming up</span>
+            </div>
+            <div class="map-ctrl map-offer" id="map-offer" role="group" aria-label="A larger map" hidden>
+              <button type="button" data-map-layout="columns" title="Everyone below the one they report to. View, then Tree, brings the tree back">Show it larger, as columns</button>
+              <button type="button" data-map-layout="tree" aria-label="Keep the tree" title="Keep the tree"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
             </div>
             <div class="map-full-hint" id="map-full-hint" hidden>Press <kbd>Esc</kbd> to exit full screen</div>
           </div>

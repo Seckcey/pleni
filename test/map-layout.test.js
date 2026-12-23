@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bestColumns, bestMap, bestTree, fitScale, GROUP_MIN, groupPoints, hangPoints, layoutColumns, layoutOutline, layoutTree, linkPoints } from '../public/map-layout.js';
+import { bestColumns, bestTree, fitScale, GROUP_MIN, groupPoints, hangPoints, layoutColumns, layoutOutline, layoutTree, linkPoints } from '../public/map-layout.js';
 
 const SIZE = { W: 300, H: 112, GX: 64, GY: 14, PAD: 32, GC: 20, GP: 10, STEP: 24 };
 
@@ -74,6 +74,33 @@ test('a map that fits stays one column wide, and a tall one packs until it shows
   assert.equal(bestTree([big], kidsOf, SIZE, 1600, 900).cols, best.cols);
   // A board that cannot be measured yet gives the plain layout.
   assert.equal(bestTree([big], kidsOf, SIZE, 0, 0).cols, 1);
+});
+
+// In the tree the "+3 quiet" button stands beside its tile, in the gap before the next level.
+const buttonOf = (p) => ({ x0: p.x + SIZE.W, y0: p.y, x1: p.x + SIZE.W + SIZE.GX, y1: p.y + SIZE.H });
+
+test('the button for quiet helpers has room beside its tile, at the right edge too', () => {
+  const root = tree('you', tree('a', tree('a1')), tree('b'));
+  const plain = layoutTree([root], kidsOf, SIZE);
+  const atEdge = layoutTree([root], kidsOf, SIZE, 1, (n) => (n.key === 'a1' ? 22 : 0));
+  assert.equal(atEdge.w, plain.w + SIZE.GX);
+  // One that stands before the next level needs no more room than the gap it is in.
+  assert.equal(layoutTree([root], kidsOf, SIZE, 1, (n) => (n.key === 'a' ? 22 : 0)).w, plain.w);
+  assert.equal(bestTree([root], kidsOf, SIZE, 900, 700, (n) => (n.key === 'a1' ? 22 : 0)).w, atEdge.w);
+});
+
+test('a tile with a button for quiet helpers never stands in a packed group', () => {
+  const root = tree('lead', ...many('q', 9));
+  const extraOf = (n) => (n.key === 'q2' || n.key === 'q5' ? 22 : 0);
+  const L = layoutTree([root], kidsOf, SIZE, 4, extraOf);
+  assert.deepEqual([L.groups.length, L.groups[0].count], [1, 7]);
+  assertTidy(L);
+  for (const key of ['q2', 'q5']) {
+    assert.equal(L.pos.get(key).group, null);
+    const button = buttonOf(L.pos.get(key));
+    assert.ok(button.x1 <= L.w - SIZE.PAD, `the button of ${key} is on the board`);
+    for (const p of L.pos.values()) assert.ok(apart(button, rect(p)), `the button of ${key} keeps clear of ${p.n.key}`);
+  }
 });
 
 test('no line passes behind another tile', () => {
@@ -178,18 +205,31 @@ test('the row for quiet helpers comes last under its parent, and nothing covers 
   assertTidy(L);
 });
 
-test('a deep map on a small board uses columns, and one that fits stays a tree', () => {
+test('the row for quiet helpers never gets a column of its own', () => {
+  const root = tree('lead', tree('a', ...many('a', 2)), tree('b', ...many('b', 2)));
+  // Room for one of the two in each column, and not a pixel more.
+  const limit = SIZE.H * 4 + SIZE.GY * 3;
+  const L = layoutColumns([root], kidsOf, SIZE, limit, () => SIZE.H, (n) => (n.key === 'lead' ? 22 : 0));
+  const [a, b, row] = [L.pos.get('a'), L.pos.get('b'), L.extras.get('lead')];
+  assert.ok(b.x > a.x, 'side by side');
+  assert.equal(row.x, b.x);
+  assert.equal(row.y, L.pos.get('b1').y + SIZE.H + SIZE.GY);
+  assert.equal(L.w, layoutColumns([root], kidsOf, SIZE, limit).w);
+  assertTidy(L);
+  assertHangs(L);
+});
+
+test('columns show a deep map larger on a small board', () => {
   const chain = tree('you', tree('lead', tree('project', tree('relay', tree('coordinator', ...many('w', 4)), ...many('s', 3)), ...many('p', 2))));
-  assert.equal(bestMap([chain], kidsOf, SIZE, 1050, 700).columns, true);
-  assert.ok(!bestMap([chain], kidsOf, SIZE, 3400, 1300).columns);
   const best = bestColumns([chain], kidsOf, SIZE, 1050, 700);
   assert.ok(fitScale(best, 1050, 700) > 1.2 * fitScale(bestTree([chain], kidsOf, SIZE, 1050, 700), 1050, 700));
   assertTidy(best);
   assertHangs(best);
   // The same limit draws the same map again.
   assert.deepEqual([...layoutColumns([chain], kidsOf, SIZE, best.limit).pos.values()].map((p) => [p.x, p.y]), [...best.pos.values()].map((p) => [p.x, p.y]));
-  // A board that cannot be measured yet gives the plain tree.
-  assert.equal(bestMap([chain], kidsOf, SIZE, 0, 0).cols, 1);
+  // A board that cannot be measured yet gives the plainest map of each kind.
+  assert.equal(bestTree([chain], kidsOf, SIZE, 0, 0).cols, 1);
+  assert.equal(bestColumns([chain], kidsOf, SIZE, 0, 0).limit, Infinity);
 });
 
 test('random maps stay tidy in columns', () => {
