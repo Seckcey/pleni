@@ -203,7 +203,7 @@ launcher runs this way:
   `claude --resume <session_id>` in its worktree. For Codex, the id is the thread's id. For Gemini, it
   is the session id that Gemini CLI reports. For Antigravity, it is the conversation id that
   Antigravity CLI reports.
-- The usual model is Opus 5.5 with a 1M context, at `xhigh` effort. `-Model` and `-Effort` change
+- The usual model is Opus 5.6 with a 1M context, at `xhigh` effort. `-Model` and `-Effort` change
   them for one run. A Codex worker's effort is `-Effort`, or `xhigh` when none is given; it never
   comes from the owner's Codex `config.toml`. A Codex, Gemini or Antigravity worker with no `-Model` uses that tool's own
   default model. Codex has no `max` effort, Gemini CLI has no effort setting, and Antigravity CLI
