@@ -79,10 +79,10 @@ param(
     # bin\relay-settings.json lists them.
     [ValidateSet('claude', 'codex', 'gemini', 'antigravity', 'grok')][string]$Tool = 'claude',
     [ValidateRange(0.05, 25)][double]$MaxBudgetUsd = 3,
-    # Default Opus 5.5 with 1M context. Workers run with --setting-sources '', so without this
+    # Default Opus 5.6 with 1M context. Workers run with --setting-sources '', so without this
     # the CLI falls back to its own default model (Sonnet). Override per run with -Model.
     # For Codex, Gemini, Antigravity and Grok, this default means the tool's own default model.
-    [string]$Model = 'claude-opus-5-5[1m]',
+    [string]$Model = 'claude-opus-5-6[1m]',
     [ValidateSet('low', 'medium', 'high', 'xhigh', 'max')][string]$Effort = 'xhigh',
     [switch]$Status,
     [switch]$Foreground,
@@ -104,7 +104,7 @@ if ($Tool -eq 'antigravity') { $ToolArticle = 'an' }
 # The risk the owner accepted by turning Antigravity workers on. Every Antigravity run writes the warning in its log.
 $AgyRisk = "Google's consumer terms may not allow running Antigravity CLI from other programs. Your Google account could be suspended or closed."
 $AgyWarning = $AgyRisk + ' Turn it off by taking antigravity out of worker_tools.'
-$ClaudeDefaultModel = 'claude-opus-5-5[1m]'
+$ClaudeDefaultModel = 'claude-opus-5-6[1m]'
 # Gemini CLI's own fixed folder for admin policies on Windows. While it holds a .toml file, Gemini CLI ignores
 # --admin-policy, and with it the relay's policy for the worker.
 $GeminiSystemPolicies = 'C:\ProgramData\gemini-cli\policies'

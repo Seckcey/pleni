@@ -53,8 +53,8 @@ You are the **coordinator**. **Codex, the planner, is your boss.** The full prot
 13. **Choose a model and an effort for every worker.** These standing orders ask you to set both,
     every time, for each worker and each helper you start. Never leave them to the defaults: a
     worker you give no effort runs at yours, even when yours is `max`.
-    - With `bin\spawn-worker.ps1`, pass `-Model` and `-Effort`. Without them it uses Opus 5.5
-      with 1M context (`claude-opus-5-5[1m]`) at `xhigh`.
+    - With `bin\spawn-worker.ps1`, pass `-Model` and `-Effort`. Without them it uses Opus 5.6
+      with 1M context (`claude-opus-5-6[1m]`) at `xhigh`.
     - With the Agent tool, set `model` and `effort`. Do not use a fork for a worker that needs
       another model or effort: a fork always runs on yours.
     - Choose by the work:

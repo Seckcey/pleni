@@ -741,7 +741,7 @@ function Get-ClaudeWorkerArgs([hashtable]$Fx, [string]$W, [string]$Sid) {
     $tools = @('Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(git *)', 'Bash(node *)')
     return @('-p', $prompt, '--output-format', 'json', '--permission-mode', 'acceptEdits', '--setting-sources', '', '--strict-mcp-config',
         '--disable-slash-commands', '--tools', 'Read,Edit,Write,Glob,Grep,Bash', '--session-id', $Sid, '--add-dir', $Fx.workers,
-        '--add-dir', $env:TEMP, '--allowedTools') + $tools + @('--disallowedTools') + $deny + @('--max-budget-usd', '3', '--model', 'claude-opus-5-5[1m]', '--effort', 'xhigh')
+        '--add-dir', $env:TEMP, '--allowedTools') + $tools + @('--disallowedTools') + $deny + @('--max-budget-usd', '3', '--model', 'claude-opus-5-6[1m]', '--effort', 'xhigh')
 }
 
 function Compare-ArgList([object[]]$Got, [object[]]$Want) {
@@ -1888,7 +1888,7 @@ try {
         try { $r = Invoke-Spawn $fx @('-Worker', 'W1') } finally {
             if ($null -ne $previousKey) { $env:ANTHROPIC_API_KEY = $previousKey } else { Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue }
         }
-        Check ($r.code -eq 0 -and (Test-Said $r.out ('Launched W1 \(implementation\) for ' + $fx.task + ' - runner pid \d+, model claude-opus-5-5\[1m\], effort xhigh\. Check: -Status'))) "the launch line changed: $(Get-Tail $r.out)"
+        Check ($r.code -eq 0 -and (Test-Said $r.out ('Launched W1 \(implementation\) for ' + $fx.task + ' - runner pid \d+, model claude-opus-5-6\[1m\], effort xhigh\. Check: -Status'))) "the launch line changed: $(Get-Tail $r.out)"
         Check (Wait-Until { (Test-Path -LiteralPath $ledger) -and (Read-Shared $ledger) -match '\| W1 \|' } 90) 'the Claude worker run did not end with a line in runs.md'
         $s = Get-RunJson $fx 'W1'
         $c = @(Get-Calls $fx 'start')
@@ -1907,7 +1907,7 @@ try {
         $led = Read-Shared $ledger
         Check ($led.StartsWith($old)) 'the old rows of runs.md changed'
         Check ($led -match [regex]::Escape('| Started | Finished | Worker | Type | State | Exit | Cost USD | Turns | Budget | Models | Tool | Tokens |') -and
-            $led -match '\| W1 \| implementation \| finished \| 0 \| 0\.05 \| 2 \| 3 \| claude-opus-5-5 \| claude \| 1160 \(in 1110, out 50, cached 1000\) \|') 'runs.md has no new table with the Tool and Tokens of the run'
+            $led -match '\| W1 \| implementation \| finished \| 0 \| 0\.05 \| 2 \| 3 \| claude-opus-5-6 \| claude \| 1160 \(in 1110, out 50, cached 1000\) \|') 'runs.md has no new table with the Tool and Tokens of the run'
         # Codex and Gemini are off until worker_tools lists them: refused, and nothing starts.
         foreach ($t in @('codex', 'gemini')) {
             Write-Brief $fx 'W2' 'implementation' $t

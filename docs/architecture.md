@@ -417,7 +417,7 @@ export function createCodexSource({ root, settings, now = Date.now })
 - Rollouts: `<root>/sessions/YYYY/MM/DD/rollout-<local time>-<threadId>.jsonl`. A file stays in the
   folder of the day it was created, so discovery walks all day folders but keeps only files touched
   within `recentHours` (newest 300 at most). File recency uses `fileActivityMs` from `src/jsonl.js`,
-  which also checks Windows change time (`ctime`) when an open file's modified time (`mtime`) stays
+  which on Windows also checks the change time (`ctime`) when an open file's modified time (`mtime`) stays
   stuck at when the file opened (without counting copied or backdated files whose `mtime` is older
   than creation). Refresh every 30 s. `archived_sessions/` holds archived threads (`archived: true`).
 - Every line is `{ timestamp, ordinal?, type, payload }`. Line 1 is `session_meta` (read it with

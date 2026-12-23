@@ -121,7 +121,7 @@ if (mode === 'fail') {
     type: 'result', subtype: 'success', is_error: false, duration_ms: Date.now() - start, num_turns: 2,
     result: 'stub worker run done', session_id: sessionIdFlag, total_cost_usd: 0.05,
     usage: { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 50 },
-    modelUsage: { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 50, cacheReadInputTokens: 1000, cacheCreationInputTokens: 100 } }
+    modelUsage: { 'claude-opus-5-6': { inputTokens: 10, outputTokens: 50, cacheReadInputTokens: 1000, cacheCreationInputTokens: 100 } }
   }, null);
 } else if (!resume || !transcript) {
   finish(1, 'no-session', null, 'No conversation found with session ID: ' + resume);
