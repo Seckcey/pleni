@@ -1617,3 +1617,114 @@ test('Codex tracks parallel Promise.all Fable + Carbon PTY launches, opaque ccru
   s = src.session(MAIN);
   assert.equal(s.shellSpawns.filter((x) => x.endAt === null).length, 0);
 });
+
+test('code-mode load() helper calls with brackets or braces in string args do not hang or abort session reads', (t) => {
+  const root = codexHome(t);
+  const t0 = T0 - 5 * MINUTE;
+  const customCall = (at, input, id) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call', name: 'exec', call_id: id, input },
+  });
+  const customOut = (at, id, out) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call_output', call_id: id, output: out },
+  });
+
+  const records = [
+    started(t0, 'turn-1'),
+    ask(t0 + 500, 'Patch the widget parser and run a quick review.'),
+    customCall(
+      t0 + 1000,
+      [
+        'store(\'patch\', `(edits)=>{return edits}`)',
+        'store(\'ps\', `(cmd)=>tools.exec_command({cmd})` )',
+        'store(\'hdr\', String.raw`$env:MODE="check"\n`)',
+      ].join('\n'),
+      'c_store',
+    ),
+    customOut(t0 + 1100, 'c_store', 'Script completed\n'),
+    // Object argument whose nested strings hold unbalanced closing parens/brackets, plus a
+    // trailing expression after a load() concatenation with an unmatched brace in a string.
+    customCall(
+      t0 + 2000,
+      'await eval(load(\'patch\'))({\n\'app.js\': [[\'x))\', `return list[0] == foo["bar"]\']`]]\n})',
+      'c_patch',
+    ),
+    customOut(t0 + 2100, 'c_patch', 'Script completed\n'),
+    customCall(
+      t0 + 3000,
+      'await eval(load("ps"))(load(\'hdr\') + `echo "ok"` + fmt(\'a))}b\') + ` done`)',
+      'c_concat',
+    ),
+    customOut(t0 + 3100, 'c_concat', 'Script completed\n'),
+    // Trailing method call after a template literal with nested string inside ${...}
+    customCall(
+      t0 + 4000,
+      'await eval(load(\'ps\'))(`claude -p --model claude-opus-5-5 "${obj["}"]}"`.trim(), { yield_time_ms: 5000 })',
+      'c_spawn',
+    ),
+    customOut(t0 + 4100, 'c_spawn', 'Process exited with code 0'),
+    // Records AFTER the code-mode calls must still be applied.
+    rec('turn_context', t0 + 5000, { model: 'gpt-6.3-astra', effort: 'high', cwd: '/home/ada/widget' }),
+    say(T0 - 30_000, 'Still running tests after patching.'),
+  ];
+
+  rollout(root, MAIN, { meta: { cwd: '/home/ada/widget' }, records });
+  const tStart = Date.now();
+  const s = open(root).session(MAIN);
+  const elapsed = Date.now() - tStart;
+
+  assert.ok(elapsed < 2000, `poll should finish quickly, took ${elapsed}ms`);
+  assert.equal(s.status, 'working');
+  assert.equal(s.model, 'gpt-6.3-astra');
+  assert.equal(s.effort, 'high');
+  assert.equal(s.title, 'Patch the widget parser and run a quick review.');
+  assert.equal(s.lastAt, T0 - 30_000);
+  assert.equal(s.lastText, 'Still running tests after patching.');
+  assert.equal(s.shellSpawns.length, 1);
+  assert.equal(s.shellSpawns[0].tool, 'claude');
+  assert.equal(s.shellSpawns[0].model, 'claude-opus-5-5');
+});
+
+test('pre-tail scan survives code-mode load() calls with unmatched brackets in long rollouts', (t) => {
+  const root = codexHome(t);
+  const t0 = T0 - 20 * MINUTE;
+  const pad = 'x'.repeat(240 * 1024);
+  const customCall = (at, input, id) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call', name: 'exec', call_id: id, input },
+  });
+  const customOut = (at, id, out) => ({
+    timestamp: iso(at),
+    type: 'response_item',
+    payload: { type: 'custom_tool_call_output', call_id: id, output: out },
+  });
+
+  const records = [
+    rec('turn_context', t0, { model: 'gpt-6.3-astra', effort: 'high', cwd: '/home/ada/project' }),
+    started(t0, 'turn-long'),
+    customCall(t0 + 1000, 'store(\'patch\', `(x)=>x`)', 'c_s'),
+    customOut(t0 + 1100, 'c_s', 'Script completed\n'),
+    customCall(t0 + 2000, 'await eval(load(\'patch\'))([["a.js", "fn(x):`]\n"]])', 'c_bad'),
+    customOut(t0 + 2100, 'c_bad', 'Script completed\n'),
+    call(t0 + 3000, 'exec_command', { cmd: 'claude -p --model claude-opus-5-5 "Early slice"' }, 'c_early'),
+    output(t0 + 4000, 'c_early', 'Process exited with code 0'),
+  ];
+  for (let i = 0; i < 20; i++) records.push(say(t0 + 10_000 + i * 1000, `Pad ${i}: ${pad}`));
+  records.push(completed(T0 - 2 * MINUTE, 'turn-long'));
+
+  const file = rollout(root, MAIN, { meta: { cwd: '/home/ada/project' }, records });
+  assert.ok(fs.statSync(file).size > 4 * MiB, 'fixture exceeds TAIL_BYTES');
+
+  const tStart = Date.now();
+  const s = open(root).session(MAIN);
+  const elapsed = Date.now() - tStart;
+
+  assert.ok(elapsed < 2000, `pre-tail scan should finish quickly, took ${elapsed}ms`);
+  assert.equal(s.status, 'ready');
+  assert.equal(s.shellSpawns.length, 1);
+  assert.equal(s.shellSpawns[0].tool, 'claude');
+});

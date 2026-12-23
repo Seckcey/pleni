@@ -450,7 +450,13 @@ function refresh(thread, snippets, stat = fs.statSync) {
       thread.partial = out.size > TAIL_BYTES;
     }
     if (fresh && thread.partial) scanSpawnsBeforeTail(thread, out.size - TAIL_BYTES);
-    for (const rec of out.records) apply(thread, rec, snippets);
+    for (const rec of out.records) {
+      try {
+        apply(thread, rec, snippets);
+      } catch {
+        // One unexpected record must not drop the rest of the session's turns.
+      }
+    }
     if (fresh && thread.partial && (!thread.state.model || thread.state.firstPrompt === null)) scanHeadFacts(thread);
     thread.size = st.size;
     thread.mtimeMs = mtimeMs;
@@ -870,7 +876,7 @@ function resolveCodeModeExec(input, codeStore) {
   if (found.length) return found;
 
   // Direct tools.exec_command({ cmd: ... }) (one or several inside Promise.all)
-  const cmdFieldRe = /\bexec_command\s*\(\s*\{[\s\S]*?\bcmd\s*:\s*/g;
+  const cmdFieldRe = /\bexec_command\s*\(\s*\{[\s\S]{0,4000}?\bcmd\s*:\s*/g;
   const envVal = readCodeStore(codeStore, 'env');
   const envPrefix = envVal ? `${envVal}\n` : '';
   while ((m = cmdFieldRe.exec(active)) !== null) {
@@ -1018,33 +1024,111 @@ function expandDynamicFanOut(stored, prefix, codeStore) {
   return out;
 }
 
+const MAX_CALL_ARGS = 64;
+const MAX_JS_NEST = 16;
+const LOAD_CALL_AT = /load\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*\)/y;
+
 function parseCallArgs(src, start, codeStore) {
   const args = [];
   let i = start;
-  while (i < src.length) {
+  while (i < src.length && args.length < MAX_CALL_ARGS) {
     while (i < src.length && /\s/.test(src[i])) i++;
-    if (i >= src.length || src[i] === ')') break;
+    if (i >= src.length || src[i] === ')' || src[i] === ']' || src[i] === '}') break;
+    const prev = i;
     const lit = scanJsStringExpr(src, i, codeStore);
     if (lit) {
-      args.push({ value: lit.value, loadKey: lit.loadKey });
       i = lit.end;
-    } else {
-      let depth = 0;
-      while (i < src.length) {
-        const ch = src[i];
-        if (ch === '(' || ch === '[' || ch === '{') depth++;
-        else if (ch === ')' || ch === ']' || ch === '}') {
-          if (depth === 0) break;
-          depth--;
-        } else if (ch === ',' && depth === 0) break;
-        i++;
+      while (i < src.length && /\s/.test(src[i])) i++;
+      if (i >= src.length || src[i] === ',' || src[i] === ')') {
+        args.push({ value: lit.value, loadKey: lit.loadKey });
+      } else {
+        // Skip trailing expression tokens (e.g. `.trim()` or `+ fn(...)`) up to the next argument.
+        i = skipJsArg(src, i);
+        args.push({ value: lit.value, loadKey: null });
       }
+    } else {
+      i = skipJsArg(src, i);
       args.push(null);
     }
     while (i < src.length && /\s/.test(src[i])) i++;
     if (src[i] === ',') i++;
+    else if (i === prev) break;
   }
   return args;
+}
+
+function skipJsArg(src, start) {
+  let i = start;
+  let depth = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i = skipJsString(src, i, 0);
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i + 2);
+      i = nl === -1 ? src.length : nl + 1;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const close = src.indexOf('*/', i + 2);
+      i = close === -1 ? src.length : close + 2;
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      if (depth === 0) break;
+      depth--;
+    } else if (ch === ',' && depth === 0) break;
+    i++;
+  }
+  return i;
+}
+
+function skipJsString(src, start, nest) {
+  const quote = src[start];
+  let i = start + 1;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === quote) return i + 1;
+    if (quote === '`' && ch === '$' && src[i + 1] === '{' && nest < MAX_JS_NEST) {
+      i = skipBalancedBraces(src, i + 2, nest + 1);
+      continue;
+    }
+    i++;
+  }
+  return src.length;
+}
+
+function skipBalancedBraces(src, start, nest) {
+  let i = start;
+  let depth = 1;
+  while (i < src.length && depth > 0) {
+    const ch = src[i];
+    if ((ch === "'" || ch === '"' || ch === '`') && nest < MAX_JS_NEST) {
+      i = skipJsString(src, i, nest + 1);
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i + 2);
+      i = nl === -1 ? src.length : nl + 1;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const close = src.indexOf('*/', i + 2);
+      i = close === -1 ? src.length : close + 2;
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}') depth--;
+    i++;
+  }
+  return i;
 }
 
 // Scans a string literal, load("key"), or '+'-concatenated chain of them.
@@ -1054,7 +1138,8 @@ function scanJsStringExpr(src, start, codeStore) {
     while (i < src.length && /\s/.test(src[i])) i++;
     const lit = scanJsString(src, i);
     if (lit) return { value: lit.value, end: lit.end, loadKey: null };
-    const loadCall = /^load\s*\(\s*(['"])([A-Za-z0-9_.-]{1,64})\1\s*\)/.exec(src.slice(i));
+    LOAD_CALL_AT.lastIndex = i;
+    const loadCall = LOAD_CALL_AT.exec(src);
     if (loadCall) {
       const k = loadCall[2];
       const val = readCodeStore(codeStore, k);
@@ -1112,14 +1197,9 @@ function scanJsString(src, start) {
       return { value: out, end: i + 1 };
     }
     if (quote === '`' && ch === '$' && src[i + 1] === '{') {
-      out += '${';
-      i += 2;
-      let depth = 1;
-      while (i < src.length && depth > 0) {
-        if (src[i] === '{') depth++;
-        else if (src[i] === '}') depth--;
-        out += src[i++];
-      }
+      const end = skipBalancedBraces(src, i + 2, 0);
+      out += src.slice(i, end);
+      i = end;
       continue;
     }
     out += ch;
