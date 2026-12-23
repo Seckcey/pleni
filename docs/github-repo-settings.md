@@ -94,7 +94,8 @@ you upload it. Other sites can keep showing an older card for a while.
 - The top of the README shows `docs/assets/pleni-demo.gif`, a 20-second tour recorded from demo
   mode with a blank settings file, so every name in it is made up. Keep it under 4 MB (GitHub and
   npm both load it). The still pictures `docs/assets/pleni-map.png` (dark) and
-  `docs/assets/pleni-map-light.png` (light) stay for links and posts. When the page changes, retake
+  `docs/assets/pleni-map-light.png` (light) stay for links and posts, and `pleni-list.png`,
+  `pleni-chat.png` and `pleni-answer.png` show the List and the side panel. When the page changes, retake
   them from demo mode (`npx pleni --demo`), check them for anything private, and keep each still
   under 400 KB.
 

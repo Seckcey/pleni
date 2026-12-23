@@ -218,9 +218,10 @@ test('--url shows the address and the key without starting Pleni', (t) => {
 
 test('--url shows Wi-Fi addresses only when Wi-Fi access is on, a password is set, and the address was chosen', async (t) => {
   // This computer's own home-network addresses differ from one computer to the next (there may be
-  // none); the ones it shows must be exactly those, among the chosen ones.
+  // none); the ones it shows must be exactly those, among the chosen ones. Settings keep ten chosen
+  // addresses at most, and one below is made up, so a computer with many shows its last nine.
   const { homeAddresses } = await import('../src/lan.js');
-  const mine = homeAddresses().map((a) => a.address);
+  const mine = homeAddresses().map((a) => a.address).slice(-9);
   const home = tempDir(t);
   fs.writeFileSync(path.join(home, 'key'), 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG\n');
   const settings = { port: 9123, remote: { lan: true, lanAddresses: [...mine, '192.168.250.250'] } };

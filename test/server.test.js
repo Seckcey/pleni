@@ -49,6 +49,8 @@ function makePublicDir(t) {
   fs.writeFileSync(path.join(publicDir, 'index.html'), '<!doctype html><title>test page</title>');
   fs.writeFileSync(path.join(publicDir, 'app.js'), 'export const app = 1;\n');
   fs.writeFileSync(path.join(publicDir, 'qr.js'), 'export const qr = 1;\n');
+  fs.writeFileSync(path.join(publicDir, 'map-layout.js'), 'export const mapLayout = 1;\n');
+  fs.writeFileSync(path.join(publicDir, 'find.js'), 'export const find = 1;\n');
   fs.writeFileSync(path.join(publicDir, 'styles.css'), 'body { margin: 0; }\n');
   fs.writeFileSync(path.join(publicDir, 'brand', 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
   fs.writeFileSync(path.join(publicDir, 'brand', 'mark-2.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -549,6 +551,8 @@ test('the page files are served with the right types', async (t) => {
     ['/', 'text/html; charset=utf-8', 'index.html'],
     ['/app.js', 'text/javascript; charset=utf-8', 'app.js'],
     ['/qr.js', 'text/javascript; charset=utf-8', 'qr.js'],
+    ['/map-layout.js', 'text/javascript; charset=utf-8', 'map-layout.js'],
+    ['/find.js', 'text/javascript; charset=utf-8', 'find.js'],
     ['/styles.css', 'text/css; charset=utf-8', 'styles.css'],
     ['/brand/logo.svg', 'image/svg+xml', 'brand/logo.svg'],
     ['/brand/mark-2.png', 'image/png', 'brand/mark-2.png'],

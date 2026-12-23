@@ -100,6 +100,8 @@ const PAGE_FILES = new Map([
   ['/', { dir: '', name: 'index.html', type: HTML_TYPE }],
   ['/app.js', { dir: '', name: 'app.js', type: 'text/javascript; charset=utf-8' }],
   ['/qr.js', { dir: '', name: 'qr.js', type: 'text/javascript; charset=utf-8' }],
+  ['/map-layout.js', { dir: '', name: 'map-layout.js', type: 'text/javascript; charset=utf-8' }],
+  ['/find.js', { dir: '', name: 'find.js', type: 'text/javascript; charset=utf-8' }],
   ['/styles.css', { dir: '', name: 'styles.css', type: 'text/css; charset=utf-8' }],
   ['/favicon.ico', { dir: 'brand', name: 'favicon.ico', type: 'image/x-icon' }],
 ]);

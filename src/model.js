@@ -1712,7 +1712,7 @@ function mailboxParts(boxes, tree, ctx) {
       const down = item.dir === 'down';
       if (down && (stats.lastDown === null || at >= stats.lastDown)) Object.assign(stats, { lastDown: at, downLabel: label });
       if (!down && (stats.lastUp === null || at >= stats.lastUp)) Object.assign(stats, { lastUp: at, upLabel: label });
-      out.events.push({ at, kind: 'mailbox', from: down ? planner : coordinator, to: down ? coordinator : planner, text: label });
+      out.events.push({ at, kind: 'mailbox', dir: item.dir, from: down ? planner : coordinator, to: down ? coordinator : planner, text: label });
     }
     // With a relay the work runs planner -> relay -> coordinator, and both legs light together. A
     // project mailbox's runs from the orchestrator through the project's tile to its relay.

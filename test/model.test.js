@@ -837,8 +837,9 @@ test('mailbox events light the line from the planner through the relay to the co
     active: 'up',
   });
   const mail = s.events.filter((e) => e.kind === 'mailbox');
-  assert.deepEqual(mail[0], { at: NOW - 2 * MIN, kind: 'mailbox', from: LEAD, to: PLANNER, text: 'T-1: Q1 Which tax year?' });
+  assert.deepEqual(mail[0], { at: NOW - 2 * MIN, kind: 'mailbox', dir: 'up', from: LEAD, to: PLANNER, text: 'T-1: Q1 Which tax year?' });
   assert.equal(mail[1].from, PLANNER);
+  assert.equal(mail[1].dir, 'down');
   assert.deepEqual(s.sources.mailbox, { enabled: true, ok: true, error: null, count: 3 });
   assert.equal(s.tasks.length, 3);
 });

@@ -4,6 +4,61 @@ All notable changes to Pleni are listed here, newest first. The format is based 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+A new look for every page, built for watching: the map fills your screen, says who needs you, and
+stays easy to read with hundreds of sessions.
+
+### Added
+
+- **Updates beside the map (`U`).** Who **Needs you**, then the newest hand-offs between your
+  sessions, on the map, in a pop-out and in full screen. It takes the place of **Stream** and of the
+  Needs you list above the map.
+- **Find (`Ctrl+K`, or `⌘K` on a Mac).** Type a few letters of a session, a project, a page or an
+  action, and press Enter to go there. It finds quiet sessions too.
+- **Keys.** `N` goes to the next one that needs you, `/` goes to the filter of the page you are on,
+  and `?` lists every key. You can turn the single-key ones off in that list.
+- **A look without a click.** Rest the mouse on a small tile, and a preview shows what it says in
+  full. The lines from that tile up to you light up at the same time.
+- **Filter boxes** on the List and on Activity, and Activity has buttons for work handed out, reports
+  back and errors.
+- **Grok Bot.** Pleni now shows Grok Bot's sessions too, read-only, from the files its desktop app
+  keeps. It never opens the app's cookies, secrets or login files.
+- **More kinds of hidden workers.** Pleni finds AI workers that a session starts through helper
+  scripts, wrapper scripts or several commands at once, and links them to the session that started
+  them.
+
+### Changed
+
+- **The map fills the window.** It picks the layout that shows your team as large as it can: a tree,
+  or columns when there are many tiles. Names never get smaller than 12 pixels when you zoom out, and
+  a tile slides to its new place when the team changes. On a very big screen everything is drawn
+  larger, so you can read it from further back.
+- **Easier tiles.** Wider and shorter, with a solid edge in the AI lab's color, the time in the
+  corner, and the state as a colored dot and a word. Every tile still says who started it.
+- **The side panel stands beside the page** on a wide window, so you can click from tile to tile. News
+  comes first, and the buttons that change something are together under **Manage**.
+- **Full screen** hides the row of buttons until the mouse goes to the top edge.
+- **List:** a heading for each project with its counts, helpers indented under the session that
+  started them, and a click anywhere on a row opens it.
+- **Projects, Tasks, Pull requests and Settings** use the same calm style. In Settings, the groups and
+  the find box stay in sight, and the Save row shows only when something changed.
+- **On a phone,** the map is one column of full-size tiles, List rows are cards, and the page links
+  scroll sideways. Small links and buttons are easier to press with a finger.
+- **The setup guide** goes away by itself once there is a project and a first task. You can hide it,
+  or bring it back from the map's **View** menu.
+- **First run, sign-in and a lost connection** say what to do next. When Pleni cannot be reached, the
+  map dims, so an old picture is not taken for a live one.
+- **The relay's Claude workers** use Opus 5.6 unless a task says otherwise.
+
+### Fixed
+
+- **Codex sessions that went missing.** Pleni's reader could hang on a bracket inside a saved helper
+  call, then drop the rest of that session.
+- **Sessions that looked quiet while they worked.** On Windows, a file that a tool keeps open can show
+  an old time. Pleni now sees that it is still being written.
+- **Arrows in mailbox hand-offs** point the right way: down for work handed out, up for a report.
+
 ## 0.4.0 (2026-12-14)
 
 Pleni 0.4.0 turns Pleni into a full live radar for every visible session and every hidden sub-agent

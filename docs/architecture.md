@@ -107,6 +107,8 @@ src/lan.js              Wi-Fi access: listeners on this computer's home-network 
 src/server.js           HTTP server, security gate, routes
 public/index.html       the page (no inline script or style)
 public/app.js           the page logic (ES module, vanilla JS)
+public/map-layout.js    where each tile goes on the map, and the lines between them (pure, no page needed)
+public/find.js          how well a session, page or action matches what was typed in Find (pure)
 public/qr.js            a small QR code maker for the Wi-Fi address (ES module)
 public/styles.css       Plenipo design tokens and page styles
 public/brand/           logos, favicons, mascot
@@ -885,7 +887,8 @@ Ask = { id, key, on /* the tile it shows on: key, or 'you' when the session is n
       // the words are there only when content is 'snippets'
 Edge = { from, to, kind: 'spawn' | 'mailbox' | 'message' | 'contains', lastDown, lastUp, downLabel, upLabel, active: 'down' | 'up' | 'both' | null }
 Event = { at, kind: 'spawn' | 'report' | 'message' | 'mailbox' | 'wake' | 'error', from, to, text }
-        // a 'wake' event (from a relay) also has toName
+        // a 'wake' event (from a relay) also has toName; a 'mailbox' event also has dir: 'down' (work handed
+        // out) or 'up' (a report back)
 ```
 
 - **Strict Pleni Projects and Tree:** `you` (the person, `displayName`) → configured projects →
@@ -1934,7 +1937,8 @@ export function browserCommand(url, platform)  // -> [command, args]
   `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`,
   `Cross-Origin-Resource-Policy: same-origin`. HTML also gets
   `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
-- **Routes:** `GET /` (index.html; `/?t=<key>` redirects, see above), `GET /app.js`, `GET /qr.js`, `GET /styles.css`, `GET /brand/<file>` (names
+- **Routes:** `GET /` (index.html; `/?t=<key>` redirects, see above), `GET /app.js`, `GET /map-layout.js`,
+  `GET /find.js`, `GET /qr.js`, `GET /styles.css`, `GET /brand/<file>` (names
   `[a-z0-9._-]+`, extensions png, svg, ico, webp; resolved inside `public/brand` only),
   `GET /favicon.ico`, `GET /api/health`, `GET /api/snapshot` (weak ETag, `304` on match),
   `GET /api/session?key=<nodeKey>&since=<offset>`, `GET /api/settings`, `POST /api/settings`,
@@ -2142,11 +2146,11 @@ export function browserCommand(url, platform)  // -> [command, args]
 ## Page (`public/`)
 
 - Hash routes: `#/` map (default), `#/list`, `#/projects` and `#/projects/<id>`, `#/activity`,
-  `#/tasks` (only with a mailbox), `#/pulls` (shown in the menu only when a session on the map is
-  in a GitHub repository), `#/settings`, and `#/settings/<group>` for one group of settings
+  `#/tasks` (only with a mailbox), `#/pulls` (shown in the menu only when there is a project, or a
+  session on the map is in a GitHub repository), `#/settings`, and `#/settings/<group>` for one group of settings
   (`orchestrator`, `basics`, `team`, `models`, `sources`, `alerts` or `devices`).
-- **Pop-out windows:** **Pop out** in the Map and List headers, and the pop-out button in a side
-  panel's header, open that view or that panel in a window of its own (`window.open`, named
+- **Pop-out windows:** **Pop out** in the Map toolbar and the List header, and the pop-out button in
+  a side panel's header, open that view or that panel in a window of its own (`window.open`, named
   `pleni-map`, `pleni-list` or `pleni-session-<key letters>`, so popping out the same one again
   brings that window forward; a blocked window says so in the notice at the bottom). The window is
   this same page with `#/map?popout`, `#/list?popout` or `#/session/<encoded key>?popout`
@@ -2160,8 +2164,8 @@ export function browserCommand(url, platform)  // -> [command, args]
   name. Hiding that session closes its window. When the browser will not close the window (a pasted
   or restored pop-out address opens a plain tab), the tab turns into Pleni's normal page at
   `#/map`.
-- **Usage popup:** a **Usage** button (`data-usage`, before Pop out) in the Map and List headers'
-  `.view-tools`. A pop-out window keeps it (only `[data-popout]` buttons are hidden there). It opens
+- **Usage popup:** a **Usage** button (`data-usage`, before Pop out) in the Map toolbar and the List
+  header. A pop-out window keeps it (only `[data-popout]` buttons are hidden there). It opens
   `<dialog id="usage" aria-labelledby="usage-title">` with `showModal()`, so Esc closes it natively,
   keyboard focus stays inside, and the close button (`data-usage-close`), a click on the dim area (only
   when the press began there too, so a text selection that ends there does not close it), a
@@ -2194,111 +2198,177 @@ export function browserCommand(url, platform)  // -> [command, args]
     its server.
   - **Tokens.** "Today: 1.2 million tokens" and "Last 7 days: 8.4 million tokens" (`total`; "at
     least" in front when `atLeast`, with a note that Pleni stopped reading early), each with a line
-    "Sent 900k · written back 250k · saved to memory 40k · read again from memory 40 million (not
+    "Sent 900k, written back 250k, saved to memory 40k, read again from memory 40 million (not
     counted)" (`input`, `output`, `cacheWrite`, `cacheRead`). Numbers are in plain words: whole
     numbers under 1000, then `k`, `million` and `billion`. A tool with an `error` shows that
     sentence in place of its tokens.
   - A footer: "Pleni counts tokens from the session files on this computer. It never asks the AI
     companies. Each tool counts tokens its own way, so compare a tool with itself."
-- **Full screen:** the **Full screen** button in the Map header (`data-map-full`), the fourth map
-  button (`data-zoom="full"`, `aria-pressed`), `F` when the map has focus, or browser full screen
-  (`F11` / `(display-mode: fullscreen)`) while viewing the map adds `body.map-full`, which hides
-  everything but the map canvas, its legend, its zoom buttons, and a small top-right note
-  (`#map-full-hint`: "Press Esc to exit full screen", or "Press Esc or F11 to exit full screen"
-  when entered with F11 alone), and asks the browser for full screen
-  (`document.documentElement.requestFullscreen`, so a tile's side panel still shows). `body.map-full`
-  overrides both normal and pop-out map layout (`body.popout-map`, which itself uses the full window
-  width and height instead of capping `main` at `1480px`) so the map canvas fills the entire monitor
-  screen (`100vw × 100dvh`) with no margins or headers. Where the browser has no full screen
-  (`document.fullscreenEnabled` false, as on an iPhone), the map fills the window instead; the
-  button is then named "Fill the window". The button, `F`, `F11` or Esc leaves it. When the map
-  only fills the window, Esc closes an open side panel or dialog first, and Esc while carrying a
-  tile only puts the tile back. In the browser's own full screen, the browser takes Esc: it leaves
-  full screen (`fullscreenchange`), and an open side panel stays open until the next Esc. Changing
-  the view leaves full screen too, the browser's included. The map refits on its own when the person
-  has not moved it.
-- **Map:** a left-to-right tidy tree of tiles joined by rounded orthogonal lines, with a
-  two-mode **Detailed / Compact** layout (`FL_DETAILED` / `FL_COMPACT`, stored in `settings.mapDensity`
-  or `localStorage`), an **AI tools** toggle, lab brand colors (`--pl-claude` orange, `--pl-codex`
-  emerald, `--pl-antigravity` blue, `--pl-grok` magenta, `--pl-grokbot` cyan) on tool tiles, lab relay tiles, sessions,
-  and helpers (`pf-<lab>` / `mk-<lab>`), and a **repo badge** on every session/agent tile showing
-  which repository or project folder it works in (including when placed under a project tile). Default
-  view mode (`S.mapMode`) is `'working'` (hiding sessions quiet for more than 5 minutes into
-  clickable `+N quiet` / `Hide N quiet` sibling buttons so a single parent's quiet helpers can be
-  expanded without leaving Working mode, unless **Everyone** is selected). Additional Map tools:
-  - **Filter map (`#map-search`, `/` shortcut):** filters live by title, rank, tool, project, repo,
-    branch, model, status, starter, or last text; matching tiles stay bright (and matching quiet
-    tiles pop into view automatically) while non-matching tiles dim.
-  - **Focus this chain (`data-focus-node`):** a button in any non-root tile's drawer focuses the map
-    on that tile, its ancestors, and its descendants, with a top-center **Show full map** bar.
-  - **Clickable hand-off lines (Hand-off Inspector, `#handoff-pop`):** clicking any tree line,
-    cross-line, or live flow chip opens a popover showing the clickable pair, latest work handed
-    down, latest report coming up, and recent events between those two tiles.
-  - **Unplaced workers tray (`#map-unplaced-btn` / `#unplaced-tray`):** gathers workers whose
-    starter is unknown or off-chain (not manually placed) with one-click **Move under <lead>**
-    buttons using the same placement + Undo flow.
-  - **Live stream ticker (`data-stream-toggle` / `#map-stream`, persisted in `pleni.mapStream`):**
-    a collapsible right-side panel inside the map canvas (toggleable from both the Map toolbar and
-    the map's floating controls in full screen) showing live "Needs you" notices and the newest
-    spawn/report/message/error events with model pills and clickable names.
-  - **Watch-only mode (`settings.watchOnly`):** hides the Tasks tab, setup guide, Dispatch, Chat
-    tab, Open in PowerShell, New agent, Answer questions, and PR Merge controls while keeping the
-    Map, List, Projects, Activity, Pull requests (read-only), Usage, Reports-to/Drag, and Settings.
+- **Full screen:** the **Full screen** button in the Map toolbar (`data-map-full`), the one with the
+  map's own buttons (`data-zoom="full"`, `aria-pressed`, shown only in full screen), `F`, or browser
+  full screen (`F11` / `(display-mode: fullscreen)`) while viewing the map adds `body.map-full`. The
+  map then fills the entire monitor screen (`100vw × 100dvh`), pop-out windows too, with no margins or
+  headers, and the updates panel stays beside it when it is open. The Map toolbar waits above the top
+  edge: it shows for a moment on the way in, and comes down when the mouse goes near that edge or a
+  control in it has the focus (`body.bar-on`). A small note at the bottom right (`#map-full-hint`) says
+  "Press Esc to exit full screen", or "Press Esc or F11 to exit full screen" when entered with F11
+  alone. Pleni asks the browser for full screen (`document.documentElement.requestFullscreen`, so a
+  tile's side panel still shows). Where the browser has none (`document.fullscreenEnabled` false, as on
+  an iPhone), the map fills the window instead; the button is then named "Fill the window". The button,
+  `F`, `F11` or Esc leaves it. When the map only fills the window, Esc closes an open side panel or
+  dialog first, and Esc while carrying a tile only puts the tile back. In the browser's own full screen,
+  the browser takes Esc: it leaves full screen (`fullscreenchange`), and an open side panel stays open
+  until the next Esc. Changing the view leaves full screen too, the browser's included. The map refits
+  on its own when the person has not moved it.
+- **Map:** the map fills the window under one row of controls (`.map-bar`): how many sessions show
+  ("9 of 200 sessions"; a pop-out, which has no app bar, adds how many are working and need you),
+  **Working / Everyone**, **Filter the map**, **N unplaced** (only when there are some), **Updates**, a
+  **View** menu (Detailed or Compact tiles, **Group by AI tool**, **Keyboard shortcuts**, and **Show the
+  setup guide** once it is hidden), **Usage**, **Full screen** and **Pop out**.
+  - **Where tiles go (`public/map-layout.js`):** a pure module, tested on its own, that gets the top
+    tiles, a function for the children of a tile, a tile size and the size of the free space.
+    `bestMap` picks what shows the map largest. When a left-to-right tree fits at full size, it is that
+    tree (`layoutTree`). Else it compares two ways: the tree, with a group of five or more childless
+    helpers (`GROUP_MIN`) in several columns inside one frame (`bestTree`), and an outline in columns,
+    with each tile under the one it reports to (`bestColumns`). The outline is used only when it shows
+    the map at least 1.2 times as large. A tile keeps its element from one drawing to the next and
+    slides to a new place, so focus and the mouse stay on it. Tiles are always in map order in the
+    page, a parent before everyone under it, which is also the order of the Tab key.
+  - **Two tile sizes** (**Detailed / Compact**, `data-map-density="detailed" | "compact"`, persisted in
+    `localStorage` as `pleni-density` and synced with `settings.mapDensity`): `FL_DETAILED` is
+    300 × 114, `FL_COMPACT` 252 × 54, and a tile that holds no session (a project, a tool, you) is
+    lower. Detailed tiles that would be drawn smaller than 0.8 of their size (`READABLE`) turn compact
+    by themselves until there is room again; the choice in the View menu stays as it was.
+  - **On a very big screen** a small team is drawn larger, since people sit further back from it: up to
+    1.3 times (`FIT_MAX`) on most screens, growing with the free space to 1.8 times (`fitMax`,
+    `FIT_BIG`). From 2200 × 1100 pixels, the preview, and in full screen the updates and the side panel
+    too, have larger letters.
+  - **Readable at every zoom:** a map that is zoomed out keeps the names on its tiles at 12 pixels or
+    more on the screen (`--grow`, set by `applyView`). Below 0.7 (`FAR_ZOOM`) a tile shows only its
+    name, its status and its helper count, and below 0.42 (`TINY_ZOOM`) not even the status word. On a
+    map drawn below 0.85, or with compact tiles, resting the mouse or the focus on a tile shows a
+    preview beside it with all that a detailed tile says. It opens on the right when there is room, over
+    the updates if need be, since who started the tile is on its left. Only a mouse that moves, or the Tab key,
+    brings it: a tile that slides under a still mouse does not. Esc hides it. It is a picture only: it
+    takes no clicks, and screen readers skip it, since the tile's own name says the same. The counts on
+    a small tile give way from the left: first how many are working, so an error or a session that
+    needs you stays in sight.
+  - **On a phone** (720 pixels wide or less), the map is one column of tiles at full size, each stepped
+    in under the one it reports to, that scrolls with the page. "Needs you" stands above it and the
+    newest hand-offs below it. On any touch screen (`pointer: coarse`), everything to press on the map
+    and in a side panel is at least 24 pixels wide and high.
+  - **Colors:** each AI lab has its own (`--pl-claude` orange, `--pl-codex` emerald, `--pl-antigravity`
+    blue, `--pl-grok` magenta, `--pl-grokbot` cyan), on the edge of its tool tile, its relay tile, its
+    sessions and their helpers (`pf-<lab>` / `mk-<lab>`).
+  - **Moving around:** drag, or the mouse wheel when the map is bigger than its space, moves the map
+    (Shift + wheel goes sideways). A wheel turn that has nothing left to move scrolls the page. Ctrl +
+    wheel, a pinch, the `+`/`−`/fit buttons, a double-click on empty space (fit), and the keyboard when
+    the map has focus (`+`, `-`, `0`, arrow keys) zoom and fit. The view refits when the content no
+    longer fits, or could show at least 1.25 times as large, and the person has not moved it. When
+    tiles are out of sight, a button (`#map-off`) says how many, and how many of them need you, and fits
+    the whole map again.
+  - **Working / Everyone** (`S.mapMode`, default `'working'`, remembered in `localStorage` as
+    `pleni.mapMode`): Working leaves out sessions that have been quiet for more than 5 minutes, but
+    always keeps the person and the AI tool tiles, and the bosses of every tile that shows. A tile with
+    helpers left out gets a **+N quiet** button (**Hide N quiet** once they show), so one parent's quiet
+    helpers can be seen without leaving Working mode.
+  - **Group by AI tool** (`data-tool-tiles`, `aria-pressed` from `snapshot.toolTiles`): gets the saved
+    settings, flips `toolTiles`, and saves them all, the same as the **AI tool tiles** box under
+    Settings → Basics. Any signed-in device may change it, since it only changes the map. While it is
+    on, Working mode also keeps the relay, and the map shows the tool tiles (not the first-run page)
+    even with no sessions. A tool tile's side panel lists what hangs under it, with **See token use**
+    (`data-usage`) and a link to Settings → Sources. For a tool whose tokens Pleni does not count
+    (`USAGE_UNCOUNTED`: Grok Bot, Antigravity CLI), it has no See token use button but "Pleni cannot
+    count the tokens of <Tool>." (adding "In <Tool>, type /usage to see how much of each model's limit
+    is left." when `USAGE_COMMANDS` lists a command).
+  - **Lines:** rounded lines with square corners join a tile to the one it reports to. A line glows
+    while its edge is `active`; three small packets travel down (planner/parent → child, teal) or up
+    (child → parent, purple). Resting the mouse or the focus on a tile, or opening its side panel,
+    lights the lines from it up to you, and the tiles on the way.
+  - **Hand-off details (`#handoff-pop`):** clicking a line opens a popover with the clickable pair, the
+    latest work handed down, the latest report coming up, and the newest messages between the two.
+  - **Filter the map (`#map-search`, `/`):** filters live by title, rank, tool, project, repo, branch,
+    model, status, starter, or last text. Matching tiles stay bright (and matching quiet tiles pop into
+    view by themselves) while the others dim.
+  - **Focus this chain (`data-focus-node`):** a button in the header of a tile's side panel shows only
+    that tile, its bosses and its helpers, with a bar at the top that says so and **Show full map**.
+  - **Unplaced workers (`#map-unplaced-btn` / `#unplaced-tray`):** gathers workers whose starter is
+    unknown or off-chain (not manually placed) with one-click **Move under <lead>** buttons, using the
+    same placement and Undo as a dragged tile.
+  - **Moving a tile:** dragging a session or relay tile more than 6 px onto another tile (a configured
+    `project:<name>` tile or `you` too) posts `/api/placement`; valid bosses light up, Esc or a drop
+    elsewhere cancels, and a short notice offers Undo. **Reports to** in the side panel's Manage tab
+    does the same from the keyboard, with **Automatic** to undo.
+- **Updates (`#map-stream`, `data-stream-toggle`, key `U`, remembered in `pleni.mapStream`):** the panel
+  beside the map, open by default on a window 1180 pixels wide or wider (`LIVE_WIDE`). It lists who
+  **Needs you**, with a × for the notices that can be dismissed, then the setup steps while the guide
+  wants to show, then the newest **Hand-offs** (40; 8 on a phone), each with who passed work to whom,
+  the text, and how long ago, and a link to Activity for older ones. A session's side panel takes its
+  place while one is open.
+- **Setup guide:** three steps (add a project folder, start the relay, give out a task), each with a
+  tick once it is done, in Tasks, in Settings → Orchestrator, and small in the updates panel. It shows
+  by itself until there is a project and a first task. **Hide this guide** and **Show the setup guide**
+  are remembered in `localStorage` as `pleni.guide.dismissed` (`'1'` hidden, `'show'` asked for).
+- **First run:** with no sessions to show, the Map and the List say what to do first (start a session
+  in a tool, as usual), with **Where Pleni looks** in a fold (each tool's folder, and whether it is
+  there) and a tip about the demo.
+- **Find (`#find`, the Find button in the app bar, `Ctrl+K` or `⌘K`):** a box over any page that jumps
+  to a session, a page, a group of settings or an action. Before anything is typed, it lists who needs
+  you, who is working, the pages and the actions. After that, one list with the best match first
+  (`public/find.js`: every typed word must be in the title, or in the tool, model, project, branch,
+  starter or status; a word at the start of the title counts most). Up, Down and Enter choose; it is a
+  `combobox` with a `listbox`. A session opens its side panel on the map, quiet ones too.
+- **Keys:** `Ctrl+K` / `⌘K` Find; `N` the next one that needs you, starting over at the end; `U` the
+  updates; `F` full screen; `/` the filter of the open page (Map, List, Activity, or Find a setting);
+  `?` the list of keys (`#keys-dialog`), which can turn the single-key ones off (`localStorage`
+  `pleni.keys` = `'off'`, WCAG 2.1.4). The single-key ones do nothing while the person types in a
+  field.
+- **Watch-only mode (`settings.watchOnly`):** hides the Tasks page, the setup guide, Dispatch, the Chat
+  tab, Open in PowerShell, New agent, Answer questions, and the Merge buttons, while keeping the Map,
+  List, Projects, Activity, Pull requests (read-only), Usage, Reports to, dragging, and Settings.
 - **Pull requests:** shows every GitHub repository from non-reviewer sessions on the map
   (`node.github`), configured Pleni projects (`snapshot.projects[].repos`, including repos detected
   from project folders), and live GitHub results, with **Project**, **Repository**, and **Show**
-  filter dropdowns, a quick **GitHub** actions dropdown menu (**Open repository**, **Branches**,
-  **Actions & checks**, **New pull request**), button actions (**Pull requests**, **View PR**,
-  **Create PR**, **Find PR** opening GitHub in a new tab with `rel="noopener noreferrer"`), and
-  clickable agent chips per PR or active branch. With live GitHub status on, the page asks
-  `GET /api/github` when the view shows and then once a minute while visible (**Refresh** asks with
-  `?fresh=1`); when off, signed-in control sessions see **Enable live PRs** to turn `github.live`
-  on directly. Open pull requests show status pills and failing checks, closed/merged PRs sit in a
-  collapsible **Recent merged & closed** dropdown, and when `merge` is true, ready open pull
-  requests offer **Merge** (`POST /api/github/merge` with confirmation). A session's Details tab
-  retains a GitHub row with direct repository and branch links.
-  **Detailed / Compact** density toggle (`data-map-density="detailed" | "compact"`, persisted in
-  `localStorage` as `pleni-density` and synced with `settings.mapDensity`):
-  - **Detailed** (`FL_DETAILED`): `W 256 × H 136`, gaps `76 × 18`, padding `36`.
-  - **Compact** (`FL_COMPACT`): `W 196 × H 76`, gaps `42 × 8`, padding `24` (higher-density tiles).
-  A line glows while its edge is `active`; three small packets travel down (planner/parent → child,
-  teal) or up (child → parent, purple). Pan with drag, zoom with Ctrl+wheel, pinch, the
-  `+`/`−`/fit buttons, and the keyboard (`+`, `-`, `0`, arrow keys, `F` for full screen) when the
-  map has focus. The view refits only when the content no longer fits and the person has not moved
-  it. A Working/Everyone switch (remembered in `localStorage` as `pleni.mapMode`) hides quiet
-  sessions. Working mode always keeps the person and the AI tool tiles. Next to it, the **AI
-  tools** button (`data-tool-tiles`, `aria-pressed` from `snapshot.toolTiles`) gets the saved
-  settings, flips `toolTiles`, and saves them all, the same as the **AI tool tiles** box under
-  Settings → Basics. Any signed-in device may change it, since it only changes the map. While it is
-  pressed, Working mode also keeps the relay, and the map shows the tool tiles (not the welcome
-  page) even with no sessions. A tool tile's side panel lists what hangs under it, with **See token
-  use** (`data-usage`) and a link to Settings → Sources. For a tool whose tokens Pleni does not count
-  (`USAGE_UNCOUNTED`: Grok Bot, Antigravity CLI), it has no See token use button but "Pleni cannot
-  count the tokens of <Tool>." (adding "In <Tool>, type /usage to see how much of each model's limit
-  is left." when `USAGE_COMMANDS` lists a command). Dragging a session or relay tile more than 6 px onto another tile (including a
-  configured `project:<name>` tile, or `you`) posts `/api/placement`; valid bosses light up, Esc or
-  a drop elsewhere cancels, and a short notice offers Undo. The drawer's **Reports to** menu does
-  the same from the keyboard, with **Automatic** to undo.
-- **Tile:** platform mark (Claude Code, Codex, Grok, Grok Bot or Antigravity CLI; Grok and
-  Antigravity CLI are plain letters, G and A, and Grok Bot is a plain bot head, not their makers'
-  logos), title, rank (plus a spawned-helper rollup
-  chip on parent sessions with children), repository/branch badge, **Started by …** line (from
-  `spawnedBy`/`spawnedByTitle`, highlighted when the tile sits outside its spawner's chain or when
-  a headless worker's starter is unknown), status dot and words ("Needs you", "Working", "Finished",
-  "Idle", "Done", "Error"), live elapsed runtime pill on working sub-agents (turning amber past
-  `alerts.stoppedMinutes`), `Same folder` collision badge when `conflicts` is non-empty, `N/M runs`
-  badge when sibling workers ran multiple rounds on the same branch/slice under one lead, model
-  label, the current activity or last text, and how long ago. Clicking a tile opens the drawer with
-  a clickable chain-of-command breadcrumb (`#drawer-crumb`), a same-folder warning banner when
-  `conflicts` is non-empty, a **Spawned helpers** rollup and list on parent sessions, and a
-  **Started by** row in Details (a button that jumps to the spawning session when it is on the map).
-- **List:** a table of sessions grouped by project with status filters; it is also the accessible
-  alternative to the map.
+  filters (`Everything`, `With open pull requests`, `With sessions on a branch`, `Merged and closed
+  too`), and a line that counts the repositories, the open pull requests and the sessions on a branch.
+  One box for each repository holds a row for each open pull request (its state and checks in words,
+  failing checks named, the sessions working on it), then a row for each branch that has sessions but
+  no open pull request, then **Merged and closed lately** in a fold. A **GitHub** menu in each box has
+  **Open repository**, **Branches**, **Actions & checks** and **New pull request**; a row has **View on
+  GitHub**, or **New pull request** and **Find its pull request**. All of them open GitHub in a new tab
+  with `rel="noopener noreferrer"`. With live GitHub status on, the page asks `GET /api/github` when the
+  view shows and then once a minute while visible (**Refresh** asks with `?fresh=1`); when off,
+  signed-in control sessions see **Turn on live status** to set `github.live` directly. When `merge` is
+  true, ready open pull requests offer **Merge** (`POST /api/github/merge` with confirmation). A
+  session's Details tab retains a GitHub row with direct repository and branch links.
+- **Tile:** one button. Its left edge has the lab's color, the platform mark (Claude Code, Codex, Grok,
+  Grok Bot or Antigravity CLI; Grok and Antigravity CLI are plain letters, G and A, and Grok Bot is a
+  plain bot head, not their makers' logos) and, on a parent, how many helpers it started. Then come the
+  title and how long ago it was last active; the status dot and words ("Needs you", "Working",
+  "Finished", "Idle", "Done", "Error"), a live runtime on working sub-agents (turning amber past
+  `alerts.stoppedMinutes`), the model, a **Same folder** warning when `conflicts` is non-empty, and
+  `N/M runs` when sibling workers ran multiple rounds on the same branch/slice under one lead; what it
+  is doing or said last; and a last line with the repository or project folder it works in, its branch,
+  and **Started by …** (from `spawnedBy`/`spawnedByTitle`, highlighted when the tile sits outside its
+  spawner's chain or when a headless worker's starter is unknown). A compact tile keeps the title, the
+  time, the status, and as much of the folder and "From …" as fits: a helper in its starter's own
+  folder shows only who started it when both do not fit whole, and a folder that would be cut to a
+  letter or two is left out. The tile's `aria-label` always says all of it. A tile that needs you
+  stands a little out of its column, so it is seen without color too. Clicking a tile opens its side
+  panel.
+- **List:** a table of sessions under a heading for each project, or folder when a session belongs to
+  no project (a worker with no folder of its own goes with the session it reports to), each with its
+  counts; also the accessible alternative to the map. Rows are in map order, indented under the session
+  they report to when that one shows in the same group. A row has the name, rank, starter (when that is
+  not the row above it), folder and branch; the status; what it is doing or said last; the model and
+  effort; and how long ago. Buttons filter by status, and **Filter the list** (`/`) by the same words as
+  the map's. A click anywhere on a row opens the side panel. On a phone each row is a card.
 - **Projects:** `#/projects` lists the projects of `snapshot.projects`, one card each: the name
-  (a link to `#/projects/<id>`), each repository as a link to `https://github.com/<repo>` (new tab,
-  `rel="noopener noreferrer"`), what its sessions are doing in the List's words (working, need you,
-  idle, errors) and when the newest was last active; a project with no sessions says "No sessions in
-  this folder right now." ("in these folders" when it has more than one). With no projects, it says
+  (a link to `#/projects/<id>`), what its sessions are doing in the List's words (working, need you,
+  idle, errors) and when the newest was last active, up to four that need you or are working, as buttons that
+  open the side panel, and each repository as a link to `https://github.com/<repo>` (new tab,
+  `rel="noopener noreferrer"`); a project with no sessions says "No sessions in this folder right now."
+  ("in these folders" when it has more than one). With no projects, it says
   "No projects yet. A project groups the sessions that work in its folders, such as the apps of one
   product, and can list its GitHub repositories." `#/projects/<id>` has an **All projects** link,
   the name, how many folders it has on this computer with their short names ("2 folders on this
@@ -2330,7 +2400,9 @@ export function browserCommand(url, platform)  // -> [command, args]
   this project? Pleni only forgets it. No files or sessions change.", **Delete**, **Keep it**). New,
   Edit and Delete are offered on any signed-in `controlSession` (not in the demo). The Settings
   page's **Restore defaults** keeps the project list.
-- **Activity:** the event feed, newest first.
+- **Activity:** the hand-offs between sessions, newest first, under a heading for each day: who passed
+  work to whom, the text, and the time. Filters: **Everything**, **Work handed out**, **Reports back**
+  and **Errors**, and a box (`/`) that filters by name or words. A name opens that session's side panel.
 - **Tasks:** mailbox tasks grouped by mailbox (`HQ` first, then each listed child mailbox — fixed
   lab mailboxes and any project mailboxes — with open tasks shown, closed ones folded, and any
   mailbox read error shown). Task rows with an agent worktree show a worktree link (opens the
@@ -2347,27 +2419,41 @@ export function browserCommand(url, platform)  // -> [command, args]
   Priority (`1..5`), Repo folder (project folder list or custom path), Title, and Instructions,
   posting to `/api/dispatch`.
 - **Pull requests (session Details):** every branch (`subtitle`) links to pull requests; see **Pull requests** above for the full view.
-- **Drawer:** clicking a tile opens the session's details and live recent events from
-  `/api/session`. Esc closes it; focus is trapped while open and returned afterwards. Control
-  buttons are shown only when signed in. On Windows (when not in demo), the Now tab of a Claude
-  Code session, a Codex thread or a Codex helper has **Open in PowerShell** (`/api/open`), a Claude
-  Code helper has **Open its session in PowerShell**, a main Claude Code session or non-reviewer
-  Codex thread has **New agent here…** (Tool, Name, **Start in PowerShell** posting `/api/new`),
-  and the side panel of a main Claude Code session or Codex thread has a **Chat** tab after Now:
-  the messages to the session and its answers from the recent events (`user`, `assistant` and `error`
-  events with text, the newest 60, newest at the bottom, kept scrolled to the bottom while the person
-  is there), a **Message** box (at most 8,000 characters; the count shows from 7,000) and **Send**
-  (Ctrl+Enter does the same). The tab is built once and only its parts change, so a repaint never
-  touches what the person types; a message not sent yet is kept while the page is open, also when
-  the panel closes. While Chat shows, the page asks `GET /api/send` every 4 seconds, and the line
-  under the box says why a message cannot go out now (`aria-disabled="true"`). Send posts
-  `/api/send` with a new one-time `id` per message and updates status ("Sent. Pleni is waiting for
-  the answer…", then "Answered" or error). When `snapshot.actions.answers` is true, a main Claude
-  Code session has **Answer its questions in Pleni** posting `/api/answering`. Each held question
-  of the session (`snapshot.asks` whose `on` is its key; `you`'s drawer holds unmapped ones) renders
-  at the top of the Now tab with **Send answer**, **Approve the plan** / **Keep planning**, or
-  **Allow once** / **Deny**, plus **Answer in the session instead** (`release`). Sessions and the
-  relay have **Tell me if this stops working** posting `/api/watch`.
+- **Side panel (`#drawer`):** clicking a tile, a row or a name opens it, with live recent events from
+  `/api/session`. On a window 1180 pixels wide or wider (`DOCK_MIN`) it stands beside the page, in the
+  place of the updates on the map, and nothing behind it is blocked (`role="region"`): another tile can
+  be clicked, and the map makes room and lights the tile's chain. On a smaller window it covers the page
+  like a dialog, with focus trapped inside. Esc closes it, and focus goes back to what opened it. Its
+  header has the name, rank, tool, model and status, **Focus this chain**, **Pop out**, a clickable
+  chain-of-command breadcrumb (`#drawer-crumb`), and a banner with links when `conflicts` is non-empty.
+  Its tabs:
+  - **Now:** what waits for an answer, what it is doing or said last, the helpers it started (a count
+    by status, then a list), and the recent steps.
+  - **Chat** (only where Send works, see below), **Hand-offs** (the messages between it and the
+    sessions around it) and **Details** (a table, with a **Started by** row that jumps to the session
+    that started it when it is on the map).
+  - **Manage:** **Reports to**, **Tell me if this stops working** (sessions and the relay, posting
+    `/api/watch`), **Answer its questions in Pleni**, **Open in PowerShell**, **New agent here…** and
+    **Hide from the map**. The tab is left out when it would hold nothing, as it can in Watch only.
+
+  Control buttons are shown only when signed in. On Windows (when not in demo), a Claude Code session, a
+  Codex thread or a Codex helper has **Open in PowerShell** (`/api/open`), a Claude Code helper has
+  **Open its session in PowerShell**, a main Claude Code session or non-reviewer Codex thread has **New
+  agent here…** (Tool, Name, **Start in PowerShell** posting `/api/new`), and the side panel of a main
+  Claude Code session or Codex thread has the **Chat** tab: the messages to the session and its answers
+  from the recent events (`user`, `assistant` and `error` events with text, the newest 60, newest at the
+  bottom, kept scrolled to the bottom while the person is there), a **Message** box (at most 8,000
+  characters; the count shows from 7,000) and **Send** (Ctrl+Enter does the same). The tab is built once
+  and only its parts change, so a repaint never touches what the person types; a message not sent yet is
+  kept while the page is open, also when the panel closes. While Chat shows, the page asks `GET
+  /api/send` every 4 seconds, and the line under the box says why a message cannot go out now
+  (`aria-disabled="true"`). Send posts `/api/send` with a new one-time `id` per message and updates
+  status ("Sent. Pleni is waiting for the answer…", then "Answered" or error). When
+  `snapshot.actions.answers` is true, a main Claude Code session has **Answer its questions in Pleni**
+  posting `/api/answering`. Each held question of the session (`snapshot.asks` whose `on` is its key;
+  `you`'s side panel holds unmapped ones) renders at the top of the Now tab with **Send answer**,
+  **Approve the plan** / **Keep planning**, or **Allow once** / **Deny**, plus **Answer in the session
+  instead** (`release`), and Open in PowerShell stands with it for that time.
 - **Settings:** saved with `POST /api/settings` (except **Orchestrator** save/relay controls and
   **Models** save buttons). Under the Settings title, the page says which version runs ("This is
   Pleni 0.3.0 (commit …)."). The form has seven groups as tabs (`role="tablist"`):
@@ -2400,27 +2486,30 @@ export function browserCommand(url, platform)  // -> [command, args]
   7. **Devices** (`#/settings/devices`): Password, On this Wi-Fi (QR code + addresses), Signed-in
      devices, Through Tailscale / This device, Allowed through Tailscale (including `port`), and
      Settings file path. Polls `GET /api/devices` every 5 s while open (`key` is `null` over Wi-Fi).
-  **Find a setting** filters sections live across all tabs; validation marks bad fields with
-  `aria-invalid` and tab red dots before saving.
+  **Find a setting** (`/`) filters sections live across all tabs; validation marks bad fields with
+  `aria-invalid` and tab red dots before saving. The tabs and the find box stay in sight while the page
+  scrolls, and a row with **Save settings** and **Undo changes** floats at the bottom once something
+  changed.
 - **Version:** the app bar shows the version beside the name (hidden at phone width, like the name;
   its tooltip adds the commit). The page keeps the first `X-Pleni-Version` and `X-Pleni-Build` it
   gets; when a later snapshot answer carries others, Pleni was updated and started again, and a
   notice says "Pleni was updated. It now runs version …. Reload this page to use it."
 - **Chosen or default:** where a tile, a List row or the side panel shows a sub-agent's model and
   effort, a part its sergeant did not choose (`chosen.model` or `chosen.effort` false) ends with
-  "(default)", and both with "(defaults)": "Sonnet 5.5 · max effort (defaults)". The Details tab
+  "(default)", and both with "(defaults)": "Sonnet 5.5, max effort (defaults)". The Details tab
   has Worker type (`workerType`) and Who chose them ("The session that started it", "Nobody: both
   are defaults", or which one it chose), and under the table, where defaults come from: the worker
   type's model, else the worker model in Settings > Models, else the model of the session that
   started it; the worker type's effort, else that session's. Nothing is marked when `chosen` is null.
-- **Hide from the map:** the Now tab of a Claude Code, Codex, Grok, Grok Bot or Antigravity CLI session or
-  helper has **Hide from the map**, which posts `/api/hide`. The side panel closes, since the tile is
-  gone, and the notice at the bottom of the page offers Undo, which puts back the role it had.
-  Settings' own copy gets the role too. The counts line under the Map and List titles adds "N hidden
-  (Settings, Team)".
+- **Hide from the map:** the Manage tab of a Claude Code, Codex, Grok, Grok Bot or Antigravity CLI
+  session or helper has **Hide from the map**, which posts `/api/hide`. The side panel closes, since the
+  tile is gone, and the notice at the bottom of the page offers Undo, which puts back the role it had.
+  Settings' own copy gets the role too. The line under the List's title adds "N more are hidden
+  (Settings, then Team)."
 - **Signing in:** a `401` from the API shows the sign-in box (`#signin`, "Sign in to Pleni")
   instead of "Cannot reach Pleni", and the page keeps polling; the status line says "Sign in
-  needed". The box is a form with a hidden `username` field ("Pleni") and a `current-password`
+  needed". Until the first answer, the box stands alone in the middle of the page: the page links, Find
+  and the views are hidden (`body.signed-out`), since they have nothing to show. The box is a form with a hidden `username` field ("Pleni") and a `current-password`
   field, so browsers can save the password. Sign in posts what was typed (the password, the key, or
   a pasted sign-in link) to `/api/signin`, then opens `/` again; a refusal shows the server's
   plain message under the field. On a plain `http:` page of another device (the Wi-Fi address) the
@@ -2444,9 +2533,13 @@ export function browserCommand(url, platform)  // -> [command, args]
   sends one.
 - **Waiting for you:** an attention item of kind `ask` reads "Waiting for you" and opens the
   session's side panel; it has no ×, because it goes away once answered or given back.
+- **When Pleni cannot be reached,** a notice says so, and why, and the page keeps trying. The map dims to
+  half and stops pulsing (`body.stale`), so an old picture is not taken for a live one. In full screen
+  the notice shows at the bottom.
 - Polling: `/api/snapshot` every 2.5 s with `If-None-Match`, paused while the tab is hidden. With
   pop-ups on, a hidden tab still asks every 15 s (browsers may slow that to once a minute).
-- Reduced motion: no packets, no dash animation, solid glowing lines instead.
+- Reduced motion: no packets, no dash animation, solid glowing lines instead, and tiles that go to a new
+  place without sliding.
 - No inline scripts. Every text value is inserted with `textContent` or escaped.
 
 ## Demo (`src/demo.js`)
