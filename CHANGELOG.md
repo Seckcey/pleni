@@ -32,7 +32,8 @@ stays easy to read with hundreds of sessions.
 
 - **The map fills the window.** It picks the layout that shows your team as large as it can: a tree,
   or columns when there are many tiles. Names never get smaller than 12 pixels when you zoom out, and
-  a tile slides to its new place when the team changes.
+  a tile slides to its new place when the team changes. On a very big screen everything is drawn
+  larger, so you can read it from further back.
 - **Easier tiles.** Wider and shorter, with a solid edge in the AI lab's color, the time in the
   corner, and the state as a colored dot and a word. Every tile still says who started it.
 - **The side panel stands beside the page** on a wide window, so you can click from tile to tile. News

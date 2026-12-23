@@ -1683,6 +1683,13 @@ body.map-full.bar-on .map-bar, body.map-full .map-bar:has(:focus-visible, detail
 body.map-full #notices { position: fixed; left: 50%; bottom: 60px; z-index: 7; width: min(640px, calc(100vw - 32px)); padding: 0; transform: translateX(-50%); }
 body.map-full .notice { background-color: var(--ui-surface-raised); }
 body.map-full.docked .map-bar { right: var(--dock-w); }
+/* A very big screen is watched from further back. The tiles grow with it (fitMax in app.js), and so
+   do the letters beside them. */
+@media (min-width: 2200px) and (min-height: 1100px) {
+  body.map-full { --dock-w: 580px; }
+  .peek, body.map-full :is(.live-panel, .layer) { --ui-font-xs: 14px; --ui-font-sm: 15px; --ui-font-md: 17px; --ui-font-lg: 19px; --ui-font-xl: 22px; font-size: var(--ui-font-md); }
+  .peek { width: 440px; }
+}
 
 /* ---------- reduced motion: the moving lines keep their colours, without dots (app.js drops them) ---------- */
 

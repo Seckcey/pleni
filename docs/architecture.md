@@ -2239,11 +2239,16 @@ export function browserCommand(url, platform)  // -> [command, args]
     300 × 114, `FL_COMPACT` 252 × 54, and a tile that holds no session (a project, a tool, you) is
     lower. Detailed tiles that would be drawn smaller than 0.8 of their size (`READABLE`) turn compact
     by themselves until there is room again; the choice in the View menu stays as it was.
+  - **On a very big screen** a small team is drawn larger, since people sit further back from it: up to
+    1.3 times (`FIT_MAX`) on most screens, growing with the free space to 1.8 times (`fitMax`,
+    `FIT_BIG`). From 2200 × 1100 pixels, the preview, and in full screen the updates and the side panel
+    too, have larger letters.
   - **Readable at every zoom:** a map that is zoomed out keeps the names on its tiles at 12 pixels or
     more on the screen (`--grow`, set by `applyView`). Below 0.7 (`FAR_ZOOM`) a tile shows only its
     name, its status and its helper count, and below 0.42 (`TINY_ZOOM`) not even the status word. On a
     map drawn below 0.85, or with compact tiles, resting the mouse or the focus on a tile shows a
-    preview beside it with all that a detailed tile says. Only a mouse that moves, or the Tab key,
+    preview beside it with all that a detailed tile says. It opens on the right when there is room, over
+    the updates if need be, since who started the tile is on its left. Only a mouse that moves, or the Tab key,
     brings it: a tile that slides under a still mouse does not. Esc hides it. It is a picture only: it
     takes no clicks, and screen readers skip it, since the tile's own name says the same. The counts on
     a small tile give way from the left: first how many are working, so an error or a session that

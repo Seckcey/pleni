@@ -17,7 +17,8 @@ const FL_DETAILED = { W: 300, H: 114, LOW: 62, GX: 70, GY: 14, PAD: 24, GC: 18, 
 const FL_COMPACT = { W: 252, H: 54, LOW: 46, GX: 66, GY: 8, PAD: 18, GC: 16, GP: 10, STEP: 22, PULL: 10, QUIET: 22, compact: true };
 const ZOOM_MIN = 0.2;
 const ZOOM_MAX = 2;
-const FIT_MAX = 1.3; // a small map is never blown up past this
+const FIT_MAX = 1.3; // a small map is never blown up past this,
+const FIT_BIG = 1.8; // or past this on a very big screen (fitMax)
 const WORTH_REFIT = 1.25; // a map that fits is fitted again only when it would show this much larger
 const FAR_ZOOM = 0.7; // below this, tiles show only their names
 const TINY_ZOOM = 0.42; // and below this, not even the status word
@@ -2458,13 +2459,14 @@ function showPeek(key) {
   setHtml(box, peekHtml(n));
   box.hidden = false;
   peek.key = key;
-  // Beside the tile, on the side with room, and always whole on the screen.
+  // Beside the tile, on the side with room, and always whole on the screen. Right is best: who started
+  // the tile is on its left. There it may cover the updates, but not a session that is open.
   const r = s.el.getBoundingClientRect();
-  const board = $('#map-canvas').getBoundingClientRect();
+  const edge = S.drawer ? $('#map-canvas').getBoundingClientRect().right : innerWidth;
   const w = box.offsetWidth;
   const h = box.offsetHeight;
   let x = r.right + 12;
-  if (x + w > Math.min(innerWidth, board.right) - 8) x = r.left - w - 12;
+  if (x + w > edge - 8) x = r.left - w - 12;
   if (x < 8) x = Math.max(8, Math.min(innerWidth - w - 8, r.left));
   const beside = x >= r.right || x + w <= r.left;
   let y = beside ? r.top + r.height / 2 - h / 2 : r.bottom + 10;
@@ -2714,10 +2716,13 @@ function boardRoom() {
   return { w: cv.clientWidth, h: Math.max(1, cv.clientHeight - top - bottom), top };
 }
 
-// Where a layout goes to show whole: in the middle, never blown up past FIT_MAX. One that is too big
+// How large a small map may show. People sit further back from a big screen, so there it grows along.
+const fitMax = (room) => Math.min(FIT_BIG, Math.max(FIT_MAX, Math.min(room.w / 1500, room.h / 800)));
+
+// Where a layout goes to show whole: in the middle, never blown up past fitMax. One that is too big
 // even at the smallest scale starts at its top left corner.
 function fitTo(L, room) {
-  const k = Math.max(ZOOM_MIN, Math.min(FIT_MAX, fitScale(L, room.w, room.h)));
+  const k = Math.max(ZOOM_MIN, Math.min(fitMax(room), fitScale(L, room.w, room.h)));
   return { x: Math.max(0, (room.w - L.w * k) / 2), y: room.top + Math.max(0, (room.h - L.h * k) / 2), k };
 }
 
