@@ -4,6 +4,14 @@ All notable changes to Pleni are listed here, newest first. The format is based 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- **Start relay on a slow computer.** Pleni waited 8 seconds, then said the relay had stopped, even when it
+  was still starting. Now it waits up to 30 seconds, says when a relay is still starting, and answers
+  sooner when one really stopped.
+
 ## 0.5.0 (2026-12-23)
 
 A new look for every page, built for watching: the map fills your screen, says who needs you, and

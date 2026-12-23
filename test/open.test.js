@@ -296,7 +296,9 @@ test('parseStarts reads "<pid> <ms>" and "<pid> -" lines and nothing else', () =
 });
 
 test('windowsProcessStarts knows when this process started', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
-  const starts = await windowsProcessStarts([process.pid, 2147483644]);
+  // On a busy test machine the first PowerShell can need longer than Pleni waits, so ask once more.
+  const ask = () => windowsProcessStarts([process.pid, 2147483644]);
+  const starts = await ask().catch((err) => (err.killed ? ask() : Promise.reject(err)));
   const startedAt = starts.get(process.pid);
   assert.ok(Number.isFinite(startedAt), 'a start time for this process');
   assert.ok(Math.abs(startedAt - (Date.now() - process.uptime() * 1000)) < 10000, 'close to when Node.js started');

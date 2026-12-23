@@ -9180,7 +9180,7 @@ async function relayAction(action) {
       if (!r.data || !r.data.running || runningCount === 0) {
         r.msg = {
           text: (res && typeof res.message === 'string' && res.message) || 'The relay did not stay running. Restart Pleni if you just updated it, then try Start relay again.',
-          bad: true,
+          bad: !(res && res.starting === true),
         };
       } else if (boxList && runningCount < boxList.length) {
         r.msg = { text: `Started ${runningCount} of ${boxList.length} mailbox relays.`, bad: true };
