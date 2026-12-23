@@ -280,6 +280,12 @@ test("the web server gives every name the same share page, marked never to be in
   assert.ok(!/location \^~ \/c\/ \{[^}]*add_header/.test(conf));
 });
 
+test("an address without its last slash stays on the address the visitor used", async () => {
+  // Without this, nginx sends /terms to http://getplenipo.com:8080/terms/: its own port, not encrypted.
+  const conf = await readFile(join(websiteRoot, "nginx.conf"), "utf8");
+  assert.match(conf, /^ {4}absolute_redirect off;$/m);
+});
+
 test("the share page's script shows only a Community name, as text", async () => {
   const script = await readFile(join(websiteRoot, "public", "c", "share.js"), "utf8");
   const run = (pathname) => {
