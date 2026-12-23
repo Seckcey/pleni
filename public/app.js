@@ -1,6 +1,8 @@
 // Pleni page logic: polls /api/snapshot and draws the map, list, activity, tasks and settings views.
 // Plain ES module, no build step. Every value from the server is escaped or set with textContent.
 import { qrSvg } from './qr.js';
+import { pieces, rank } from './find.js';
+import { bestMap, fitScale, groupPoints, hangPoints, layoutColumns, layoutOutline, layoutTree, linkPoints } from './map-layout.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -9,10 +11,20 @@ const POLL_MS = 2500;
 const QUIET_MS = 5 * 60 * 1000; // a session stays on the Working map this long after it was last active
 const ANNOUNCE_MS = 15000; // screen readers hear the count summary at most this often
 const FEED_PAGE = 150;
-const FL_DETAILED = { W: 256, H: 136, GX: 76, GY: 18, PAD: 36 };
-const FL_COMPACT = { W: 196, H: 76, GX: 42, GY: 8, PAD: 24 };
-const ZOOM_MIN = 0.3;
-const ZOOM_MAX = 1.6;
+// A tile's size on the map and the room around it (see map-layout.js). LOW is the height of a tile that
+// holds no session; PULL is how far one that needs you stands out of line.
+const FL_DETAILED = { W: 300, H: 114, LOW: 62, GX: 70, GY: 14, PAD: 24, GC: 18, GP: 12, STEP: 24, PULL: 12, QUIET: 22 };
+const FL_COMPACT = { W: 252, H: 54, LOW: 46, GX: 66, GY: 8, PAD: 18, GC: 16, GP: 10, STEP: 22, PULL: 10, QUIET: 22, compact: true };
+const ZOOM_MIN = 0.2;
+const ZOOM_MAX = 2;
+const FIT_MAX = 1.3; // a small map is never blown up past this
+const WORTH_REFIT = 1.25; // a map that fits is fitted again only when it would show this much larger
+const FAR_ZOOM = 0.62; // below this, tiles show only their names, in letters that stay readable
+const TINY_ZOOM = 0.42; // and below this, not even the status word
+const PEEK_ZOOM = 0.85; // below this, resting on a tile shows a preview beside it
+const LIVE_WIDE = 1180; // from this width on, the updates panel is open until the person closes it
+const READABLE = 0.8; // detailed tiles drawn smaller than this turn compact
+const NARROW = 720; // up to this many pixels wide, the map is an outline that scrolls with the page
 const VIEWS = ['map', 'list', 'projects', 'activity', 'tasks', 'pulls', 'settings'];
 const VIEW_NAMES = { map: 'Map', list: 'List', projects: 'Projects', activity: 'Activity', tasks: 'Tasks', pulls: 'Pull requests', settings: 'Settings' };
 const STATUS_WORDS = { needs: 'Needs you', working: 'Working', ready: 'Finished', idle: 'Idle', done: 'Done', error: 'Error' };
@@ -100,6 +112,8 @@ const ICONS = {
   focus: '<circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="2"/>',
   relay: '<path d="M4 8h13.5M14 4.5 17.5 8 14 11.5M20 16H6.5M10 12.5 6.5 16l3.5 3.5"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  tick: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  warn: '<path d="M12 4 2.8 19.5h18.4zM12 10v4.5M12 17.2h.01"/>',
   popout: '<path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
   full: '<path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6"/>',
   fullExit: '<path d="M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5"/>',
@@ -123,11 +137,15 @@ const S = {
   mapQuery: '',
   handoffEdge: null,
   unplacedOpen: false,
-  streamOpen: readStore('pleni.mapStream') === '1',
-  fv: { x: 0, y: 0, k: 1, user: false, sig: '' },
+  allNeeds: false, // the updates list every notice, not only the newest ones
+  streamOpen: { 0: false, 1: true }[readStore('pleni.mapStream')] ?? null, // the updates panel; null until the person chooses
+  // Where the map is: its place and scale, whether the person put it there, whether it was fitted since
+  // the last change that calls for it, how the tiles are arranged (cols, limit: map-layout.js), and
+  // whether detailed tiles are compact for now, to fit.
+  fv: { x: 0, y: 0, k: 1, user: false, fitted: false, cols: 1, limit: 0, small: false },
+  pointKey: null, // the tile the mouse rests on
   popout: null, // { kind: 'map' | 'list' | 'session', key } when this window is a pop-out (popoutFromHash)
   layout: null,
-  layoutSig: '',
   dragUntil: 0,
   listFilter: 'all',
   feedFilter: 'all',
@@ -323,6 +341,21 @@ function dayLabel(ms) {
   return d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
 }
 
+// "now", "4m", "3h", "2d", where "4 min ago" has no room. `tip` starts the tooltip with the full time.
+function agoShort(ms) {
+  if (!isTime(ms)) return '';
+  const m = Math.round(Math.max(0, serverNow() - ms) / 60000);
+  if (m < 1) return 'now';
+  if (m < 60) return `${m}m`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `${h}h` : `${Math.round(h / 24)}d`;
+}
+
+function agoShortHtml(ms, attrs = '', tip = 'Last active') {
+  if (!isTime(ms)) return '';
+  return `<time${attrs} datetime="${esc(iso(ms))}" title="${esc(`${tip} ${stamp(ms)}`.trim())}" data-ago="${esc(ms)}" data-short>${esc(agoShort(ms))}</time>`;
+}
+
 // Relative times ("5 min ago") and running durations ("14m") change every minute while nothing
 // else does. Markup is compared without them, and when only they changed, their text is set in
 // place instead, so the element under the pointer or in focus stays the same element.
@@ -348,7 +381,8 @@ function stoppedLimitMs() {
 
 function refreshAgo(el) {
   for (const t of el.querySelectorAll('[data-ago]')) {
-    const text = ago(Number(t.dataset.ago));
+    const at = Number(t.dataset.ago);
+    const text = t.hasAttribute('data-short') ? agoShort(at) : ago(at);
     if (t.textContent !== text) t.textContent = text;
   }
   const limit = stoppedLimitMs();
@@ -367,7 +401,7 @@ function setText(el, text) {
 // Repaint a region only when its markup changed, so clicks and focus are not lost to a refresh.
 // If something inside had focus, the matching new element gets it back.
 const painted = new WeakMap();
-const FOCUS_ATTRS = ['data-node', 'data-quiet-toggle', 'data-focus-node', 'data-focus-clear', 'data-search-clear', 'data-handoff-close', 'data-unplaced-toggle', 'data-unplaced-close', 'data-quick-move', 'data-stream-toggle', 'data-stream-close', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-task-select', 'data-task-sel-all', 'data-task-sel-open', 'data-task-sel-clear', 'data-task-bulk-delete', 'data-copy-text', 'data-guide-show', 'data-guide-dismiss', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-gh-enable', 'data-pulls-reset', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-full', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
+const FOCUS_ATTRS = ['data-node', 'data-next-needs', 'data-quiet-toggle', 'data-focus-node', 'data-focus-clear', 'data-search-clear', 'data-handoff-close', 'data-unplaced-toggle', 'data-unplaced-close', 'data-quick-move', 'data-stream-toggle', 'data-stream-close', 'data-all-needs', 'data-dismiss', 'data-open', 'data-dispatch-open', 'data-task-open', 'data-task-select', 'data-task-sel-all', 'data-task-sel-open', 'data-task-sel-clear', 'data-task-bulk-delete', 'data-copy-text', 'data-guide-show', 'data-guide-dismiss', 'data-ask-send', 'data-ask-approve', 'data-ask-keep', 'data-ask-allow', 'data-ask-deny', 'data-ask-back', 'data-hooks', 'data-relay-act', 'data-merge', 'data-merge-yes', 'data-merge-no', 'data-gh-again', 'data-gh-enable', 'data-pulls-reset', 'data-copy', 'data-copy-addr', 'data-allow', 'data-pw', 'data-wifi-address', 'data-wifi', 'data-wifi-copy', 'data-device-out', 'data-hide', 'data-zoom', 'data-map-full', 'data-map-mode', 'data-map-density', 'data-tool-tiles', 'data-list-filter', 'data-feed-filter', 'data-tab', 'data-person', 'data-project', 'data-model', 'data-browse-folder', 'data-pick-explorer', 'data-pick-repo'];
 let restoringFocus = false;
 function setHtml(el, html) {
   if (!el) return false;
@@ -544,6 +578,8 @@ function indexSnapshot(snap) {
     for (const [slice, g] of groups) {
       if (g.length < 2) continue;
       g.sort((a, b) => (a.startedAt || a.lastAt || 0) - (b.startedAt || b.lastAt || 0));
+      // Helpers that worked side by side on one branch are a team, not one job run again.
+      if (g.some((item, i) => i > 0 && num(item.startedAt) < num(g[i - 1].lastAt))) continue;
       g.forEach((item, idx) => retries.set(item.key, { round: idx + 1, count: g.length, slice }));
     }
   }
@@ -939,7 +975,10 @@ function setView(v, focus) {
     if (a.dataset.view === v) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  if (v === 'map' && !S.fv.user) S.fv.sig = '';
+  document.body.dataset.view = v;
+  if (v === 'map') refitSoon();
+  else hidePeek();
+  if (S.drawer) placeDock();
   if (v === 'settings') {
     pickSettingsGroupFromHash();
     loadSettings(false);
@@ -1256,6 +1295,19 @@ function updateFullHint(on) {
     : 'Press <kbd>Esc</kbd> to exit full screen';
 }
 
+// In full screen the toolbar waits above the top edge. The mouse near that edge brings it down.
+let barTimer = 0;
+function showBar(ms) {
+  document.body.classList.add('bar-on');
+  clearTimeout(barTimer);
+  barTimer = ms ? setTimeout(() => document.body.classList.remove('bar-on'), ms) : 0;
+}
+document.addEventListener('pointermove', (ev) => {
+  if (!mapFull() || ev.pointerType === 'touch') return;
+  if (ev.clientY < 60) showBar(0);
+  else if (ev.clientY > 90 && !barTimer) showBar(400);
+});
+
 function setMapFull(on) {
   document.body.classList.toggle('map-full', on);
   const label = fullLabel();
@@ -1271,11 +1323,15 @@ function setMapFull(on) {
   if (headBtn) {
     headBtn.setAttribute('aria-pressed', String(on));
     headBtn.title = on ? exitTip : 'Show the map on the whole screen';
-    headBtn.innerHTML = `${svgIcon(on ? ICONS.fullExit : ICONS.full)}${esc(label)}`;
+    headBtn.innerHTML = svgIcon(on ? ICONS.fullExit : ICONS.full);
+    headBtn.setAttribute('aria-label', label);
   }
   updateFullHint(on);
+  // On the way in it shows for a moment, so nobody has to guess where it went.
+  if (on) showBar(2500);
   requestAnimationFrame(() => {
-    if (S.view === 'map' && S.layout && !S.fv.user && fitView()) S.fv.sig = S.layoutSig;
+    refitSoon();
+    drawMap();
   });
 }
 
@@ -1316,7 +1372,7 @@ let slashShortcutAt = 0;
 document.addEventListener('keydown', (ev) => {
   const typing = ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA' || ev.target.tagName === 'SELECT' || ev.target.isContentEditable);
   // Press / on the Map view to focus the map search box.
-  if (ev.key === '/' && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !typing && S.view === 'map' && !S.drawer && !USAGE.open && !DISPATCH.open && !$('#task-dialog')?.open && !$('#folder-dialog')?.open) {
+  if (ev.key === '/' && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !typing && S.view === 'map' && singleKeys() && !$('dialog[open]')) {
     const box = $('#map-search');
     if (box && box.offsetParent !== null) {
       ev.preventDefault();
@@ -1327,7 +1383,7 @@ document.addEventListener('keydown', (ev) => {
       return;
     }
   }
-  if (ev.key === 'Escape' && !ev.defaultPrevented && !S.drawer && !USAGE.open && !DISPATCH.open && !$('#task-dialog')?.open && !$('#folder-dialog')?.open && !$('#map-canvas').classList.contains('moving')) {
+  if (ev.key === 'Escape' && !ev.defaultPrevented && !S.drawer && !$('dialog[open], details.menu[open]') && !$('#map-canvas').classList.contains('moving')) {
     if (S.view === 'map' && S.unplacedOpen) {
       ev.preventDefault();
       S.unplacedOpen = false;
@@ -1367,7 +1423,7 @@ function render() {
   renderSignIn();
   $('#nav-tasks').hidden = watchOnlyOn() || !(S.snap && (Array.isArray(S.snap.tasks) || canDispatchTask()));
   $('#nav-pulls').hidden = !repoGroups().length && !(S.snap && Array.isArray(S.snap.projects) && S.snap.projects.length > 0);
-  const asking = (S.snap && S.snap.counts && S.snap.counts.needs) || 0;
+  const asking = attentionItems().length;
   document.title = `${asking ? `(${asking}) ` : ''}${pageName()} · Pleni`;
   if (S.view === 'map') renderMap();
   else if (S.view === 'list') renderList();
@@ -1391,6 +1447,7 @@ function render() {
     }
   }
   if (S.drawer) renderDrawerParts();
+  if ($('#find').open) paintFind();
   announce();
 }
 
@@ -1401,15 +1458,17 @@ function renderFacts() {
   else if (S.conn === 'locked') live = ['bad', 'Sign in needed'];
   else if (document.hidden) live = ['paused', 'Paused'];
   else if (S.conn === 'starting') live = ['paused', 'Starting'];
-  const parts = [`<span class="live ${live[0]}">${live[1]}</span>`];
+  const parts = [];
   if (S.snap) {
+    const needs = attentionItems().length;
     parts.push(`<span class="f-working"><b>${num(c.working)}</b> working</span>`);
-    parts.push(`<span class="f-needs"><b>${num(c.needs)}</b> ${num(c.needs) === 1 ? 'needs' : 'need'} you</span>`);
-    if (num(c.error)) parts.push(`<span class="f-error"><b>${c.error}</b> ${c.error === 1 ? 'error' : 'errors'}</span>`);
-    parts.push(`<span class="f-idle"><b>${num(c.idle)}</b> idle</span>`);
+    // The count is also the way there: each click goes to the next session that needs you.
+    if (needs) parts.push(`<button type="button" class="f-needs" data-next-needs title="Go to the next one that needs you (N)"><b>${needs}</b> ${needs === 1 ? 'needs' : 'need'} you</button>`);
   }
-  if (S.lastOk) parts.push(`<span class="f-updated">Updated ${esc(clock(S.lastOk, true))}</span>`);
+  parts.push(`<span class="live ${live[0]}"><span>${live[1]}</span></span>`);
   setHtml($('#facts'), parts.join(''));
+  // The time changes with every answer, so it is set in place and not part of the markup.
+  $('#facts .live').title = S.lastOk ? `Updated ${clock(S.lastOk, true)}` : '';
 }
 
 function notice(bad, title, text) {
@@ -1542,8 +1601,7 @@ lightQuery.addEventListener('change', applyTheme);
 
 // The polite live region says the counts out loud, only when they change and at most every 15 s.
 function summaryText(c) {
-  const parts = [`${c.working || 0} working`, needYou(c.needs)];
-  if (c.error) parts.push(`${c.error} with an error`);
+  const parts = [`${c.working || 0} working`, needYou(attentionItems().length)];
   return `${parts.join(', ')}.`;
 }
 
@@ -1661,8 +1719,9 @@ function workingSet(ix, hits = null) {
   const keep = new Set();
   const baseKeep = new Set();
   const now = serverNow();
+  const open = S.drawer ? S.drawer.key : null;
   const live = (n) =>
-    n.needs || n.status === 'working' || n.status === 'ready' || n.status === 'error' || ix.lit.has(n.key) || (isTime(n.lastAt) && now - n.lastAt < QUIET_MS);
+    n.key === open || n.needs || n.status === 'working' || n.status === 'ready' || n.status === 'error' || ix.lit.has(n.key) || (isTime(n.lastAt) && now - n.lastAt < QUIET_MS);
   // A running relay is its normal state, not news: it shows when it halts or carries a hand-off,
   // and always while the AI tools button is on, with a tile for each AI tool.
   const tools = toolTilesOn();
@@ -1728,27 +1787,6 @@ function mapSearchHits(ix) {
   return hits;
 }
 
-function quietButtonHtml(p, L, ix, baseKeep) {
-  if (S.mapMode === 'all') return '';
-  const n = p.n;
-  const compact = mapDensityNow() === 'compact';
-  const left = f1(p.x + L.fl.W - (compact ? 6 : 10));
-  const top = f1(p.y - (compact ? 8 : 10));
-  const cls = compact ? 'tile-quiet compact' : 'tile-quiet';
-  const hidden = L.quiet.get(n.key) || 0;
-  if (hidden > 0) {
-    return `<button type="button" class="${cls}" data-quiet-toggle="${esc(n.key)}" aria-pressed="false" style="left:${left}px;top:${top}px" title="${esc(`Show ${plural(hidden, 'quiet helper', 'quiet helpers')} under ${titleOf(n)}`)}">+${hidden} quiet</button>`;
-  }
-  if (S.expandedQuiet.has(n.key) && baseKeep) {
-    const kids = ix.kids.get(n.key) || [];
-    const quietCount = kids.filter((k) => !baseKeep.has(k.key)).length;
-    if (quietCount > 0) {
-      return `<button type="button" class="${cls} expanded" data-quiet-toggle="${esc(n.key)}" aria-pressed="true" style="left:${left}px;top:${top}px" title="${esc(`Hide ${plural(quietCount, 'quiet helper', 'quiet helpers')} under ${titleOf(n)}`)}">Hide ${quietCount} quiet</button>`;
-    }
-  }
-  return '';
-}
-
 function mapFocusBarHtml(ix, hits) {
   const parts = [];
   if (S.focusKey && ix.byKey.has(S.focusKey)) {
@@ -1767,20 +1805,19 @@ function toggleQuietExpand(key) {
   if (!key) return;
   if (S.expandedQuiet.has(key)) S.expandedQuiet.delete(key);
   else S.expandedQuiet.add(key);
-  if (!S.fv.user) S.fv.sig = '';
+  refitSoon();
   renderMap();
 }
 
 function setMapFocus(key) {
   const next = key && S.index && S.index.byKey.has(key) ? key : null;
   S.focusKey = next;
-  S.fv.user = false;
-  S.fv.sig = '';
+  Object.assign(S.fv, { user: false, fitted: false });
   if (next && S.view !== 'map') {
     if (!S.popout) location.hash = '#/';
     setView('map', false);
   }
-  if (next && S.drawer && !popoutSession()) closeDrawer();
+  if (next && S.drawer && !popoutSession() && !docked()) closeDrawer();
   renderMap();
 }
 
@@ -1789,7 +1826,7 @@ function setMapQuery(value) {
   S.mapQuery = next;
   const input = $('#map-search');
   if (input && input.value !== next) input.value = next;
-  if (!S.fv.user) S.fv.sig = '';
+  refitSoon();
   if (S.view === 'map') renderMap();
 }
 
@@ -1800,44 +1837,19 @@ function mapDensityNow() {
   return S.snap && S.snap.mapDensity === 'compact' ? 'compact' : 'detailed';
 }
 
-function mapLayout() {
-  return mapDensityNow() === 'compact' ? FL_COMPACT : FL_DETAILED;
+function mapSize() {
+  return mapDensityNow() === 'compact' || S.fv.small ? FL_COMPACT : FL_DETAILED;
 }
 
-// A left-to-right tidy tree. Positions come from here, not from measuring the page, so lines and
-// tiles always agree. Map order is pre-order, which is also the keyboard order of the tiles.
-function layoutTree(ix, keep) {
-  const fl = mapLayout();
-  const pos = new Map();
-  const quiet = new Map();
-  let depthMax = 0;
-  const shown = (n) => !keep || keep.has(n.key);
-  const place = (n, depth, y0, parent) => {
-    const x = fl.PAD + depth * (fl.W + fl.GX);
-    depthMax = Math.max(depthMax, depth);
-    pos.set(n.key, null);
-    const all = ix.kids.get(n.key) || [];
-    const kids = all.filter(shown);
-    if (kids.length < all.length) quiet.set(n.key, all.length - kids.length);
-    if (!kids.length) {
-      pos.set(n.key, { n, x, y: y0, parent, kids: 0 });
-      return y0 + fl.H;
-    }
-    let y = y0;
-    for (const k of kids) y = place(k, depth + 1, y, n.key) + fl.GY;
-    const first = pos.get(kids[0].key);
-    const last = pos.get(kids[kids.length - 1].key);
-    const top = Math.max(y0, (first.y + last.y) / 2);
-    pos.set(n.key, { n, x, y: top, parent, kids: kids.length });
-    return Math.max(y - fl.GY, top + fl.H);
+// Every node in map order: each boss, then everyone under it.
+function mapOrder(ix) {
+  const out = [];
+  const visit = (n) => {
+    out.push(n);
+    for (const k of ix.kids.get(n.key) || []) visit(k);
   };
-  let bottom = fl.PAD;
-  let y = fl.PAD;
-  for (const root of ix.roots.filter(shown)) {
-    bottom = place(root, 0, y, null);
-    y = bottom + fl.GY * 2;
-  }
-  return { pos, quiet, fl, w: fl.PAD * 2 + (depthMax + 1) * fl.W + depthMax * fl.GX, h: bottom + fl.PAD };
+  ix.roots.forEach(visit);
+  return out;
 }
 
 // Orthogonal line with softened corners.
@@ -1861,30 +1873,20 @@ function roundPath(pts, r = 7) {
   return `${d} L${f1(z[0])} ${f1(z[1])}`;
 }
 
-function stepPoints(a, b, o) {
-  const fl = (S.layout && S.layout.fl) || mapLayout();
-  const sx = a.x + fl.W;
-  const sy = a.y + fl.H / 2 + o;
-  const tx = b.x;
-  const ty = b.y + fl.H / 2 + o;
-  const mx = sx + fl.GX / 2 + o;
-  return [[sx, sy], [mx, sy], [mx, ty], [tx, ty]];
-}
-
-// A curve between two tiles that are not parent and child (for example a mailbox planner and its
-// coordinator). Tiles in the same column get an arc that bows out to the right.
-function crossPath(a, b) {
-  const fl = (S.layout && S.layout.fl) || mapLayout();
-  const ay = a.y + fl.H / 2;
-  const by = b.y + fl.H / 2;
+// A curve between two strips that are not parent and child (for example a mailbox planner and its
+// coordinator). Strips in the same column get an arc that bows out to the right.
+function crossPath(a, b, size) {
+  const { W, H, GX } = size;
+  const ay = a.y + (a.h || H) / 2;
+  const by = b.y + (b.h || H) / 2;
   if (Math.abs(a.x - b.x) < 1) {
-    const x = a.x + fl.W;
-    const bow = Math.min(fl.GX * 0.8, 36 + Math.abs(by - ay) / 6);
+    const x = a.x + (a.w || W);
+    const bow = Math.min(GX * 0.8, 36 + Math.abs(by - ay) / 6);
     return `M${f1(x)} ${f1(ay)} C${f1(x + bow)} ${f1(ay)}, ${f1(x + bow)} ${f1(by)}, ${f1(x)} ${f1(by)}`;
   }
   const right = a.x < b.x;
-  const sx = right ? a.x + fl.W : a.x;
-  const tx = right ? b.x : b.x + fl.W;
+  const sx = right ? a.x + (a.w || W) : a.x;
+  const tx = right ? b.x : b.x + (b.w || W);
   const dx = Math.max(60, Math.abs(tx - sx) / 2) * (right ? 1 : -1);
   return `M${f1(sx)} ${f1(ay)} C${f1(sx + dx)} ${f1(ay)}, ${f1(tx - dx)} ${f1(by)}, ${f1(tx)} ${f1(by)}`;
 }
@@ -2000,13 +2002,6 @@ function countsPlain(c) {
   return parts.join(', ') || (c.total ? `${plural(c.total, 'session', 'sessions')}, all quiet` : 'no sessions');
 }
 
-function compactCountsText(c) {
-  if (c.working) return `${c.working} working`;
-  if (c.needs) return needYou(c.needs);
-  if (c.error) return plural(c.error, 'error', 'errors');
-  return c.total ? plural(c.total, 'session', 'sessions') : 'No sessions';
-}
-
 function isFeatureBranch(branch) {
   if (typeof branch !== 'string' || !branch) return false;
   const lower = branch.toLowerCase();
@@ -2071,13 +2066,13 @@ function spawnerInfo(n) {
   };
 }
 
-function spawnerTileHtml(from, compact) {
+function spawnerTileHtml(from) {
   if (!from) return '';
   const cls = ['tile-from'];
   if (from.offChain) cls.push('off-chain');
   else if (from.unknown) cls.push('unknown');
-  else if (from.direct) cls.push('direct');
-  return `<span class="${cls.join(' ')}" title="${esc(from.tip)}">${svgIcon(ICONS.spawn)}<span class="tile-from-name">${esc(compact ? from.compactText : from.text)}</span></span>`;
+  else if (from.direct) cls.push('short');
+  return `<span class="${cls.join(' ')}" title="${esc(from.tip)}">${esc(from.compactText)}</span>`;
 }
 
 function matchBoss(n, b, projects) {
@@ -2124,31 +2119,28 @@ function sessionRepoInfo(n) {
   return null;
 }
 
-// The time is left out of the tile's name and given as its description instead, so the name and
-// markup stay the same as the minutes pass and the time can be updated in place.
+// How long a helper has been working. The time is left out of the strip's name and set in place as
+// the minutes pass, so the markup stays the same.
 function elapsedBadgeHtml(n) {
   if (!isSession(n) || n.status !== 'working' || !isTime(n.startedAt)) return '';
   if (n.kind !== 'agent' && !HEADLESS_ENTRIES.has(n.entrypoint)) return '';
-  const diff = Math.max(0, serverNow() - n.startedAt);
-  const slow = diff >= stoppedLimitMs();
+  const slow = Math.max(0, serverNow() - n.startedAt) >= stoppedLimitMs();
   const words = elapsedWords(n.startedAt);
-  const tip = slow ? `Working for ${words} — longer than usual` : `Working for ${words}`;
+  const tip = slow ? `Working for ${words}, longer than usual` : `Working for ${words}`;
   return `<span class="tile-run${slow ? ' slow' : ''}" data-elapsed="${esc(n.startedAt)}" title="${esc(tip)}">${esc(words)}</span>`;
 }
 
-function retryBadgeHtml(n, ix, compact = false) {
+function retryBadgeHtml(n, ix) {
   const r = ix && ix.retries && ix.retries.get(n.key);
   if (!r || r.count < 2) return '';
-  const text = compact ? `×${r.count}` : `${r.round}/${r.count} runs`;
-  return `<span class="tile-badge retry" title="${esc(`Run ${r.round} of ${r.count} on ${r.slice} under this lead`)}">${esc(text)}</span>`;
+  return `<span class="tile-note" title="${esc(`Run ${r.round} of ${r.count} on ${r.slice} under this lead`)}">Run ${r.round} of ${r.count}</span>`;
 }
 
-function conflictBadgeHtml(n, compact = false) {
+function conflictBadgeHtml(n) {
   const list = Array.isArray(n.conflicts) ? n.conflicts : [];
   if (!list.length) return '';
   const names = list.map(keyName).join(', ');
-  const text = compact ? 'Conflict' : 'Same folder';
-  return `<span class="tile-badge conflict" title="${esc(`Working in the same folder as ${names}`)}">${text}</span>`;
+  return `<span class="tile-warn" title="${esc(`Working in the same folder as ${names}`)}">${svgIcon(ICONS.warn)}</span>`;
 }
 
 function unplacedWorkers(ix) {
@@ -2218,182 +2210,272 @@ function rollupTip(c) {
   return parts.join(' · ');
 }
 
-function parentRollupBadgeHtml(n, ix) {
-  if (!isSession(n) || !ix) return '';
-  const c = ix.counts.get(n.key);
-  if (!c || !c.total) return '';
-  const text = c.working
-    ? `${plural(c.total, 'helper', 'helpers')} · ${c.working} working`
-    : c.error
-      ? `${plural(c.total, 'helper', 'helpers')} · ${plural(c.error, 'error', 'errors')}`
-      : plural(c.total, 'helper', 'helpers');
-  return `<span class="tile-rollup${c.working ? ' busy' : ''}" title="${esc(rollupTip(c))}">${esc(text)}</span>`;
+// The model and effort in a few words: "Opus 5.6 high". Who chose them is in the side panel.
+function shortModel(n) {
+  return [n.modelLabel || prettyModel(n.model), n.effort].filter(Boolean).join(' ');
 }
 
-function tileHtml(p, L, ix, i, hits = null) {
+// An id for a tile's time, from its key, so the tile can point at it (aria-describedby).
+const timeIdOf = (key) => `tt-${String(key).replace(/[^A-Za-z0-9]+/g, '-')}`;
+
+// Tiles that hold no session (you, a project, an AI tool, a relay) are low, like a divider.
+const isLow = (n) => !isSession(n);
+
+// How far a tile is pulled out of line: only one that needs you is.
+const pullOf = (n, size) => (statusOf(n) === 'needs' ? size.PULL : 0);
+
+// A session's tile, line by line: status and model, what it is doing, where it works and who started it.
+function sessionLines(n, compact, status, ix) {
+  const repo = sessionRepoInfo(n);
+  const from = spawnerInfo(n);
+  const extra = isExtraClaude(n);
+  const acct = extra ? shortAccount(n) : '';
+  const tokens = extra ? sessionTokensShort(n) : '';
+  const conflict = conflictBadgeHtml(n);
+  const words = STATUS_WORDS[status] || 'Unknown';
+  const state = `<span class="state">${esc(words)}</span>${elapsedBadgeHtml(n)}`;
+  // A helper's tile says who started it. Its folder shows when it is not its starter's folder, or
+  // when there is room for both, and its branch is in the side panel.
+  const starter = from && from.key && from.key !== 'you' ? ix.byKey.get(from.key) : null;
+  const starterRepo = starter ? sessionRepoInfo(starter) : null;
+  const helper = !!from && !from.direct;
+  const branch = repo && !helper ? repo.branch : '';
+  let repoHtml = repo
+    ? `<span class="tile-repo" title="${esc(repo.branch ? `${repo.full} (${repo.branch})` : repo.full)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span>${branch ? `<span class="tile-repo-branch">${esc(branch)}</span>` : ''}</span>`
+    : '<span class="tile-repo none">No folder</span>';
+  if (compact && helper && (!repo || (starterRepo && starterRepo.full === repo.full))) repoHtml = '';
+  const foot = `<span class="tile-foot">${compact ? state + conflict : ''}${repoHtml}${spawnerTileHtml(from)}</span>`;
+  const model = [shortModel(n), tokens].filter(Boolean).join(', ');
+  const html = compact
+    ? foot
+    : `<span class="tile-state">${state}${conflict}${retryBadgeHtml(n, ix)}` +
+      (n.rank ? `<span class="tile-rank">${esc(n.rank)}</span>` : '') +
+      (acct ? `<span class="tile-acct" title="${esc(n.accountLabel || 'Console (API credits)')}">${esc(acct)}</span>` : '') +
+      `<span class="tile-model" title="${esc([modelText(n), tokens].filter(Boolean).join(', '))}">${esc(model)}</span></span>` +
+      `<span class="tile-text">${doingHtml(doing(n))}</span>${foot}`;
+  const said = [words, n.rank, PLATFORM_WORDS[n.platform], acct, repo ? repo.full : '', from ? from.text : '', conflict ? 'Same folder warning' : '', modelText(n), tokens];
+  return { html, said };
+}
+
+// The tile of a project, an AI tool, a relay or the person: a name, and how their sessions are doing.
+function dividerLines(n, status, counts, unread) {
+  let words = unread ? BOX_UNREAD : '';
+  const quietRelay = isRelay(n) && !counts.total;
+  // "Working" would only repeat the counts beside it.
+  if (isRelay(n) && (quietRelay || status !== 'working')) words = STATUS_WORDS[status] || 'Unknown';
+  return {
+    html: `<span class="tile-state">${words ? `<span class="state">${esc(words)}</span>` : ''}${quietRelay ? '' : countsHtml(counts)}</span>`,
+    said: [rankLine(n), words, quietRelay ? '' : countsPlain(counts)],
+  };
+}
+
+// One tile, drawn like a strip on a control room's board. Its solid edge carries the AI tool's colour
+// and mark, and how many helpers are under it. Everything else has the same place on every tile.
+function tileHtml(p, L, ix, hits = null) {
   const n = p.n;
-  const compact = mapDensityNow() === 'compact';
+  const compact = !!L.size.compact;
   const status = statusOf(n);
   const cls = ['tile', `k-${safeClass(n.kind || 'session')}`];
   if (compact) cls.push('compact');
+  if (isLow(n)) cls.push('low');
   const lab = labOfNode(n);
   if (lab) cls.push(`pf-${safeClass(lab)}`);
   if (status) cls.push(`st-${status}`);
-  if (ix.lit.has(n.key)) cls.push('lit');
   if (Array.isArray(n.conflicts) && n.conflicts.length) cls.push('has-conflict');
   if (hits) cls.push(hits.has(n.key) ? 'hit-match' : 'dim-match');
+  const quiet = L.quiet.get(n.key);
+  // A project mailbox of an HQ that Pleni cannot read shows so on its project's tile.
+  const unread = boxesOfTile(n).some((b) => b.error);
+  if (unread) cls.push('st-error');
   const title = titleOf(n);
-  const rank = rankLine(n);
-  const repo = sessionRepoInfo(n);
-  const from = spawnerInfo(n);
-  const quiet = L.quiet.get(n.key) || 0;
-  let body;
-  let label;
-  let described = '';
-  if (compact) {
-    if (isSession(n)) {
-      const model = modelText(n);
-      const extra = isExtraClaude(n);
-      const acct = extra ? shortAccount(n) : '';
-      const tokShort = extra ? sessionTokensShort(n) : '';
-      const shortModel = [n.modelLabel || prettyModel(n.model) || '', tokShort].filter(Boolean).join(' · ');
-      const metaTip = [model, tokShort].filter(Boolean).join(' · ');
-      const words = STATUS_WORDS[status] || 'Unknown';
-      const repoTip = repo ? (repo.branch ? `${repo.full} (${repo.branch})` : repo.full) : '';
-      const repoHtml = repo
-        ? `<span class="tile-repo" title="${esc(repoTip)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span>${repo.branch ? `<span class="tile-repo-branch">· ${esc(repo.branch)}</span>` : ''}</span>`
-        : '<span class="tile-repo empty">No repo</span>';
-      const runHtml = elapsedBadgeHtml(n);
-      const retryHtml = retryBadgeHtml(n, ix, true);
-      const conflictHtml = conflictBadgeHtml(n, true);
-      body =
-        repoHtml +
-        spawnerTileHtml(from, true) +
-        `<span class="tile-meta"><span class="pill">${esc(words)}</span>` +
-        runHtml +
-        (conflictHtml || retryHtml) +
-        (acct ? `<span class="tile-acct" title="${esc(n.accountLabel || 'Console (API credits)')}">${esc(acct)}</span>` : '') +
-        (shortModel ? `<span class="tile-model" title="${esc(metaTip)}">${esc(shortModel)}</span>` : '') +
-        '</span>';
-      label = [title, rank, repo ? repo.full : '', from ? from.text : '', words, conflictHtml ? 'Same folder warning' : '', metaTip].filter(Boolean).join(', ');
-    } else if (isRelay(n)) {
-      const c = ix.counts.get(n.key) || { total: 0 };
-      const words = STATUS_WORDS[status] || 'Unknown';
-      body = `<span class="tile-meta"><span class="pill">${esc(words)}</span>${c.total ? `<span class="tile-model">${esc(compactCountsText(c))}</span>` : ''}</span>`;
-      label = [title, rank, words, c.total ? countsPlain(c) : ''].filter(Boolean).join(', ');
-    } else {
-      const c = ix.counts.get(n.key) || { total: 0 };
-      const unread = boxesOfTile(n).some((b) => b.error);
-      if (unread) cls.push('st-error');
-      body = `<span class="tile-meta">${unread ? `<span class="pill">${esc(BOX_UNREAD)}</span>` : ''}<span class="tile-model">${esc(compactCountsText(c))}</span></span>`;
-      label = [title, rank, unread ? BOX_UNREAD : '', countsPlain(c)].filter(Boolean).join(', ');
-    }
-    if (quiet) label += `, ${quiet} quiet not shown`;
-    return (
-      `<button type="button" class="${cls.join(' ')}" data-node="${esc(n.key)}" style="left:${f1(p.x)}px;top:${f1(p.y)}px" aria-label="${esc(label)}">` +
-      '<span class="tile-bar" aria-hidden="true"></span>' +
-      (p.parent ? '<span class="hd l" aria-hidden="true"></span>' : '') +
-      (p.kids ? '<span class="hd r" aria-hidden="true"></span>' : '') +
-      markHtml(n, 'small') +
-      `<span class="tile-title" title="${esc(title)}">${esc(title)}</span>` +
-      body +
-      '</button>'
-    );
-  }
-  if (isSession(n)) {
-    const model = modelText(n);
-    const extra = isExtraClaude(n);
-    const acct = extra ? shortAccount(n) : '';
-    const tokShort = extra ? sessionTokensShort(n) : '';
-    const metaModel = extra ? [model, tokShort].filter(Boolean).join(' · ') : model;
-    const d = doing(n);
-    const timeId = `tile-ago-${i}`;
-    const when = agoHtml(n.lastAt, ` class="tile-ago" id="${timeId}"`);
-    if (when) described = ` aria-describedby="${timeId}"`;
-    const tileRank = [n.rank, PLATFORM_WORDS[n.platform]].filter(Boolean).join(' · ') || rank;
-    const rollupHtml = parentRollupBadgeHtml(n, ix);
-    const rankMarkup =
-      `<span class="tile-rank">${esc(tileRank)}` +
-      (acct ? ` <span class="tile-acct" title="${esc(n.accountLabel || 'Console (API credits)')}">${esc(acct)}</span>` : '') +
-      `${rollupHtml}</span>`;
-    const repoTip = repo ? (repo.branch ? `${repo.full} (${repo.branch})` : repo.full) : '';
-    const repoHtml = repo
-      ? `<span class="tile-repo" title="${esc(repoTip)}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.display)}</span>${repo.branch ? `<span class="tile-repo-branch">· ${esc(repo.branch)}</span>` : ''}</span>`
-      : '<span class="tile-repo empty">No repo folder</span>';
-    const runHtml = elapsedBadgeHtml(n);
-    const retryHtml = retryBadgeHtml(n, ix);
-    const conflictHtml = conflictBadgeHtml(n);
-    body =
-      repoHtml +
-      spawnerTileHtml(from, false) +
-      `<span class="tile-meta"><span class="pill">${esc(STATUS_WORDS[status] || 'Unknown')}</span>` +
-      runHtml +
-      conflictHtml +
-      retryHtml +
-      `<span class="tile-model"${metaModel ? ` title="${esc(metaModel)}"` : ''}>${esc(metaModel)}</span>${when || '<span class="tile-ago"></span>'}</span>` +
-      (d ? `<span class="tile-text">${doingHtml(d)}</span>` : '');
-    label = [title, tileRank, acct, repo ? repo.full : '', from ? from.text : '', STATUS_WORDS[status], conflictHtml ? 'Same folder warning' : '', metaModel].filter(Boolean).join(', ');
-    if (quiet) label += `, ${quiet} quiet not shown`;
-    return (
-      `<button type="button" class="${cls.join(' ')}" data-node="${esc(n.key)}" style="left:${f1(p.x)}px;top:${f1(p.y)}px" aria-label="${esc(label)}"${described}>` +
-      (p.parent ? '<span class="hd l" aria-hidden="true"></span>' : '') +
-      (p.kids ? '<span class="hd r" aria-hidden="true"></span>' : '') +
-      markHtml(n) +
-      `<span class="tile-title">${esc(title)}</span>${rankMarkup}` +
-      body +
-      '</button>'
-    );
-  } else if (isRelay(n)) {
-    const c = ix.counts.get(n.key) || { total: 0 };
-    const words = STATUS_WORDS[status] || 'Unknown';
-    body = `<span class="tile-meta"><span class="pill">${esc(words)}</span>${c.total ? countsHtml(c) : ''}</span>`;
-    label = [title, rank, words, c.total ? countsPlain(c) : ''].filter(Boolean).join(', ');
-  } else {
-    const c = ix.counts.get(n.key) || { total: 0 };
-    // A project mailbox of an HQ that Pleni cannot read shows so on its project's tile.
-    const unread = boxesOfTile(n).some((b) => b.error);
-    if (unread) cls.push('st-error');
-    body = `<span class="tile-meta">${unread ? `<span class="pill">${esc(BOX_UNREAD)}</span>` : ''}${countsHtml(c)}</span>`;
-    label = [title, rank, unread ? BOX_UNREAD : '', countsPlain(c)].filter(Boolean).join(', ');
-  }
-  if (quiet) label += `, ${quiet} quiet not shown`;
+  const counts = ix.counts.get(n.key) || { total: 0 };
+  const session = isSession(n);
+  const lines = session ? sessionLines(n, compact, status, ix) : dividerLines(n, status, counts, unread);
+  const id = timeIdOf(n.key);
+  const when = session ? agoShortHtml(n.lastAt) : '';
+  const time = when ? `<span class="tile-time" id="${id}"><span class="sr-only">Last active </span>${when}</span>` : '';
+  const under = session && counts.total ? `<span class="hold-n" title="${esc(rollupTip(counts))}">${counts.total}</span>` : '';
+  const label = [title, ...lines.said, under ? plural(counts.total, 'helper', 'helpers') : '', quiet && quiet.hidden ? `${quiet.hidden} quiet not shown` : ''];
   return (
-    `<button type="button" class="${cls.join(' ')}" data-node="${esc(n.key)}" style="left:${f1(p.x)}px;top:${f1(p.y)}px" aria-label="${esc(label)}"${described}>` +
-    (p.parent ? '<span class="hd l" aria-hidden="true"></span>' : '') +
-    (p.kids ? '<span class="hd r" aria-hidden="true"></span>' : '') +
-    markHtml(n) +
-    `<span class="tile-title">${esc(title)}</span><span class="tile-rank">${esc(rank)}</span>` +
-    body +
-    '</button>'
+    `<button type="button" class="${cls.join(' ')}" data-node="${esc(n.key)}" aria-label="${esc(label.filter(Boolean).join(', '))}"${time ? ` aria-describedby="${id}"` : ''}>` +
+    `<span class="hold" aria-hidden="true">${markFor(n).svg}${under}</span>` +
+    `<span class="tile-top"><span class="tile-title">${esc(title)}</span>${time}</span>` +
+    `${lines.html}</button>`
   );
 }
 
-function flowsHtml(ix) {
-  const flows = [];
-  const label = (text) => (text ? `: ${esc(text)}` : '');
-  for (const e of ix.edges) {
-    if (e.active === 'down' || e.active === 'both') {
-      const at = toTime(e.lastDown);
-      flows.push({
-        at: at || 0,
-        html: `<li class="flow down" title="${esc(e.downLabel || '')}"><button type="button" class="flow-btn" data-edge-from="${esc(e.from)}" data-edge-to="${esc(e.to)}"><span class="ar" aria-hidden="true">↓</span><b>${esc(keyName(e.from))}</b> handed work to <b>${esc(keyName(e.to))}</b>${label(e.downLabel)}${at ? `, ${esc(clock(at))}` : ''}</button></li>`,
-      });
-    }
-    if (e.active === 'up' || e.active === 'both') {
-      const at = toTime(e.lastUp);
-      flows.push({
-        at: at || 0,
-        html: `<li class="flow up" title="${esc(e.upLabel || '')}"><button type="button" class="flow-btn" data-edge-from="${esc(e.from)}" data-edge-to="${esc(e.to)}"><span class="ar" aria-hidden="true">↑</span><b>${esc(keyName(e.to))}</b> reported back to <b>${esc(keyName(e.from))}</b>${label(e.upLabel)}${at ? `, ${esc(clock(at))}` : ''}</button></li>`,
-      });
-    }
+// "+3 quiet", for the helpers of a tile that are left out because they are quiet: a button of its own.
+function quietHtml(n, q) {
+  const count = q.hidden || q.open;
+  const helpers = plural(count, 'quiet helper', 'quiet helpers');
+  const tip = `${q.hidden ? 'Show' : 'Hide'} ${helpers} under ${titleOf(n)}`;
+  return `<button type="button" class="tile-quiet${q.open ? ' expanded' : ''}" data-quiet-toggle="${esc(n.key)}" aria-pressed="${!q.hidden}" aria-label="${esc(tip)}" title="${esc(tip)}">${q.hidden ? `+${count} quiet` : `Hide ${count}`}</button>`;
+}
+
+// ---- keeping tiles in place ----
+// Each tile keeps its own element from one repaint to the next, so it can slide to a new place, the
+// mouse stays on it, and focus is never lost.
+const strips = new Map(); // id -> { el, html, shape }
+
+function newStrip(html) {
+  const box = document.createElement('template');
+  box.innerHTML = html;
+  return box.content.firstElementChild;
+}
+
+// Gives an element the classes, attributes and content of new markup, without swapping it out.
+const KEPT_CLASSES = ['chain', 'sel', 'point'];
+function morphStrip(el, html) {
+  const next = newStrip(html);
+  for (const c of KEPT_CLASSES) if (el.classList.contains(c)) next.classList.add(c);
+  for (const { name } of [...el.attributes]) if (name !== 'style' && !next.hasAttribute(name)) el.removeAttribute(name);
+  for (const { name, value } of [...next.attributes]) if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  el.replaceChildren(...next.childNodes);
+}
+
+function setPlace(el, it) {
+  const want = { left: `${f1(it.x)}px`, top: `${f1(it.y)}px`, width: it.w ? `${f1(it.w)}px` : '' };
+  for (const [prop, value] of Object.entries(want)) if (el.style[prop] !== value) el.style[prop] = value;
+}
+
+// items: [{ id, html, x, y, w }] in map order. x and y are where the tile's top left corner goes, w
+// its width when it is not the usual one.
+function patchStrips(box, items) {
+  const first = !strips.size;
+  const wanted = new Set(items.map((it) => it.id));
+  for (const [id, s] of strips) {
+    if (wanted.has(id)) continue;
+    s.el.remove();
+    strips.delete(id);
   }
-  if (!flows.length) return '<li class="none">No hand-offs moving right now. A line lights up for two minutes after work is handed out or reported back.</li>';
-  flows.sort((a, b) => b.at - a.at);
-  // Three on a wide screen, one on a phone, then a count of the rest.
-  const more =
-    (flows.length > 3 ? `<li class="flow more-d">+${flows.length - 3} more moving</li>` : '') +
-    (flows.length > 1 ? `<li class="flow more-m">+${flows.length - 1} more moving</li>` : '');
-  return flows.slice(0, 3).map((f) => f.html).join('') + more;
+  const active = box.contains(document.activeElement) ? document.activeElement : null;
+  let at = box.firstElementChild;
+  for (const it of items) {
+    let s = strips.get(it.id);
+    if (!s) {
+      s = { el: newStrip(it.html), html: it.html, shape: shapeOf(it.html) };
+      if (!first) s.el.classList.add('enter');
+      strips.set(it.id, s);
+    } else if (s.html !== it.html) {
+      const shape = shapeOf(it.html);
+      if (shape === s.shape) refreshAgo(s.el);
+      else morphStrip(s.el, it.html);
+      s.html = it.html;
+      s.shape = shape;
+    }
+    setPlace(s.el, it);
+    if (at === s.el) at = at.nextElementSibling;
+    else box.insertBefore(s.el, at);
+  }
+  // Moving an element in the page takes its focus away; this gives it back.
+  if (active && active.isConnected && document.activeElement !== active) {
+    restoringFocus = true;
+    active.focus({ preventScroll: true });
+    restoringFocus = false;
+  }
+}
+
+// ---- the chain of command ----
+// Pointing at a tile, or opening it, lights the lines from it up to you.
+function paintChain() {
+  const L = S.layout;
+  if (!L || !L.lines) return;
+  const open = S.drawer ? S.drawer.key : null;
+  const key = [S.pointKey, open].find((k) => k && L.pos.has(k)) || null;
+  const chain = new Set();
+  for (let p = key ? L.pos.get(key) : null; p && !chain.has(p.n.key); p = p.parent ? L.pos.get(p.parent) : null) chain.add(p.n.key);
+  for (const [id, s] of strips) {
+    s.el.classList.toggle('chain', chain.has(id));
+    s.el.classList.toggle('sel', id === open);
+    s.el.classList.toggle('point', id === S.pointKey);
+  }
+  $('#wires-chain').setAttribute('d', [...chain].map((k) => L.lines.get(k) || '').join(' ').trim());
+}
+
+// ---- the preview ----
+// Resting on a tile that is too small to read shows its whole story beside it. It is only a picture of
+// what the side panel says, so it takes no clicks, and screen readers skip it.
+const PEEK_MS = 300;
+const peek = { key: null, want: null, timer: 0 };
+
+function needsPeek() {
+  const L = S.layout;
+  return !!L && !L.outline && (!!L.size.compact || S.fv.k < PEEK_ZOOM);
+}
+
+function peekHtml(n) {
+  const status = statusOf(n);
+  const lab = labOfNode(n);
+  const c = S.index.counts.get(n.key) || { total: 0 };
+  const row = (label, value) => (value ? `<div class="pk-row"><span>${esc(label)}</span><span>${esc(value)}</span></div>` : '');
+  const out = [`<div class="pk-head${lab ? ` pf-${safeClass(lab)}` : ''}">${markHtml(n, 'small')}<b>${esc(titleOf(n))}</b></div>`];
+  if (status) {
+    const kind = [n.rank, PLATFORM_WORDS[n.platform]].filter(Boolean).join(', ');
+    out.push(`<div class="pk-state st-${status}"><span class="state">${esc(STATUS_WORDS[status])}</span>${elapsedBadgeHtml(n)}<span class="quiet">${esc(kind)}</span></div>`);
+  }
+  if (isSession(n)) {
+    const d = doing(n);
+    if (d) out.push(`<p class="pk-text${n.needs ? ' needs' : ''}">${doingHtml(d)}</p>`);
+    if (n.lastText && d && d.text !== n.lastText) out.push(`<p class="pk-text"><span class="quiet">Last said:</span> ${esc(n.lastText)}</p>`);
+    const repo = sessionRepoInfo(n);
+    const from = spawnerInfo(n);
+    if (repo) out.push(row('Works in', repo.branch ? `${repo.full}, ${repo.branch}` : repo.full));
+    if (from) out.push(row('Started by', from.unknown ? 'An unknown session' : from.name));
+    if (n.parent && from && n.parent !== from.key) out.push(row('Reports to', bossName(n.parent)));
+    out.push(row('Model', modelText(n).replaceAll(' · ', ', ')));
+    if (isTime(n.lastAt)) out.push(`<div class="pk-row"><span>Last active</span><span>${agoHtml(n.lastAt)}</span></div>`);
+  }
+  if (c.total) out.push(row(isSession(n) ? 'Helpers' : 'Sessions', `${c.total}, ${countsPlain(c)}`));
+  return out.join('');
+}
+
+function peekSoon(key) {
+  if (peek.want === key) return;
+  peek.want = key;
+  clearTimeout(peek.timer);
+  // Going from one tile to the next while a preview is up shows the next one at once.
+  peek.timer = setTimeout(() => showPeek(key), peek.key ? 60 : PEEK_MS);
+}
+
+function hidePeek() {
+  clearTimeout(peek.timer);
+  peek.want = null;
+  peek.key = null;
+  $('#peek').hidden = true;
+}
+
+// After a repaint, the preview says what is true now.
+function refreshPeek() {
+  if (!peek.key) return;
+  const n = S.index.byKey.get(peek.key);
+  if (n && strips.has(peek.key)) setHtml($('#peek'), peekHtml(n));
+  else hidePeek();
+}
+
+function showPeek(key) {
+  const n = S.index && S.index.byKey.get(key);
+  const s = strips.get(key);
+  if (!n || !s || tileMove.on || S.view !== 'map' || (S.drawer && S.drawer.key === key)) {
+    hidePeek();
+    return;
+  }
+  const box = $('#peek');
+  setHtml(box, peekHtml(n));
+  box.hidden = false;
+  peek.key = key;
+  // Beside the tile, on the side with room, and always whole on the screen.
+  const r = s.el.getBoundingClientRect();
+  const board = $('#map-canvas').getBoundingClientRect();
+  const w = box.offsetWidth;
+  const h = box.offsetHeight;
+  let x = r.right + 12;
+  if (x + w > Math.min(innerWidth, board.right) - 8) x = r.left - w - 12;
+  if (x < 8) x = Math.max(8, Math.min(innerWidth - w - 8, r.left));
+  const beside = x >= r.right || x + w <= r.left;
+  let y = beside ? r.top + r.height / 2 - h / 2 : r.bottom + 10;
+  if (!beside && y + h > innerHeight - 8) y = r.top - h - 10;
+  box.style.left = `${f1(x)}px`;
+  box.style.top = `${f1(Math.max(8, Math.min(innerHeight - h - 8, y)))}px`;
 }
 
 const GUIDE_KEY = 'pleni.guide.dismissed';
@@ -2414,37 +2496,61 @@ function relayAnyRunning() {
   return nodes.some((n) => n && n.kind === 'relay' && n.status === 'working');
 }
 
+// The steps from a fresh Pleni to a first task, with a tick on the ones that are done.
+function setupSteps(where) {
+  const snap = S.snap || {};
+  return [
+    {
+      name: 'Add a project folder',
+      done: (Array.isArray(snap.projects) && snap.projects.length > 0) || projectFolderEntries().length > 0,
+      why: 'Pick the folder of a Git repository, so agents work in safe branches and not in your main copy.',
+      go: '<a class="btn" href="#/projects">Open Projects</a>',
+      href: '#/projects',
+    },
+    {
+      name: 'Start the relay',
+      done: relayAnyRunning(),
+      why: 'Choose the models for your planner and coordinator, then start the relay. It hands out waiting tasks by itself.',
+      go: where === 'orchestrator' ? '<a class="btn" href="#s-h-relay">Go to Relay below</a>' : '<a class="btn" href="#/settings/orchestrator">Open Orchestrator</a>',
+      href: '#/settings/orchestrator',
+    },
+    {
+      name: 'Give out a task',
+      done: Array.isArray(snap.tasks) && snap.tasks.length > 0,
+      why: 'Choose an AI lab and a project folder, and say what to do. Pleni makes a separate copy of the project and starts the worker.',
+      go: canDispatchTask() ? '<button type="button" class="btn primary" data-dispatch-open="">Dispatch task</button>' : '<a class="btn" href="#/tasks">Open Tasks</a>',
+      href: '#/tasks',
+    },
+  ];
+}
+
+const guideWanted = () => !watchOnlyOn() && !guideDismissed() && !S.popout;
+
+// The guide in full, for Tasks and for Settings, then Orchestrator.
 function guideHtml(where) {
-  if (watchOnlyOn() || guideDismissed() || S.popout) return '';
-  const hasProjects =
-    (S.snap && Array.isArray(S.snap.projects) && S.snap.projects.length > 0) ||
-    projectFolderEntries().length > 0;
-  const relayOn = relayAnyRunning();
-  const hasTasks = !!(S.snap && Array.isArray(S.snap.tasks) && S.snap.tasks.length > 0);
-  const stepBadge = (done) =>
-    `<span class="pill ${done ? 'st-working' : 'st-idle'}">${done ? 'Done' : 'Next'}</span>`;
-  const step = (numText, done, body, action) =>
-    `<li class="guide-step${done ? ' done' : ''}">` +
-    `<div class="guide-step-top"><span>${esc(numText)}</span>${stepBadge(done)}</div>` +
-    `<p>${esc(body)}</p>` +
-    `<div class="guide-step-act">${action}</div>` +
-    '</li>';
-  const dispatchAct = canDispatchTask()
-    ? '<button type="button" class="btn primary" data-dispatch-open="">Dispatch task</button>'
-    : '<a class="btn" href="#/tasks">Open Tasks</a>';
+  if (!guideWanted()) return '';
+  const step = (s, i) =>
+    `<li class="guide-step${s.done ? ' done' : ''}"><h3><span class="guide-n" aria-hidden="true">${s.done ? svgIcon(ICONS.tick) : i + 1}</span>${esc(s.name)}${s.done ? '<span class="sr-only"> (done)</span>' : ''}</h3><p>${esc(s.why)}</p>${s.done ? '' : s.go}</li>`;
   return (
-    '<section class="guide" aria-label="How to set up your AI dev team">' +
-    '<div class="guide-head">' +
-    '<div><h2>How to run your AI dev team</h2>' +
-    '<p class="guide-sub">Set up Pleni as your command center for OpenAI Codex, Claude Code, Antigravity Gemini, and Grok Build using only your existing plans.</p></div>' +
-    '<button type="button" class="btn" data-guide-dismiss>Dismiss guide</button>' +
-    '</div>' +
-    '<ol class="guide-steps">' +
-    step('1. Add a project folder', hasProjects, 'Pick your local Git repository folder so agents work in safe branches instead of your main checkout.', '<a class="btn" href="#/projects">Open Projects</a>') +
-    step('2. Start the relay', relayOn, 'Pick your OpenAI Planner and Coordinator models under Orchestrator, then start the relay so queued tasks launch automatically.', where === 'orchestrator' ? '<a class="btn" href="#s-h-relay">Go to Relay below</a>' : '<a class="btn" href="#/settings/orchestrator">Open Orchestrator</a>') +
-    step('3. Dispatch a task', hasTasks, 'Choose an AI lab (Codex, Claude, Antigravity, or Grok), pick your project folder, and send work. Pleni creates a git worktree and starts the worker.', dispatchAct) +
-    step('4. Watch & merge', false, 'Watch live hand-offs on the Map, approve questions under Needs you, check logs in Tasks, and merge branches in Pull requests.', '<a class="btn" href="#/">View Map</a>') +
-    '</ol></section>'
+    '<section class="guide" aria-label="How to set up your AI team">' +
+    '<div class="guide-head"><div><h2>Set up your AI team</h2>' +
+    '<p class="guide-sub">Codex, Claude Code, Antigravity and Grok can take tasks from here, on the plans you already have.</p></div>' +
+    '<button type="button" class="btn" data-guide-dismiss>Hide this guide</button></div>' +
+    `<ol class="guide-steps">${setupSteps(where).map(step).join('')}</ol>` +
+    '<p class="guide-sub">Then watch the map, answer what comes up under Needs you, and merge the finished work under Pull requests.</p></section>'
+  );
+}
+
+// The same steps, small, in the updates panel on the map. It goes away by itself once all are done.
+function setupHtml() {
+  if (!guideWanted()) return '';
+  const steps = setupSteps('map');
+  const done = steps.filter((s) => s.done).length;
+  if (done === steps.length) return '';
+  const row = (s) => `<li class="${s.done ? 'done' : ''}">${s.done ? `${svgIcon(ICONS.tick)}<span>${esc(s.name)}<span class="sr-only"> (done)</span></span>` : `<span class="dot" aria-hidden="true"></span><a href="${s.href}">${esc(s.name)}</a>`}</li>`;
+  return (
+    `<section class="live-setup" aria-labelledby="live-setup-h"><h3 id="live-setup-h">Set up your AI team <span class="quiet">${done} of ${steps.length} done</span></h3>` +
+    `<ol>${steps.map(row).join('')}</ol><button type="button" class="link" data-guide-dismiss>Hide this</button></section>`
   );
 }
 
@@ -2452,192 +2558,375 @@ function watchOnlyOn() {
   return !!(S.snap && S.snap.watchOnly === true);
 }
 
+// ---- the updates panel ----
+// Beside the map on a wide screen, around it on a narrow one: who needs you, then the newest
+// hand-offs. Who is working is not listed again: that is what the tiles are for.
+const LIVE_FEED = 40;
+
+// Until the person chooses, a screen wide enough for both shows it.
+const liveOpen = () => S.streamOpen ?? innerWidth >= LIVE_WIDE;
+
 function toggleMapStream(next) {
-  S.streamOpen = typeof next === 'boolean' ? next : !S.streamOpen;
+  // A session's panel is in its place: the button brings the updates back.
+  const covered = docked();
+  if (covered) closeDrawer();
+  S.streamOpen = typeof next === 'boolean' ? next : covered || !liveOpen();
   writeStore('pleni.mapStream', S.streamOpen ? '1' : '0');
-  if (!S.fv.user) S.fv.sig = '';
+  refitSoon();
   renderMap();
 }
 
-function mapStreamHtml(ix) {
-  if (!S.streamOpen || !ix) return '';
-  const workingCount = (S.snap && S.snap.counts && S.snap.counts.working) || 0;
-  const needsNodes = ix.nodes.filter((n) => isSession(n) && n.needs);
-  const needsHtml = needsNodes
-    .slice(0, 4)
-    .map((n) => `<div class="stream-needs"><b>Needs you:</b> <button type="button" class="name" data-node="${esc(n.key)}">${esc(titleOf(n))}</button>${n.needs.text ? ` — ${esc(n.needs.text)}` : ''}</div>`)
-    .join('');
-  const evs = feedEvents()
-    .filter((ev) => ev && (ev.kind === 'spawn' || ev.kind === 'report' || ev.kind === 'message' || ev.kind === 'error' || ev.kind === 'wake'))
-    .slice(0, 30);
-  const items = evs.map((ev) => {
-    const d = describeEvent(ev);
-    const arrow = { down: '↓', up: '↑', error: '!' }[d.dir] || '·';
-    const childKey = d.dir === 'up' ? d.from : d.to;
-    const child = childKey ? ix.byKey.get(childKey) : null;
-    const model = child && (child.modelLabel || prettyModel(child.model));
-    const who = `${nameHtml(d.from, d.fromName, true)} ${esc(d.verb)}${d.to || d.toName ? ' ' + nameHtml(d.to, d.toName) : ''}`;
-    return (
-      `<li class="stream-item dir-${d.dir || 'none'}">` +
-      `<div class="stream-top"><span class="stream-who"><span class="ar" aria-hidden="true">${arrow}</span>${who}${model ? `<span class="stream-model">${esc(model)}</span>` : ''}</span>` +
-      `${agoHtml(ev.at, ' class="stream-time"')}</div>` +
-      `${ev.text ? `<div class="stream-text">${esc(ev.text)}</div>` : ''}</li>`
-    );
-  });
-  const listHtml = items.length
-    ? `<ol class="stream-list">${items.join('')}</ol>`
-    : '<p class="stream-empty">No hand-offs yet. When a session starts a helper or gets a report back, it shows up here live.</p>';
+// The task a notice is about ("task:<id>", or "task:<mailbox>:<id>" in an HQ), when Pleni lists it.
+function taskOfNotice(a) {
+  if (!String(a.key).startsWith('task:') || !S.snap || !Array.isArray(S.snap.tasks)) return null;
+  const id = String(a.key).slice(5);
+  return S.snap.tasks.find((t) => t && (id === t.id || id === `${t.box}:${t.id}`)) || null;
+}
+
+// A notice in parts. Its words start with the session's name; here the name is the heading, so it
+// is not said twice, and a question is shown in the session's own words when Pleni has them.
+function noticeParts(a) {
+  const task = taskOfNotice(a);
+  if (task) {
+    const words = { review: 'Ready for review', question: 'Asking a question that holds up its work' };
+    return { n: null, title: str(task.title) || task.id, kind: words[a.kind] || cap(a.kind), text: str(task.boxName) };
+  }
+  const n = S.index.byKey.get(a.key) || null;
+  const title = n ? titleOf(n) : '';
+  let kind = ATTN_WORDS[a.kind] || cap(a.kind) || 'Needs a look';
+  let text = str(a.text);
+  if (title && text.startsWith(`${title} `)) text = cap(text.slice(title.length + 1));
+  if (n && n.needs && a.kind === 'needs') {
+    kind = NEEDS_WORDS[n.needs.kind] || kind;
+    text = n.needs.text || '';
+  } else if (a.kind === 'error') {
+    text = (n && n.lastText) || '';
+    kind = 'Stopped with an error';
+  }
+  return { n, title: title || kind, kind: title ? kind : '', text };
+}
+
+function needHtml(a) {
+  const p = noticeParts(a);
+  const inner =
+    `<span class="need-top">${p.n ? markHtml(p.n, 'small') : ''}<b>${esc(p.title)}</b>${agoShortHtml(a.at, ' class="need-time"', 'Since')}</span>` +
+    (p.kind ? `<span class="need-kind">${esc(p.kind)}</span>` : '') +
+    (p.text ? `<span class="need-text">${esc(p.text)}</span>` : '');
+  let main = `<div class="need-go">${inner}</div>`;
+  if (p.n) main = `<button type="button" class="need-go" data-node="${esc(a.key)}">${inner}</button>`;
+  // Watch only hides the Tasks page, so a task's notice leads nowhere then.
+  else if (String(a.key).startsWith('task:') && !watchOnlyOn()) main = `<a class="need-go" href="#/tasks">${inner}</a>`;
+  return `<li class="need k-${safeClass(a.kind)}">${main}${a.kind === 'ask' ? '' : dismissHtml(a, a.text || p.title)}</li>`;
+}
+
+function feedRowHtml(ev) {
+  const d = describeEvent(ev);
+  const arrow = { down: '↓', up: '↑', error: '!' }[d.dir] || '';
+  const words = { down: 'Work going down. ', up: 'Report coming up. ', error: 'Error. ' }[d.dir] || '';
   return (
-    `<div class="stream-head"><h3>Live stream</h3>` +
-    `${workingCount ? `<span class="stream-count">${workingCount} working</span>` : ''}` +
-    `<button type="button" class="icon-btn" data-stream-close aria-label="Close live stream">${svgIcon(ICONS.close)}</button></div>` +
-    `<div class="stream-body">${needsHtml}${listHtml}</div>`
+    `<li class="pass dir-${d.dir || 'none'}"><span class="pass-dir" aria-hidden="true">${arrow}</span>` +
+    `<div class="pass-main"><p class="pass-who"><span class="sr-only">${words}</span>${nameHtml(d.from, d.fromName, true)} ${esc(d.verb)}${d.to || d.toName ? ` ${nameHtml(d.to, d.toName)}` : ''}</p>` +
+    `${ev.text ? `<p class="pass-text">${esc(ev.text)}</p>` : ''}</div>${agoShortHtml(ev.at, ' class="pass-time"', '')}</li>`
   );
 }
 
-function renderMap() {
+// A long list of notices shows its newest ones, and the rest on request.
+const needsLimit = () => (boardNarrow() ? 2 : 6);
+
+function needsHtml(needs) {
+  if (!needs.length) return '<p class="live-none">Nobody is waiting for you.</p>';
+  const long = needs.length > needsLimit() + 1; // a button for just one more saves nothing
+  const shown = long && !S.allNeeds ? needs.slice(0, needsLimit()) : needs;
+  const words = S.allNeeds ? 'Show fewer' : `Show ${needs.length - shown.length} more`;
+  return `<ul class="needs">${shown.map(needHtml).join('')}</ul>${long ? `<button type="button" class="btn btn-sm needs-more" data-all-needs aria-expanded="${!!S.allNeeds}">${words}</button>` : ''}`;
+}
+
+function liveHtml() {
+  const needs = attentionItems();
+  const feed = feedEvents().slice(0, LIVE_FEED);
+  return (
+    `<div class="live-top"><h2 id="live-title">Updates</h2><button type="button" class="icon-btn bare" data-stream-close aria-label="Close the updates" title="Close (U)">${svgIcon(ICONS.close)}</button></div>` +
+    `<div class="live-scroll" id="live-scroll" tabindex="-1">` +
+    `<section class="live-needs${needs.length ? '' : ' none'}" aria-labelledby="live-needs-h"><h3 id="live-needs-h">Needs you${needs.length ? ` <span class="count">${needs.length}</span>` : ''}</h3>` +
+    needsHtml(needs) +
+    '</section>' +
+    setupHtml() +
+    '<section class="live-feed" aria-labelledby="live-feed-h"><h3 id="live-feed-h">Hand-offs</h3>' +
+    (feed.length ? `<ol class="passes">${feed.map(feedRowHtml).join('')}</ol>` : '<p class="live-none">None yet. When a session starts a helper, sends it work or gets a report back, it shows up here.</p>') +
+    '</section></div>'
+  );
+}
+
+function paintLive() {
+  const box = $('#map-stream');
+  const open = liveOpen() || boardNarrow();
+  // A session's panel stands in the same place while it is open.
+  const side = docked();
+  box.hidden = !open || side;
+  $('#map-body').classList.toggle('with-live', open || side);
+  if (box.hidden) return;
+  // A repaint keeps the place in the list.
+  const at = $('#live-scroll') ? $('#live-scroll').scrollTop : 0;
+  if (setHtml(box, liveHtml()) && at) $('#live-scroll').scrollTop = at;
+}
+
+// ---- drawing the map ----
+
+const boardNarrow = () => innerWidth <= NARROW;
+
+// Which tiles show: everyone, or the busy ones, or one tile's chain of command.
+function shownOnMap(ix, work, focus) {
+  if (!focus) return work ? work.keep : null;
+  if (!work) return focus.set;
+  const out = new Set();
+  for (const k of focus.set) if (work.keep.has(k) || focus.anc.has(k)) out.add(k);
+  // When nobody under the focused tile is busy, its own helpers show, so the chain is not cut short.
+  const kids = ix.kids.get(S.focusKey) || [];
+  if (kids.length && !kids.some((c) => out.has(c.key))) for (const c of kids) out.add(c.key);
+  return out;
+}
+
+// key -> { hidden, open }: helpers left out because they are quiet, and quiet ones shown on request.
+function quietCounts(ix, keep, work, focus) {
+  const out = new Map();
+  if (!work) return out;
+  for (const key of keep) {
+    // Above the focused tile, the others are left out by the focus, not because they are quiet.
+    if (focus && key !== S.focusKey && focus.anc.has(key)) continue;
+    const kids = ix.kids.get(key) || [];
+    const hidden = kids.filter((k) => !keep.has(k.key)).length;
+    const open = !hidden && S.expandedQuiet.has(key) ? kids.filter((k) => !work.baseKeep.has(k.key)).length : 0;
+    if (hidden || open) out.set(key, { hidden, open });
+  }
+  return out;
+}
+
+// The free space for the tiles: the canvas without its bottom row, and without the bar that says
+// what the map is filtered to.
+function boardRoom() {
+  const cv = $('#map-canvas');
+  const bar = $('#map-focus-bar');
+  const base = $('.map-base', cv);
+  const top = bar.hidden ? 0 : bar.offsetTop + bar.offsetHeight;
+  const bottom = base.offsetHeight ? cv.clientHeight - base.offsetTop : 0;
+  return { w: cv.clientWidth, h: Math.max(1, cv.clientHeight - top - bottom), top };
+}
+
+// Where a layout goes to show whole: in the middle, never blown up past FIT_MAX. One that is too big
+// even at the smallest scale starts at its top left corner.
+function fitTo(L, room) {
+  const k = Math.max(ZOOM_MIN, Math.min(FIT_MAX, fitScale(L, room.w, room.h)));
+  return { x: Math.max(0, (room.w - L.w * k) / 2), y: room.top + Math.max(0, (room.h - L.h * k) / 2), k };
+}
+
+// The next drawing fits the map again, unless the person placed it by hand.
+function refitSoon() {
+  if (!S.fv.user) S.fv.fitted = false;
+}
+
+// Fits the map now, whoever placed it last.
+function refitNow() {
+  Object.assign(S.fv, { user: false, fitted: false });
+  if (S.view === 'map') renderMap();
+}
+
+// Lays out the tiles. A map placed by hand stays where it is. Otherwise it is fitted again only when
+// the tiles no longer fit, or would now show much larger, so it does not jump at every change.
+function arrange(ix, keep, quiet) {
+  const shown = (n) => !keep || keep.has(n.key);
+  const memo = new Map();
+  const kidsOf = (n) => {
+    if (!memo.has(n.key)) memo.set(n.key, (ix.kids.get(n.key) || []).filter(shown));
+    return memo.get(n.key);
+  };
+  const roots = ix.roots.filter(shown);
+  const extraOf = (size) => (n) => (quiet.has(n.key) ? size.QUIET : 0);
+  const heightOf = (size) => (n) => (isLow(n) ? size.LOW : size.H);
+  const room = boardRoom();
+  const v = S.fv;
+  if (boardNarrow()) {
+    Object.assign(v, { x: 0, y: 0, k: 1, user: false, fitted: false, small: false });
+    const size = { ...mapSize(), STEP: 16, PAD: 12 };
+    return layoutOutline(roots, kidsOf, size, room.w || innerWidth, heightOf(size), extraOf(size));
+  }
+  const size = mapSize();
+  const now = v.limit
+    ? layoutColumns(roots, kidsOf, size, v.limit, heightOf(size), extraOf(size))
+    : layoutTree(roots, kidsOf, size, v.cols);
+  if (v.user || !room.w) return now;
+  const bestAt = (sz) => bestMap(roots, kidsOf, sz, room.w, room.h, heightOf(sz), extraOf(sz));
+  let best = bestAt(mapDensityNow() === 'compact' ? FL_COMPACT : FL_DETAILED);
+  let at = fitTo(best, room);
+  // Detailed tiles too small to read say less than compact ones that can be read.
+  let small = false;
+  if (!best.size.compact && at.k < READABLE) {
+    const tight = bestAt(FL_COMPACT);
+    const tightAt = fitTo(tight, room);
+    if (tightAt.k > at.k * 1.1) [best, at, small] = [tight, tightAt, true];
+  }
+  const fits = v.x >= -1 && v.y >= room.top - 1 && v.x + now.w * v.k <= room.w + 1 && v.y + now.h * v.k <= room.top + room.h + 1;
+  // Going back to detailed tiles waits until they have some room to spare.
+  const better = v.small && !small ? at.k > READABLE * 1.1 : at.k >= v.k * WORTH_REFIT;
+  if (v.fitted && fits && !better) return now;
+  if (v.fitted) glide();
+  Object.assign(v, at, { cols: best.cols || 1, limit: best.limit || 0, small, fitted: true });
+  return best;
+}
+
+function paintStrips(L, ix, hits) {
+  const { W, H, LOW, QUIET } = L.size;
+  const items = [];
+  for (const [key, p] of L.pos) {
+    const pull = pullOf(p.n, L.size);
+    const x = p.x + pull;
+    // In the tree every place is as high as a session's tile, and a low one stands in its middle.
+    items.push({ id: key, html: tileHtml(p, L, ix, hits), x, y: !p.h && isLow(p.n) ? p.y + (H - LOW) / 2 : p.y, w: p.w ? p.w - pull : null });
+    const q = L.quiet.get(key);
+    if (!q) continue;
+    // In the tree it sits on the line to the helpers it stands for. Elsewhere it has a row of its own.
+    const row = L.extras && L.extras.get(key);
+    items.push({ id: `quiet|${key}`, html: quietHtml(p.n, q), x: row ? row.x : x + W + 5, y: row ? row.y : p.y + (H - QUIET) / 2, w: null });
+  }
+  patchStrips($('#map-nodes'), items);
+}
+
+// The lines, in three layers: who reports to whom, the lit chain of command (paintChain), and the
+// hand-offs that are moving, with wide clear lines on top that take the clicks.
+function paintWires(L, ix) {
+  const { size } = L;
+  const base = [];
+  const flow = [];
+  const hit = [];
+  const treeLinks = new Set();
+  const hangs = !!L.extras; // everyone hangs below their parent
+  L.lines = new Map();
+  for (const g of L.groups) base.push(`<rect class="e-frame" x="${f1(g.x)}" y="${f1(g.y)}" width="${f1(g.w)}" height="${f1(g.h)}" rx="8"/>`);
+  for (const [key, p] of L.pos) {
+    const pp = p.parent ? L.pos.get(p.parent) : null;
+    if (!pp) continue;
+    const at = { shiftA: pullOf(pp.n, size), shiftB: pullOf(p.n, size) };
+    const points = (lane) => (hangs ? hangPoints(pp, p, size, { shiftB: at.shiftB, lane }) : linkPoints(pp, p, size, { ...at, lane }));
+    const d = roundPath(points(0));
+    L.lines.set(key, d);
+    treeLinks.add(`${p.parent}\n${key}`);
+    const e = ix.edgeBy.get(`${p.parent}\n${key}`);
+    if (!p.group) base.push(`<path class="e-base" d="${d}"/>`);
+    if (e) flowWires(flow, e.active, d, () => roundPath(points(4).reverse()));
+    if (!p.group || (e && (e.lastDown || e.lastUp))) hit.push(edgeHitPath(p.parent, key, d, e));
+  }
+  for (const g of L.groups) {
+    const pp = L.pos.get(g.parent);
+    base.push(`<path class="e-base" d="${roundPath(groupPoints(pp, g, size, { shiftA: pullOf(pp.n, size) }))}"/>`);
+  }
+  for (const [key, row] of L.extras || []) {
+    base.push(`<path class="e-base" d="${roundPath(hangPoints(L.pos.get(key), row, size))}"/>`);
+  }
+  for (const e of L.outline ? [] : ix.edges) {
+    if (e.kind === 'contains' || treeLinks.has(`${e.from}\n${e.to}`)) continue;
+    // Across columns a line passes behind other tiles, so it shows only while something moves on it.
+    if (hangs && !e.active) continue;
+    const a = L.pos.get(e.from);
+    const b = L.pos.get(e.to);
+    if (!a || !b || a === b) continue;
+    const d = crossPath(a, b, size);
+    base.push(`<path class="e-cross" d="${d}"/>`);
+    flowWires(flow, e.active, d, () => crossPath(b, a, size));
+    hit.push(edgeHitPath(e.from, e.to, d, e));
+  }
+  const svg = $('#map-wires');
+  svg.setAttribute('width', f1(L.w));
+  svg.setAttribute('height', f1(L.h));
+  setHtml($('#wires-base'), base.join(''));
+  setHtml($('#wires-flow'), flow.join('') + hit.join(''));
+}
+
+function mapMetaText(L) {
+  const c = S.snap.counts || {};
+  const shown = [...L.pos.values()].filter((p) => isSession(p.n)).length;
+  const total = num(c.total);
+  const parts = [shown < total ? `${shown} of ${plural(total, 'session', 'sessions')}` : plural(total, 'session', 'sessions')];
+  // A window of its own has no app bar, so the counts are here.
+  if (S.popout) parts.push(`${num(c.working)} working`, needYou(attentionItems().length));
+  return parts.join(', ');
+}
+
+function paintMapButtons() {
   const density = mapDensityNow();
   for (const b of $$('[data-map-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mapMode === S.mapMode));
   for (const b of $$('[data-map-density]')) b.setAttribute('aria-pressed', String(b.dataset.mapDensity === density));
   for (const b of $$('[data-tool-tiles]')) b.setAttribute('aria-pressed', String(toolTilesOn()));
-  for (const b of $$('[data-stream-toggle]')) b.setAttribute('aria-pressed', String(S.streamOpen));
+  for (const b of $$('[data-stream-toggle]')) b.setAttribute('aria-pressed', String(liveOpen() && !docked()));
   for (const b of $$('[data-guide-show]')) b.hidden = watchOnlyOn() || !guideDismissed() || !!S.popout;
-  setHtml($('#map-guide'), guideHtml('map'));
+}
+
+// A box that floats over the map: hidden when it has nothing to say.
+function paintFloat(id, html) {
+  const el = $(id);
+  el.hidden = !html;
+  setHtml(el, html);
+}
+
+function renderMap() {
+  if (popoutSession()) return; // its window shows one session's panel, and no map
+  paintMapButtons();
   if (!S.snap) return;
   const ix = S.index;
-  // With the AI tools button on, the tool tiles show even before any session does.
+  // Grouped by AI tool, the tool tiles show even before any session does.
   const empty = !hasSessions() && !(ix && ix.nodes.some((n) => n.kind === 'tool'));
-  setText($('#map-meta'), countsLine());
-  setHtml($('#map-attention'), attentionHtml());
+  document.body.classList.toggle('board-on', !empty);
   setHtml($('#map-welcome'), empty ? welcomeHtml() : '');
   $('#map-body').hidden = empty;
-  if (empty) return;
-
+  if (empty) {
+    setText($('#map-meta'), '');
+    return;
+  }
   if (S.focusKey && !ix.byKey.has(S.focusKey)) S.focusKey = null;
   const hits = mapSearchHits(ix);
   const work = S.mapMode === 'all' ? null : workingSet(ix, hits);
   const focus = focusChainSet(ix, S.focusKey);
-  let keep = work ? work.keep : null;
-  if (focus) {
-    if (!keep) {
-      keep = focus.set;
-    } else {
-      const narrowed = new Set();
-      for (const k of focus.set) {
-        if (keep.has(k) || focus.anc.has(k)) narrowed.add(k);
-      }
-      // If none of the focused node's descendants are working, show its direct children so the chain feels alive.
-      const kids = ix.kids.get(S.focusKey) || [];
-      if (kids.length && !kids.some((c) => narrowed.has(c.key))) {
-        for (const c of kids) narrowed.add(c.key);
-      }
-      keep = narrowed;
-    }
-  }
-  const L = layoutTree(ix, keep);
+  // These two take room from the tiles, so they are painted before the tiles are fitted.
+  paintLive();
+  paintFloat('#map-focus-bar', mapFocusBarHtml(ix, hits));
+  const keep = shownOnMap(ix, work, focus);
+  const quiet = quietCounts(ix, keep, work, focus);
+  const L = arrange(ix, keep, quiet);
+  L.quiet = quiet;
   S.layout = L;
-  const focusBar = $('#map-focus-bar');
-  const focusBarMarkup = mapFocusBarHtml(ix, hits);
-  if (focusBar) {
-    focusBar.hidden = !focusBarMarkup;
-    setHtml(focusBar, focusBarMarkup);
-  }
-  const tiles = [];
-  const wires = [];
-  const treeLinks = new Set();
-  let moving = 0;
-  let tileIdx = 0;
-  for (const [key, p] of L.pos) {
-    tiles.push(tileHtml(p, L, ix, tileIdx++, hits));
-    const qBtn = quietButtonHtml(p, L, ix, work ? work.baseKeep : null);
-    if (qBtn) tiles.push(qBtn);
-    if (!p.parent) continue;
-    const pp = L.pos.get(p.parent);
-    const d = roundPath(stepPoints(pp, p, 0));
-    wires.push(`<path class="e-base" d="${d}"/>`);
-    treeLinks.add(`${p.parent}\n${key}`);
-    const e = ix.edgeBy.get(`${p.parent}\n${key}`);
-    if (e) moving += flowWires(wires, e.active, d, () => roundPath(stepPoints(pp, p, 4).reverse()));
-    wires.push(edgeHitPath(p.parent, key, d, e));
-  }
-  for (const e of ix.edges) {
-    if (e.kind === 'contains' || treeLinks.has(`${e.from}\n${e.to}`)) continue;
-    const a = L.pos.get(e.from);
-    const b = L.pos.get(e.to);
-    if (!a || !b || a === b) continue;
-    const d = crossPath(a, b);
-    wires.push(`<path class="e-cross" d="${d}"/>`);
-    moving += flowWires(wires, e.active, d, () => crossPath(b, a));
-    wires.push(edgeHitPath(e.from, e.to, d, e));
-  }
-  const svg = $('#map-wires');
-  svg.setAttribute('width', L.w);
-  svg.setAttribute('height', L.h);
-  svg.setAttribute('viewBox', `0 0 ${L.w} ${L.h}`);
-  setHtml(svg, wires.join(''));
-  setHtml($('#map-nodes'), tiles.join(''));
-  setHtml($('#flows'), flowsHtml(ix));
-  const handoffEl = $('#handoff-pop');
-  if (handoffEl) {
-    const hHtml = handoffPopHtml(ix);
-    if (!hHtml) S.handoffEdge = null;
-    handoffEl.hidden = !hHtml;
-    setHtml(handoffEl, hHtml);
-  }
+  setText($('#map-meta'), mapMetaText(L));
+  $('#map-canvas').classList.toggle('outline', !!L.outline);
+  $('#map-canvas').style.height = L.outline ? `${Math.ceil(L.h)}px` : '';
+  paintStrips(L, ix, hits);
+  paintWires(L, ix);
+  const handoff = handoffPopHtml(ix);
+  if (!handoff) S.handoffEdge = null;
+  paintFloat('#handoff-pop', handoff);
   const unplaced = unplacedWorkers(ix);
-  const unplacedBtn = $('#map-unplaced-btn');
-  if (unplacedBtn) {
-    unplacedBtn.hidden = unplaced.length === 0;
-    unplacedBtn.setAttribute('aria-pressed', String(S.unplacedOpen && unplaced.length > 0));
-    unplacedBtn.title = 'Workers whose starter is unknown or different from their place on the map';
-    if (unplaced.length) setText(unplacedBtn, `${unplaced.length} unplaced`);
-  }
-  const unplacedTray = $('#unplaced-tray');
-  if (unplacedTray) {
-    if (!unplaced.length) S.unplacedOpen = false;
-    const uHtml = unplacedTrayHtml(unplaced);
-    unplacedTray.hidden = !uHtml;
-    setHtml(unplacedTray, uHtml);
-  }
-  const streamEl = $('#map-stream');
-  if (streamEl) {
-    const sHtml = mapStreamHtml(ix);
-    streamEl.hidden = !sHtml;
-    setHtml(streamEl, sHtml);
-  }
-
-  const onlyPeople = [...L.pos.values()].every((p) => !canMove(p.n));
-  const emptyBox = $('#map-empty');
-  emptyBox.hidden = !(onlyPeople && S.mapMode === 'working');
-  setHtml(
-    emptyBox,
-    emptyBox.hidden
-      ? ''
-      : '<img src="/brand/pip-thinking.webp" alt="" width="72" height="72"><p>Nobody is working right now.</p><button type="button" class="btn" data-map-mode="all">Show everyone</button>',
-  );
-  const foot = S.conn === 'error' ? 'Not live: cannot reach Pleni' : S.conn === 'locked' ? 'Not live: sign in first' : document.hidden ? 'Paused while this tab is hidden' : `Live · updated ${clock(S.lastOk, true)}`;
-  setHtml(
-    $('#map-foot'),
-    `<span>${esc(foot)}</span><span class="${moving ? 'moving' : ''}">${moving ? esc(plural(moving, 'hand-off', 'hand-offs')) + ' moving' : 'No hand-offs moving'}</span>`,
-  );
-
-  // Refit only on first show, or when the content no longer fits and the view was not moved by hand.
-  const sig = `${density}|${L.w}x${L.h}|${[...L.pos.keys()].join(',')}`;
-  S.layoutSig = sig;
-  const cv = $('#map-canvas');
-  const v = S.fv;
-  const fits = v.sig && cv.clientWidth && v.x >= -1 && v.y >= -1 && v.x + L.w * v.k <= cv.clientWidth + 1 && v.y + L.h * v.k <= cv.clientHeight + 1;
-  if (!v.user && v.sig !== sig) {
-    if (fits) v.sig = sig;
-    else if (fitView()) v.sig = sig;
-  }
+  if (!unplaced.length) S.unplacedOpen = false;
+  const btn = $('#map-unplaced-btn');
+  btn.hidden = !unplaced.length;
+  btn.setAttribute('aria-pressed', String(S.unplacedOpen));
+  btn.title = 'Workers whose starter is unknown or different from their place on the map';
+  if (unplaced.length) setText(btn, `${unplaced.length} unplaced`);
+  paintFloat('#unplaced-tray', unplacedTrayHtml(unplaced));
+  const nobody = S.mapMode === 'working' && [...L.pos.values()].every((p) => !canMove(p.n));
+  paintFloat('#map-empty', nobody ? '<img src="/brand/pip-thinking.webp" alt="" width="72" height="72"><p>Nobody is working right now.</p><button type="button" class="btn" data-map-mode="all">Show everyone</button>' : '');
   applyView();
+  paintChain();
+  refreshPeek();
+  if (S.drawer) placeDock();
+}
+
+// A drawing asked for by the page itself (a resized window) waits while the person presses or drags.
+function drawMap() {
+  if (S.view !== 'map') return;
+  if (pressing()) press.waiting = true;
+  else renderMap();
 }
 
 function setMapMode(mode) {
   S.mapMode = mode === 'all' ? 'all' : 'working';
   writeStore('pleni.mapMode', S.mapMode);
-  if (!S.fv.user) S.fv.sig = '';
+  refitSoon();
   renderMap();
 }
 
@@ -2645,8 +2934,8 @@ function setMapDensity(density) {
   const next = density === 'compact' ? 'compact' : 'detailed';
   S.mapDensity = next;
   writeStore('pleni-density', next);
-  if (!S.fv.user) S.fv.sig = '';
-  renderMap();
+  S.fv.small = false;
+  refitNow();
   if (canControl()) {
     changeSetting('mapDensity', () => next, (v) => (v === 'compact' ? 'compact' : 'detailed')).catch(() => {});
   }
@@ -2665,7 +2954,7 @@ async function toggleToolTiles(btn) {
   btn.setAttribute('aria-busy', 'true');
   try {
     await changeSetting('toolTiles', () => on, (v) => v === true);
-    if (!S.fv.user) S.fv.sig = '';
+    refitSoon();
     say(on ? 'Each AI tool has a tile now, with its sessions under it.' : 'The AI tool tiles are hidden.');
   } catch (err) {
     showMoved({ key: null, spot: 'note', bad: true, fadeMs: MOVED_MS, text: `The AI tools button did not change. ${plainError(err)}` });
@@ -2678,67 +2967,131 @@ async function toggleToolTiles(btn) {
 
 // ---------- pan and zoom ----------
 
+// Lets the map slide to its new place when Pleni moves it. A move by hand is never slowed down.
+let glideTimer = 0;
+function glide(on = true) {
+  clearTimeout(glideTimer);
+  $('#map-stage').classList.toggle('glide', on && !motionQuery.matches);
+  if (on) glideTimer = setTimeout(() => glide(false), 320);
+}
+
+// Puts the map where S.fv says. Far out, tiles show only their names, in letters that grow as the
+// tiles shrink (--grow, in small steps, so that zooming stays smooth).
 function applyView() {
   const v = S.fv;
   const stage = $('#map-stage');
-  const cv = $('#map-canvas');
-  stage.style.transform = `translate(${f1(v.x)}px, ${f1(v.y)}px) scale(${v.k.toFixed(3)})`;
-  const g = 22 * v.k;
-  cv.style.backgroundSize = `${f1(g)}px ${f1(g)}px`;
-  cv.style.backgroundPosition = `${f1(v.x)}px ${f1(v.y)}px`;
+  const outline = !!(S.layout && S.layout.outline);
+  stage.style.transform = outline ? '' : `translate(${f1(v.x)}px, ${f1(v.y)}px) scale(${v.k.toFixed(3)})`;
+  const far = !outline && v.k < FAR_ZOOM;
+  stage.classList.toggle('far', far);
+  stage.classList.toggle('tiny', far && v.k < TINY_ZOOM);
+  const grow = far ? String(Math.ceil(10 / v.k) / 10) : '1';
+  if (stage.dataset.grow !== grow) {
+    stage.dataset.grow = grow;
+    stage.style.setProperty('--grow', grow);
+  }
+  paintOff();
 }
 
-function fitView() {
-  const cv = $('#map-canvas');
+// A map moved by hand is not fitted by itself any more. When tiles are out of sight, a button says
+// how many, and brings them all back.
+function paintOff() {
   const L = S.layout;
-  if (!cv || !L || !cv.clientWidth) return false;
-  const stream = $('#map-stream');
-  const streamPad = stream && !stream.hidden && stream.offsetWidth && cv.clientWidth > 680 ? stream.offsetWidth + 24 : 0;
-  const cw = Math.max(1, cv.clientWidth - streamPad);
-  // The legend floats over the top of the map, so the tiles fit in the space below it.
-  const legend = $('.map-legend', cv);
-  const top = legend && legend.offsetHeight ? legend.offsetTop + legend.offsetHeight : 0;
-  const ch = Math.max(1, cv.clientHeight - top);
-  let k = Math.max(ZOOM_MIN, Math.min(1, cw / L.w, ch / L.h));
-  let x = (cw - L.w * k) / 2;
-  let y = top + (ch - L.h * k) / 2;
-  // On a narrow screen the whole map would be too small to read: fit the height, start at the left.
-  if (k < 0.55 && cw < 720) {
-    k = Math.max(0.5, Math.min(0.85, ch / L.h));
-    x = 0;
-    y = top + Math.max(0, (ch - L.h * k) / 2);
+  const v = S.fv;
+  const cv = $('#map-canvas');
+  let off = 0;
+  let needs = 0;
+  if (L && v.user && !L.outline) {
+    const edge = 20;
+    for (const p of L.pos.values()) {
+      const x = v.x + p.x * v.k;
+      const y = v.y + p.y * v.k;
+      if (x + (p.w || L.size.W) * v.k > edge && x < cv.clientWidth - edge && y + (p.h || L.size.H) * v.k > edge && y < cv.clientHeight - edge) continue;
+      off++;
+      if (p.n.needs) needs++;
+    }
   }
-  Object.assign(S.fv, { x, y, k, user: false });
+  const btn = $('#map-off');
+  btn.hidden = !off;
+  btn.classList.toggle('needs', needs > 0);
+  if (off) setText(btn, `${plural(off, 'tile', 'tiles')} out of sight${needs ? ` (${needYou(needs)})` : ''}. Show all`);
+}
+
+// Every move by hand goes through here.
+function moveView(next) {
+  if (S.layout && S.layout.outline) return;
+  glide(false);
+  hidePeek();
+  Object.assign(S.fv, next, { user: true });
   applyView();
-  return true;
 }
 
 function zoomAt(px, py, k) {
   const v = S.fv;
   const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, k));
-  v.x = px - (px - v.x) * (next / v.k);
-  v.y = py - (py - v.y) * (next / v.k);
-  v.k = next;
-  v.user = true;
-  applyView();
+  moveView({ x: px - (px - v.x) * (next / v.k), y: py - (py - v.y) * (next / v.k), k: next });
 }
 
 function zoomButton(kind) {
   if (kind === 'full') return toggleFull();
   if (kind === 'fit') {
-    S.fv.sig = '';
-    if (fitView()) S.fv.sig = S.layoutSig;
-    return;
+    glide();
+    return refitNow();
   }
   const cv = $('#map-canvas');
   zoomAt(cv.clientWidth / 2, cv.clientHeight / 2, S.fv.k * (kind === 'in' ? 1.25 : 0.8));
 }
 
 function panBy(dx, dy) {
-  S.fv.x += dx;
-  S.fv.y += dy;
-  S.fv.user = true;
+  moveView({ x: S.fv.x + dx, y: S.fv.y + dy });
+}
+
+// The wheel moves a map that is bigger than the board, and stops at its edges. A map that shows
+// whole stays where it is.
+function wheelBy(dx, dy) {
+  const v = S.fv;
+  const L = S.layout;
+  const room = boardRoom();
+  const along = (at, step, size, start, space) => {
+    if (size <= space + 1) return at;
+    return Math.min(Math.max(at, start), Math.max(Math.min(at, start + space - size), at + step));
+  };
+  const x = along(v.x, dx, L.w * v.k, 0, room.w);
+  const y = along(v.y, dy, L.h * v.k, room.top, room.h);
+  if (x === v.x && y === v.y) return false;
+  moveView({ x, y });
+  return true;
+}
+
+// Brings a tile into view, when it is not there already.
+function showTile(key) {
+  const L = S.layout;
+  const p = L && L.pos.get(key);
+  if (!p) return false;
+  if (L.outline) {
+    const el = strips.get(key);
+    if (el) el.el.scrollIntoView({ block: 'center' });
+    return true;
+  }
+  const cv = $('#map-canvas');
+  const v = S.fv;
+  const [w, h] = [p.w || L.size.W, p.h || L.size.H];
+  const x = v.x + p.x * v.k;
+  const y = v.y + p.y * v.k;
+  if (x >= 0 && y >= 0 && x + w * v.k <= cv.clientWidth && y + h * v.k <= cv.clientHeight) return true;
+  Object.assign(v, { x: cv.clientWidth / 2 - (p.x + w / 2) * v.k, y: cv.clientHeight / 2 - (p.y + h / 2) * v.k, user: true });
+  glide();
   applyView();
+  return true;
+}
+
+// The tile the mouse rests on, or the one the Tab key reached.
+function pointAt(key) {
+  if (S.pointKey === key) return;
+  S.pointKey = key;
+  if (key && needsPeek()) peekSoon(key);
+  else hidePeek();
+  paintChain();
 }
 
 (function mapInput() {
@@ -2789,7 +3142,7 @@ function panBy(dx, dy) {
     const ix = S.index;
     const n = ix && ix.byKey.get(tileMove.key);
     const p = n && S.layout && S.layout.pos.get(n.key);
-    const tile = p && $(`#map-nodes [data-node="${CSS.escape(n.key)}"]`);
+    const tile = p && $(`#map-nodes .tile[data-node="${CSS.escape(n.key)}"]`);
     if (!tile) {
       tileMove.done = true;
       return false;
@@ -2799,6 +3152,7 @@ function panBy(dx, dy) {
     // The light copy that follows the pointer is only a picture: no ids, no name, no clicks.
     const ghost = document.createElement('div');
     ghost.className = `${tile.className} ghost`;
+    ghost.style.width = tile.style.width;
     ghost.setAttribute('aria-hidden', 'true');
     ghost.innerHTML = tile.innerHTML;
     for (const el of ghost.querySelectorAll('[id]')) el.removeAttribute('id');
@@ -2837,10 +3191,10 @@ function panBy(dx, dy) {
     const hit = document.elementFromPoint(cx, cy);
     let tile = hit && hit.closest('#map-nodes .tile');
     if (!tile && (!hit || cv.contains(hit)) && S.layout && S.layout.pos) {
-      const fl = S.layout.fl || mapLayout();
+      const { size } = S.layout;
       for (const [k, p] of S.layout.pos) {
-        if (at.x >= p.x && at.x <= p.x + fl.W && at.y >= p.y && at.y <= p.y + fl.H) {
-          tile = $(`#map-nodes [data-node="${CSS.escape(k)}"]`);
+        if (at.x >= p.x && at.x <= p.x + (p.w || size.W) && at.y >= p.y && at.y <= p.y + (p.h || size.H)) {
+          tile = strips.get(k).el;
           break;
         }
       }
@@ -2902,7 +3256,10 @@ function panBy(dx, dy) {
   });
 
   cv.addEventListener('pointerdown', (ev) => {
-    if ((ev.pointerType === 'mouse' && ev.button !== 0) || ev.target.closest('.map-ctrl, .map-empty, .map-focus-bar, .tile-quiet, .handoff-pop, .unplaced-tray, .map-stream')) return;
+    if ((ev.pointerType === 'mouse' && ev.button !== 0) || ev.target.closest('.map-base, .map-empty, .map-focus-bar, .map-off, .tile-quiet, .handoff-pop, .unplaced-tray')) return;
+    hidePeek();
+    // An outline scrolls with the page, so a finger on it scrolls; only a mouse carries tiles there.
+    if (S.layout && S.layout.outline && (ev.pointerType !== 'mouse' || !ev.target.closest('.tile'))) return;
     down.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
     if (down.size === 1) holdTile(ev);
     else {
@@ -2934,15 +3291,13 @@ function panBy(dx, dy) {
         }
         cv.classList.add('dragging');
       }
-      Object.assign(S.fv, { x: g.x + dx, y: g.y + dy, user: true });
-      applyView();
+      moveView({ x: g.x + dx, y: g.y + dy });
     } else if (pts.length === 2 && g.d) {
       g.moved = true;
       const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       const c = local({ x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 });
       const k = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, (g.k * d) / g.d));
-      Object.assign(S.fv, { x: c.x - (g.c.x - g.x) * (k / g.k), y: c.y - (g.c.y - g.y) * (k / g.k), k, user: true });
-      applyView();
+      moveView({ x: c.x - (g.c.x - g.x) * (k / g.k), y: c.y - (g.c.y - g.y) * (k / g.k), k });
     }
   });
   const end = (ev) => {
@@ -2965,11 +3320,18 @@ function panBy(dx, dy) {
   };
   cv.addEventListener('pointerup', end);
   cv.addEventListener('pointercancel', end);
-  // A plain wheel scrolls the page; Ctrl (or Cmd) + wheel and trackpad pinch zoom the map.
+  // A plain wheel moves a map that is bigger than the board, else scrolls the page. Ctrl (or Cmd) +
+  // wheel and a trackpad pinch zoom the map.
   cv.addEventListener(
     'wheel',
     (ev) => {
-      if (!ev.ctrlKey && !ev.metaKey) return;
+      if (S.layout && S.layout.outline) return;
+      if (!ev.ctrlKey && !ev.metaKey) {
+        const px = ev.deltaMode === 1 ? 32 : 1; // some browsers count in lines
+        const [dx, dy] = ev.shiftKey && !ev.deltaX ? [ev.deltaY, 0] : [ev.deltaX, ev.deltaY];
+        if (!ev.target.closest('.handoff-pop, .unplaced-tray') && S.layout && wheelBy(-dx * px, -dy * px)) ev.preventDefault();
+        return;
+      }
       ev.preventDefault();
       const p = local({ x: ev.clientX, y: ev.clientY });
       zoomAt(p.x, p.y, S.fv.k * Math.exp(-ev.deltaY * 0.0025));
@@ -2989,7 +3351,7 @@ function panBy(dx, dy) {
   });
   // Keyboard, while the map or anything in it has focus: arrows move it, + and - zoom, 0 fits.
   cv.addEventListener('keydown', (ev) => {
-    if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    if (ev.altKey || ev.ctrlKey || ev.metaKey || (S.layout && S.layout.outline)) return;
     const step = ev.shiftKey ? 240 : 60;
     const zoom = (factor) => zoomAt(cv.clientWidth / 2, cv.clientHeight / 2, S.fv.k * factor);
     const keys = {
@@ -3021,22 +3383,35 @@ function panBy(dx, dy) {
   cv.addEventListener('focusin', (ev) => {
     if (restoringFocus || Date.now() - pointerAt < 600) return;
     const tile = ev.target.closest('.tile');
-    const p = tile && S.layout && S.layout.pos.get(tile.dataset.node);
-    if (!p) return;
-    const v = S.fv;
-    const fl = (S.layout && S.layout.fl) || mapLayout();
-    const x0 = v.x + p.x * v.k;
-    const y0 = v.y + p.y * v.k;
-    if (x0 >= 0 && y0 >= 0 && x0 + fl.W * v.k <= cv.clientWidth && y0 + fl.H * v.k <= cv.clientHeight) return;
-    Object.assign(v, { x: cv.clientWidth / 2 - (p.x + fl.W / 2) * v.k, y: cv.clientHeight / 2 - (p.y + fl.H / 2) * v.k, user: true });
-    applyView();
+    if (!tile) return;
+    showTile(tile.dataset.node);
+    if (tile.matches(':focus-visible')) pointAt(tile.dataset.node);
+  });
+  cv.addEventListener('focusout', () => {
+    if (!restoringFocus && Date.now() - pointerAt >= 600) pointAt(null);
+  });
+  // The mouse on a tile lights its chain of command. A finger has no such thing as resting.
+  const nodes = $('#map-nodes');
+  nodes.addEventListener('pointerover', (ev) => {
+    if (ev.pointerType === 'touch' || tileMove.on) return;
+    const tile = ev.target.closest('.tile');
+    pointAt(tile ? tile.dataset.node : null);
+  });
+  nodes.addEventListener('pointerleave', () => pointAt(null));
+  nodes.addEventListener('animationend', (ev) => ev.target.classList.remove('enter'));
+  // Two quick clicks on empty space fit the map again.
+  cv.addEventListener('dblclick', (ev) => {
+    if (ev.target === cv || ev.target.closest('.map-stage') && !ev.target.closest('.map-nodes')) zoomButton('fit');
   });
   // Fit as soon as the canvas can be measured: first show, a tab coming back, a turned phone.
   if ('ResizeObserver' in window) {
+    let size = '';
     new ResizeObserver(() => {
-      if (S.view !== 'map' || !S.layout) return;
-      if (S.fv.user) applyView();
-      else if (fitView()) S.fv.sig = S.layoutSig;
+      const now = `${cv.clientWidth}x${cv.clientHeight}`;
+      if (now === size || !S.layout) return;
+      size = now;
+      refitSoon();
+      drawMap();
     }).observe(cv);
   }
 })();
@@ -4234,22 +4609,26 @@ function describeEvent(ev) {
   let to = ev.to;
   const fwd = ix.edgeBy.has(`${from}\n${to}`);
   const back = ix.edgeBy.has(`${to}\n${from}`);
+  // An event can have no one on its other end, such as a note in a mailbox that no planner reads.
+  const verb = (withTo, alone) => (to || ev.toName ? withTo : alone);
   switch (ev.kind) {
     case 'spawn':
-      return { dir: 'down', from, to, verb: 'handed work to' };
+      return { dir: 'down', from, to, verb: verb('handed work to', 'handed out work') };
     case 'message':
-      return { dir: 'down', from, to, verb: 'sent a message to' };
+      return { dir: 'down', from, to, verb: verb('sent a message to', 'sent a message') };
     case 'report':
       if (fwd && !back) [from, to] = [to, from];
-      return { dir: 'up', from, to, verb: 'reported back to' };
+      return { dir: 'up', from, to, verb: verb('reported back to', 'reported back') };
     case 'mailbox':
-      return back && !fwd ? { dir: 'up', from, to, verb: 'wrote back through the mailbox to' } : { dir: 'down', from, to, verb: 'wrote through the mailbox to' };
+      return ev.dir === 'up' || (!ev.dir && back && !fwd)
+        ? { dir: 'up', from, to, verb: verb('wrote back through the mailbox to', 'wrote back in the mailbox') }
+        : { dir: 'down', from, to, verb: verb('wrote through the mailbox to', 'wrote in the mailbox') };
     case 'wake':
       return { dir: 'down', from, to, verb: 'woke', toName: str(ev.toName) };
     case 'error':
       return { dir: 'error', from, to: null, verb: 'ran into an error' };
     default:
-      return { dir: '', from, to, verb: 'passed something to' };
+      return { dir: '', from, to, verb: verb('passed something to', 'passed something on') };
   }
 }
 
@@ -6217,28 +6596,61 @@ function setInert(on) {
   for (const el of [$('.skip'), $('.appbar'), $('#main')]) el.inert = on;
 }
 
+// On a wide window the panel stands beside the page, in the place of the updates on the map, and
+// nothing behind it is blocked. On a smaller one it covers the page, like a dialog.
+const DOCK_MIN = 1180;
+const docked = () => !!S.drawer && !popoutSession() && innerWidth >= DOCK_MIN;
+
+function placeDock() {
+  const on = docked();
+  document.body.classList.toggle('docked', on);
+  setInert(!!S.drawer && !on && !popoutSession());
+  const box = $('#drawer');
+  box.setAttribute('role', on || popoutSession() ? 'region' : 'dialog');
+  if (on || popoutSession()) box.removeAttribute('aria-modal');
+  else box.setAttribute('aria-modal', 'true');
+  if (!on) return;
+  // It starts where the board does, or right under the app bar on the other pages.
+  const board = $('#map-body');
+  const top = S.view === 'map' && !board.hidden ? board.getBoundingClientRect().top : $('.appbar').getBoundingClientRect().bottom;
+  $('#layer').style.setProperty('--dock-top', `${Math.max(0, Math.round(top))}px`);
+}
+
+addEventListener('resize', () => {
+  if (S.drawer) placeDock();
+});
+
 function openDrawer(key, opener) {
   if (S.handoffEdge) S.handoffEdge = null;
+  hidePeek();
   const prev = S.drawer;
   if (prev) leaveDrawer();
   needHostPlatform();
   S.drawer = { key, tab: 'now', events: [], next: null, loaded: false, error: null, busy: false, frame: '', pick: null, send: newSendState(key), opener: prev ? prev.opener : opener || document.activeElement };
   $('#layer').hidden = false;
-  setInert(true);
+  placeDock();
   renderDrawerParts();
-  $('#drawer [data-close]').focus();
+  $('#drawer').scrollTop = 0;
+  if (docked()) $('#drawer').focus({ preventScroll: true });
+  else $('#drawer [data-close]').focus();
   fetchDrawerEvents();
+  // The map makes room, shows the tile even when it is a quiet one, and lights its chain of command.
+  if (S.view === 'map' && !popoutSession()) renderMap();
 }
 
 function closeDrawer() {
   if (!S.drawer) return;
   leaveDrawer();
   const { opener, key } = S.drawer;
+  // Beside the map, focus may be somewhere else by now, and stays there.
+  const away = docked() && document.activeElement !== document.body && !$('#layer').contains(document.activeElement);
   S.drawer = null;
   $('#layer').hidden = true;
-  setInert(false);
+  placeDock();
   $('#drawer').innerHTML = '';
   paintMoved();
+  if (S.view === 'map') renderMap();
+  if (away) return;
   let back = opener && opener.isConnected && !opener.closest('[hidden]') ? opener : null;
   if (!back) back = $(`.view:not([hidden]) [data-node="${CSS.escape(key)}"]`) || $('#main');
   back.focus();
@@ -6251,16 +6663,31 @@ function focusables(root) {
 }
 
 const DRAWER_TABS = {
-  session: [['now', 'Now'], ['details', 'Details'], ['handoffs', 'Hand-offs']],
-  chat: [['now', 'Now'], ['chat', 'Chat'], ['details', 'Details'], ['handoffs', 'Hand-offs']],
-  relay: [['now', 'Overview'], ['details', 'Details'], ['handoffs', 'Hand-offs']],
+  session: [['now', 'Now'], ['handoffs', 'Hand-offs'], ['details', 'Details'], ['manage', 'Manage']],
+  chat: [['now', 'Now'], ['chat', 'Chat'], ['handoffs', 'Hand-offs'], ['details', 'Details'], ['manage', 'Manage']],
+  relay: [['now', 'Overview'], ['handoffs', 'Hand-offs'], ['details', 'Details'], ['manage', 'Manage']],
   group: [['now', 'Overview'], ['details', 'Details']],
 };
 const DRAWER_ABOUT = { session: 'About this session', chat: 'About this session', relay: 'About the relay', group: 'About this group' };
 
-// The frame (title, Reports to menu, tabs, empty panels) is rebuilt only when the kind of drawer
-// changes. The message under the menu, and the one under the tabs that says a "Needs you" was
-// dismissed, are status regions that stay in place, so screen readers hear each new message.
+// The Manage tab: who it reports to, what Pleni should watch for, and the buttons that open, start or
+// hide something. The menu and the switches stay in place; only #d-acts is drawn again.
+const MANAGE_HTML =
+  '<div class="dplace" id="drawer-place" hidden><label for="d-boss">Reports to</label>' +
+  '<select class="field" id="d-boss" aria-describedby="d-boss-how d-boss-msg"></select>' +
+  '<p class="help" id="d-boss-how"></p>' +
+  '<p class="dplace-done"><span id="d-boss-msg" role="status"></span><button type="button" class="btn" id="d-boss-undo" data-undo aria-describedby="d-boss-msg" hidden>Undo</button></p></div>' +
+  '<div class="dwatch" id="drawer-watch" hidden><label><input type="checkbox" id="d-watch" aria-describedby="d-watch-help d-watch-msg">Tell me if this stops working</label>' +
+  '<p class="help" id="d-watch-help">It shows under Needs you once this does no work for a while. Settings, under Alerts, says how long.</p>' +
+  '<p class="dwatch-msg" id="d-watch-msg" role="status"></p></div>' +
+  '<div class="dwatch" id="drawer-answer" hidden><label><input type="checkbox" id="d-answer" aria-describedby="d-answer-help d-answer-msg">Answer its questions in Pleni</label>' +
+  '<p class="help" id="d-answer-help"></p>' +
+  '<p class="dwatch-msg" id="d-answer-msg" role="status"></p></div>' +
+  '<div id="d-acts"></div>';
+
+// The frame (title, tabs, empty panels, the Manage tab) is rebuilt only when the kind of drawer
+// changes. The message under the Reports to menu, and the one under the tabs that says a "Needs you"
+// was dismissed, are status regions that stay in place, so screen readers hear each new message.
 function drawerFrame(frame) {
   const tabs = DRAWER_TABS[frame];
   const d = S.drawer;
@@ -6271,20 +6698,8 @@ function drawerFrame(frame) {
     (popoutSession() ? '' : `<button type="button" class="icon-btn" id="drawer-focus" data-focus-node="" aria-label="Focus this chain on the map" title="Focus this chain on the map">${svgIcon(ICONS.focus)}</button>`) +
     (S.popout ? '' : `<button type="button" class="icon-btn" data-popout="session" aria-label="Open in a window of its own" title="Open in a window of its own">${svgIcon(ICONS.popout)}</button>`) +
     `<button type="button" class="icon-btn" data-close aria-label="${popoutSession() ? 'Close this window' : 'Close the details'}">${svgIcon(ICONS.close)}</button></div>` +
-    '<nav class="dcrumb" id="drawer-crumb" aria-label="Chain of command" hidden></nav>' +
     '<div class="dstatus" id="drawer-status"></div>' +
-    (frame === 'group'
-      ? ''
-      : '<div class="dplace" id="drawer-place" hidden><label for="d-boss">Reports to</label>' +
-        '<select class="field" id="d-boss" aria-describedby="d-boss-how d-boss-msg"></select>' +
-        '<p class="help" id="d-boss-how"></p>' +
-        '<p class="dplace-done"><span id="d-boss-msg" role="status"></span><button type="button" class="btn" id="d-boss-undo" data-undo aria-describedby="d-boss-msg" hidden>Undo</button></p></div>' +
-        '<div class="dwatch" id="drawer-watch" hidden><label><input type="checkbox" id="d-watch" aria-describedby="d-watch-help d-watch-msg">Tell me if this stops working</label>' +
-        '<p class="help" id="d-watch-help">It shows under Needs you once this does no work for a while. Settings, under Alerts, says how long.</p>' +
-        '<p class="dwatch-msg" id="d-watch-msg" role="status"></p></div>' +
-        '<div class="dwatch" id="drawer-answer" hidden><label><input type="checkbox" id="d-answer" aria-describedby="d-answer-help d-answer-msg">Answer its questions in Pleni</label>' +
-        '<p class="help" id="d-answer-help"></p>' +
-        '<p class="dwatch-msg" id="d-answer-msg" role="status"></p></div>') +
+    '<nav class="dcrumb" id="drawer-crumb" aria-label="Chain of command" hidden></nav>' +
     `<div class="tabs" role="tablist" aria-label="${DRAWER_ABOUT[frame]}">` +
     tabs
       .map(
@@ -6296,7 +6711,7 @@ function drawerFrame(frame) {
     (frame === 'session' || frame === 'chat'
       ? '<p class="dplace-done dnote" id="d-note"><span id="d-note-msg" role="status"></span><button type="button" class="btn" id="d-note-undo" data-undo aria-describedby="d-note-msg" hidden>Undo</button></p>'
       : '') +
-    tabs.map(([id]) => `<div role="tabpanel" id="dpanel-${id}" aria-labelledby="dtab-${id}" tabindex="0"${id === d.tab ? '' : ' hidden'}></div>`).join('')
+    tabs.map(([id]) => `<div role="tabpanel" id="dpanel-${id}" aria-labelledby="dtab-${id}" tabindex="0"${id === d.tab ? '' : ' hidden'}>${id === 'manage' ? MANAGE_HTML : ''}</div>`).join('')
   );
 }
 
@@ -6311,6 +6726,12 @@ function selectTab(id, focus) {
   }
   for (const p of $$('#drawer [role="tabpanel"]')) p.hidden = p.id !== `dpanel-${id}`;
   if (id === 'chat') sendLoad();
+  // A move's Undo stays in reach after its tab is left.
+  const m = moved.msg;
+  if (m && m.where === 'drawer' && m.spot !== 'note' && m.undo && id !== 'manage') {
+    m.where = 'toast';
+    paintMoved();
+  }
 }
 
 function renderDrawerParts() {
@@ -6326,13 +6747,15 @@ function renderDrawerParts() {
     d.frame = frame;
     if (hadFocus) $('#drawer [data-close]').focus();
   }
+  const lab = labOfNode(n);
+  drawer.className = `drawer${lab ? ` pf-${safeClass(lab)}` : ''}${n ? ` k-${safeClass(n.kind || 'session')}` : ''}`;
   const mark = n ? markFor(n) : { cls: 'mk-codex', svg: '' };
   const markEl = $('#drawer-mark');
   markEl.className = `mark ${mark.cls}`;
   setHtml(markEl, mark.svg);
   const title = n ? titleOf(n) : keyName(d.key);
   if ($('#drawer-title').textContent !== title) $('#drawer-title').textContent = title;
-  const sub = n ? [rankLine(n), isSession(n) ? modelText(n) : ''].filter(Boolean).join(' · ') : '';
+  const sub = !n ? '' : isSession(n) ? [n.rank, PLATFORM_WORDS[n.platform], shortModel(n).replaceAll(' ', '\u00a0')].filter(Boolean).join(', ') : rankLine(n);
   if ($('#drawer-sub').textContent !== sub) $('#drawer-sub').textContent = sub;
   const focusBtn = $('#drawer-focus');
   if (focusBtn) {
@@ -6355,12 +6778,23 @@ function renderDrawerParts() {
     setHtml($('#dpanel-now'), groupNowHtml(n));
     setHtml($('#dpanel-details'), detailsHtml(n));
     if (frame === 'relay') setHtml($('#dpanel-handoffs'), handoffsHtml(d.key));
+    if (frame === 'relay') setHtml($('#d-acts'), '');
   } else {
     setHtml($('#dpanel-now'), sessionNowHtml(n, d));
     setHtml($('#dpanel-details'), n ? detailsHtml(n) : '<p class="empty">No details: this session is not listed right now.</p>');
     setHtml($('#dpanel-handoffs'), handoffsHtml(d.key));
+    setHtml($('#d-acts'), actsHtml(n, d));
     if (frame === 'chat') paintChat(n, d);
   }
+  paintManage();
+}
+
+// The Manage tab goes away while it holds nothing, as it can in Watch only.
+function paintManage() {
+  const tab = $('#dtab-manage');
+  if (!tab) return;
+  tab.hidden = ![...$('#dpanel-manage').children].some((el) => (el.id === 'd-acts' ? el.childElementCount > 0 : !el.hidden));
+  if (tab.hidden && S.drawer.tab === 'manage') selectTab('now');
 }
 
 // "Tell me if this stops working", for sessions and the relay (not a mailbox worker run).
@@ -6489,7 +6923,7 @@ function drawerStatusHtml(n) {
   if (!n) return '<span>This session is not listed right now. It may have been quiet for longer than the time window in Settings.</span>';
   if (!canMove(n)) return '';
   const status = statusOf(n);
-  const parts = [`<span class="pill st-${status || 'idle'}">${esc(STATUS_WORDS[status] || 'Unknown')}</span>`];
+  const parts = [`<span class="st-${status || 'idle'}"><span class="state">${esc(STATUS_WORDS[status] || 'Unknown')}</span></span>`];
   if (isTime(n.lastAt)) parts.push(`<span>Last active ${agoHtml(n.lastAt)}</span>`);
   if (isTime(n.startedAt)) parts.push(`<span>Started ${timeHtml(n.startedAt, stamp(n.startedAt))}</span>`);
   return parts.join('');
@@ -6541,26 +6975,51 @@ function spawnedHelpersHtml(n) {
     const right = st ? `<span class="pill st-${st}">${esc(STATUS_WORDS[st])}</span>` : '';
     return `<li><button type="button" data-node="${esc(k.key)}">${markHtml(k, 'small')}<span class="t">${esc(titleOf(k))}${model ? ` <span class="quiet">· ${esc(model)}</span>` : ''}${nested}</span>${right}</button></li>`;
   });
-  return `<h3>Spawned helpers (${c.total})</h3><p class="dhelpers-sum">${esc(rollupTip(c))}</p><ul class="kids">${rows.join('')}</ul>`;
+  return `<h3>Helpers it started <span class="quiet">${c.total}</span></h3><p class="dhelpers-sum">${esc(rollupTip(c).split(' · ').slice(1).join(', '))}</p><ul class="kids">${rows.join('')}</ul>`;
+}
+
+// What it asks for, with the buttons that answer that. A question Pleni holds has its own box above.
+function needsNowHtml(n) {
+  const at = needsAt(n);
+  const text = n.needs.text || '';
+  return (
+    `<section class="dneeds"><h3>${esc(NEEDS_WORDS[n.needs.kind] || 'Needs you')}</h3>${text ? `<p>${esc(text)}</p>` : ''}${openHtml(n)}` +
+    `<button type="button" class="btn" data-dismiss="${esc(`${n.key}|needs`)}" data-at="${esc(at)}" aria-label="${esc(`Dismiss: ${text || 'Needs you'}`)}">Dismiss</button></section>`
+  );
+}
+
+// Who started it, who it reports to when that is someone else, and where it works.
+function whereHtml(n) {
+  const rows = [];
+  const from = spawnerInfo(n);
+  const name = (key, text) => (S.index.byKey.has(key) ? `<button type="button" class="name" data-node="${esc(key)}">${esc(text)}</button>` : esc(text));
+  if (from) rows.push(['Started by', from.unknown ? 'An unknown session' : name(from.key, from.direct ? cap(from.name) : from.name)]);
+  if (n.parent && from && n.parent !== from.key) rows.push(['Reports to', name(n.parent, bossName(n.parent))]);
+  const repo = sessionRepoInfo(n);
+  if (repo) rows.push(['Works in', repo.isGithub ? githubLink(n.github, '', n.github) : esc(repo.full)]);
+  if (repo && repo.branch) rows.push(['Branch', `${esc(repo.branch)}${repo.isGithub ? ` <span class="gh-links">${branchLinks(n.github, repo.branch)}</span>` : ''}`]);
+  return rows.length ? `<dl class="dwhere">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` : '';
+}
+
+// The buttons of the Manage tab. Open in PowerShell is with the question instead, while there is one.
+function actsHtml(n, d) {
+  return [n && n.needs ? '' : openHtml(n), newHtml(n, d), hideHtml(n)].join('');
 }
 
 function sessionNowHtml(n, d) {
-  const out = [asksHtml(d.key)];
+  const asks = asksHtml(d.key);
+  const out = [asks];
+  if (n && n.needs && !asks) out.push(needsNowHtml(n));
   if (n && Array.isArray(n.conflicts) && n.conflicts.length) {
-    const others = n.conflicts.map((k) => `<button type="button" class="name" data-node="${esc(k)}">${esc(keyName(k))}</button>`).join(', ');
-    out.push(`<p class="dconflict"><b>Same folder warning:</b> Another session is actively working in this exact folder right now (${others}). They could overwrite each other's files.</p>`);
+    const names = n.conflicts.map((k) => `<button type="button" class="name" data-node="${esc(k)}">${esc(keyName(k))}</button>`);
+    const others = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+    out.push(`<p class="dconflict"><b>Shared folder.</b> ${others} ${names.length > 1 ? 'are' : 'is'} working in this same folder. They could overwrite each other's files.</p>`);
   }
-  const now = n ? doing(n) : null;
-  if (now && n.needs) {
-    const dismiss = `<button type="button" class="btn" data-dismiss="${esc(`${n.key}|needs`)}" data-at="${esc(needsAt(n))}" aria-label="${esc(`Dismiss: ${now.text}`)}">Dismiss</button>`;
-    out.push(`<p class="dnow has-x"><span><b>${esc(now.label)}:</b> ${doingHtml(now)}</span>${dismiss}</p>`);
-  } else if (now) {
-    out.push(`<p class="dnow"><b>${esc(now.label)}:</b> ${doingHtml(now)}</p>`);
-  }
+  const now = n ? doing({ ...n, needs: null }) : null;
+  if (now) out.push(`<div class="dsay"><h3>${esc(now.label)}</h3><p>${doingHtml(now)}</p></div>`);
+  if (now && n.lastText && now.text !== n.lastText) out.push(`<div class="dsay"><h3>Last said</h3><p>${esc(n.lastText)}</p></div>`);
+  if (n) out.push(whereHtml(n));
   out.push(spawnedHelpersHtml(n));
-  out.push(openHtml(n));
-  out.push(newHtml(n, d));
-  out.push(hideHtml(n));
   if (isWorkerKey(d.key)) {
     out.push('<p class="empty">This worker keeps no session file.</p>');
     return out.join('');
@@ -7391,17 +7850,17 @@ async function fetchDrawerEvents() {
 }
 
 document.addEventListener('keydown', (ev) => {
-  if (!S.drawer) return;
+  if (!S.drawer || $('dialog[open]')) return;
   if (ev.key === 'Escape') {
-    // A session's own window is that panel; Esc leaves it open.
-    if (popoutSession()) return;
+    // A session's own window is that panel; Esc leaves it open. An open menu closes first.
+    if (popoutSession() || ev.defaultPrevented || $('details.menu[open]')) return;
     ev.preventDefault();
     closeDrawer();
     return;
   }
   const tab = ev.target.closest && ev.target.closest('[role="tab"]');
   if (tab && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(ev.key)) {
-    const tabs = $$('[role="tab"]', tab.parentElement);
+    const tabs = $$('[role="tab"]:not([hidden])', tab.parentElement);
     let i = tabs.indexOf(tab);
     if (ev.key === 'ArrowRight') i = (i + 1) % tabs.length;
     else if (ev.key === 'ArrowLeft') i = (i - 1 + tabs.length) % tabs.length;
@@ -7411,7 +7870,7 @@ document.addEventListener('keydown', (ev) => {
     selectTab(tabs[i].dataset.tab, true);
     return;
   }
-  if (ev.key !== 'Tab') return;
+  if (ev.key !== 'Tab' || docked()) return;
   // Keep focus inside the open drawer.
   const drawer = $('#drawer');
   const items = focusables(drawer);
@@ -7433,7 +7892,7 @@ document.addEventListener('keydown', (ev) => {
 });
 
 document.addEventListener('focusin', (ev) => {
-  if (S.drawer && !$('#layer').contains(ev.target)) {
+  if (S.drawer && !docked() && !$('dialog[open]') && !$('#layer').contains(ev.target)) {
     const close = $('#drawer [data-close]');
     if (close) close.focus();
   }
@@ -7599,7 +8058,8 @@ function showMoved(msg) {
   clearTimeout(moved.timer);
   const d = S.drawer;
   const box = $(msg.spot === 'note' ? '#d-note' : '#drawer-place');
-  const here = !!d && d.key === msg.key && !!box && !box.hidden;
+  // The menu's message counts only while the Manage tab is open.
+  const here = !!d && d.key === msg.key && !!box && box.getClientRects().length > 0;
   moved.msg = { ...msg, where: here ? 'drawer' : 'toast' };
   paintMoved();
   if (!here) say(msg.text);
@@ -7798,7 +8258,7 @@ async function dismissNotice(btn) {
   if (!id || dismissing.has(id)) return;
   const key = id.slice(0, id.lastIndexOf('|'));
   const at = Number(btn.dataset.at);
-  const box = btn.closest('.attention');
+  const box = btn.closest('.attention, .live-needs');
   const all = box ? $$('[data-dismiss]', box) : [];
   const place = all.indexOf(btn);
   const after = all.slice(place + 1).map((b) => b.dataset.dismiss);
@@ -7863,6 +8323,290 @@ async function openInWindow(btn) {
     opening.delete(key);
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// the next one that needs you, the Find box, and the keyboard
+// ---------------------------------------------------------------------------------------------
+
+// Opens a session's panel, and on the map brings its tile into view.
+function goTo(key) {
+  openDrawer(key);
+  if (S.view === 'map') showTile(key);
+}
+
+// Each click on the count in the app bar, or each press of N, goes to the next notice: first the
+// sessions', from the newest on, then the tasks', which are on a page of their own. Then it starts over.
+let lastNeed = null;
+function nextNeeds() {
+  const all = attentionItems();
+  const list = all.filter((a) => S.index.byKey.has(a.key));
+  if (!watchOnlyOn()) list.push(...all.filter((a) => String(a.key).startsWith('task:')));
+  if (!list.length) {
+    if (!attentionItems().length) return say('Nobody is waiting for you.');
+    // Only notices about tasks are left, and Watch only hides the Tasks page: the updates panel has them.
+    if (S.view !== 'map') location.hash = '#/';
+    return toggleMapStream(true);
+  }
+  const a = list[(list.findIndex((x) => x.id === lastNeed) + 1) % list.length];
+  lastNeed = a.id;
+  if (S.index.byKey.has(a.key)) {
+    if (S.view === 'tasks') location.hash = '#/'; // back from a task's notice
+    return void setTimeout(goTo, S.view === 'tasks' ? 60 : 0, a.key);
+  }
+  if (S.drawer) closeDrawer();
+  if (S.popout) openInMain('#/tasks');
+  else location.hash = '#/tasks';
+}
+
+// ---- the Find box ----
+// Every session is here, the quiet ones too, with the pages and the things a person can do.
+
+const FIND_FIRST = 6; // how many working sessions show before anything is typed
+const FIND = { shown: [], at: 0 };
+
+function sessionItem(n) {
+  const status = statusOf(n);
+  const repo = sessionRepoInfo(n);
+  const from = spawnerInfo(n);
+  const session = isSession(n);
+  return {
+    id: `node:${n.key}`,
+    n,
+    title: titleOf(n),
+    extra: [rankLine(n), PLATFORM_WORDS[n.platform], repo && repo.full, n.subtitle, modelText(n), from && from.name, STATUS_WORDS[status]],
+    boost: n.needs ? 3 : status === 'working' ? 2 : 0,
+    sub: session ? [repo ? repo.short : '', from ? from.compactText : ''].filter(Boolean).join(', ') : KIND_WORDS[n.kind] || cap(n.kind),
+    run: () => goTo(n.key),
+  };
+}
+
+function pageItems() {
+  const go = (hash) => () => (S.popout ? openInMain(hash) : void (location.hash = hash));
+  const shown = (id) => !$(`#nav-${id}`).hidden;
+  const pages = [['Map', '#/'], ['List', '#/list'], ['Projects', '#/projects'], ['Activity', '#/activity']];
+  if (shown('tasks')) pages.push(['Tasks', '#/tasks']);
+  if (shown('pulls')) pages.push(['Pull requests', '#/pulls']);
+  pages.push(['Settings', '#/settings']);
+  const out = pages.map(([title, hash]) => ({ id: `page:${hash}`, title, extra: ['page'], sub: 'Page', run: go(hash) }));
+  for (const [id, name] of SETTINGS_GROUPS) out.push({ id: `set:${id}`, title: `Settings: ${name}`, extra: ['page'], sub: 'Page', more: true, run: go(`#/settings/${id}`) });
+  return out;
+}
+
+function actionItems() {
+  const out = [];
+  const add = (title, extra, run, key = '') => out.push({ id: `do:${title}`, title, extra: [extra], sub: 'Action', key, run });
+  const onMap = (run) => () => {
+    if (S.view !== 'map') location.hash = '#/';
+    // The page is drawn after its address changes, so the map is there by then.
+    setTimeout(run, S.view === 'map' ? 0 : 60);
+  };
+  if (attentionItems().length) add('Go to the next one that needs you', 'waiting question error', nextNeeds, 'N');
+  if (S.mapMode === 'all') add('Show only who is working on the map', 'hide quiet', onMap(() => setMapMode('working')));
+  else add('Show everyone on the map', 'all quiet sessions', onMap(() => setMapMode('all')));
+  add(`${liveOpen() ? 'Close' : 'Open'} the updates beside the map`, 'live stream hand-offs needs you', onMap(() => toggleMapStream()), 'U');
+  add('Show the map full screen', 'whole monitor fill window', onMap(() => mapFull() || toggleFull()), 'F');
+  const compact = mapDensityNow() === 'compact';
+  add(`Use ${compact ? 'detailed' : 'compact'} tiles`, 'size density smaller bigger', onMap(() => setMapDensity(compact ? 'detailed' : 'compact')));
+  if (!S.popout) add('Open the map in a window of its own', 'pop out popout', () => popOut('map'));
+  add('Token use and plan limits', 'usage cost', () => openUsage(null));
+  const light = (storedTheme() || (lightQuery.matches ? 'light' : 'dark')) === 'light';
+  add(`Use the ${light ? 'dark' : 'light'} theme`, 'color mode', toggleTheme);
+  if (canDispatchTask()) add('Dispatch a task', 'new give out work', () => openDispatch(null, ''));
+  add('Keyboard shortcuts', 'keys help', () => openKeys(), '?');
+  return out;
+}
+
+// [{ name, items }]: before anything is typed, who needs you and who is working, then the pages and
+// actions. After that, one list with the best match first.
+function findGroups(query) {
+  const nodes = S.index ? S.index.nodes.filter((n) => n.kind !== 'person') : [];
+  if (query.trim()) {
+    const all = [...nodes.map(sessionItem), ...pageItems(), ...actionItems()];
+    return [{ name: '', items: rank(query, all) }];
+  }
+  const newest = (a, b) => (b.lastAt || 0) - (a.lastAt || 0);
+  const needs = nodes.filter((n) => n.needs).sort(newest).slice(0, FIND_FIRST);
+  const working = nodes.filter((n) => isSession(n) && !n.needs && n.status === 'working').sort(newest).slice(0, FIND_FIRST);
+  return [
+    { name: 'Needs you', items: needs.map(sessionItem) },
+    { name: 'Working', items: working.map(sessionItem) },
+    { name: 'Pages', items: pageItems().filter((p) => !p.more) },
+    { name: 'Actions', items: actionItems() },
+  ].filter((g) => g.items.length);
+}
+
+function findRowHtml(item, i, query) {
+  const title = pieces(item.title, query).map((p) => (p.hit ? `<mark>${esc(p.text)}</mark>` : esc(p.text))).join('');
+  const status = item.n ? statusOf(item.n) : '';
+  const side = item.key
+    ? `<kbd>${esc(item.key)}</kbd>`
+    : status ? `<span class="fo-side st-${status}"><span class="state">${esc(STATUS_WORDS[status])}</span></span>` : '';
+  return (
+    `<div class="fo" role="option" id="fo-${i}" data-find-at="${i}" aria-selected="${i === FIND.at}">` +
+    `${item.n ? markHtml(item.n, 'small') : `<span class="fo-dot" aria-hidden="true"></span>`}` +
+    `<span class="fo-main"><span class="fo-title">${title}</span>${item.sub && (item.n || query.trim()) ? `<span class="fo-sub">${esc(item.sub)}</span>` : ''}</span>${side}</div>`
+  );
+}
+
+function paintFind() {
+  const query = $('#find-text').value;
+  const groups = findGroups(query);
+  FIND.shown = groups.flatMap((g) => g.items);
+  FIND.at = Math.max(0, Math.min(FIND.at, FIND.shown.length - 1));
+  let i = 0;
+  const html = groups.map((g) => {
+    const rows = g.items.map((item) => findRowHtml(item, i++, query)).join('');
+    return g.name ? `<div role="group" aria-label="${esc(g.name)}"><div class="fo-group" aria-hidden="true">${esc(g.name)}</div>${rows}</div>` : rows;
+  });
+  setHtml($('#find-list'), html.join('') || `<p class="fo-none">Nothing matches "${esc(query.trim())}". Try a project, a model, or who started it.</p>`);
+  const count = FIND.shown.length;
+  setText($('#find-foot'), query.trim() ? (count ? plural(count, 'match', 'matches') : 'No matches') : '');
+  markFind();
+}
+
+function markFind() {
+  for (const el of $$('#find-list .fo')) el.setAttribute('aria-selected', String(Number(el.dataset.findAt) === FIND.at));
+  const now = $(`#fo-${FIND.at}`);
+  const box = $('#find-text');
+  if (now) box.setAttribute('aria-activedescendant', now.id);
+  else box.removeAttribute('aria-activedescendant');
+  return now;
+}
+
+function stepFind(by) {
+  const count = FIND.shown.length;
+  if (!count) return;
+  FIND.at = (FIND.at + by + count) % count;
+  const now = markFind();
+  // The first row of a group brings its heading along.
+  if (now) (now.previousElementSibling && !now.previousElementSibling.classList.contains('fo') ? now.previousElementSibling : now).scrollIntoView({ block: 'nearest' });
+  if (now) now.scrollIntoView({ block: 'nearest' });
+}
+
+function openFind() {
+  if ($('dialog[open]') || !S.snap) return;
+  hidePeek();
+  FIND.at = 0;
+  $('#find-text').value = '';
+  $('#find').showModal();
+  paintFind();
+  $('#find-list').scrollTop = 0;
+}
+
+function runFind(i) {
+  const item = FIND.shown[i];
+  if (!item) return;
+  $('#find').close();
+  item.run();
+}
+
+$('#find-text').addEventListener('input', () => {
+  FIND.at = 0;
+  paintFind();
+  $('#find-list').scrollTop = 0;
+});
+
+$('#find').addEventListener('keydown', (ev) => {
+  if (ev.isComposing) return;
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') stepFind(ev.key === 'ArrowDown' ? 1 : -1);
+  else if (ev.key === 'Enter') runFind(FIND.at);
+  else return;
+  ev.preventDefault();
+});
+
+// The mouse marks the row it moves over; a list that scrolls under a still mouse changes nothing.
+$('#find-list').addEventListener('pointermove', (ev) => {
+  const row = ev.target.closest('.fo');
+  if (!row || Number(row.dataset.findAt) === FIND.at) return;
+  FIND.at = Number(row.dataset.findAt);
+  markFind();
+});
+
+$('#find').addEventListener('click', (ev) => {
+  const row = ev.target.closest('.fo');
+  if (row) runFind(Number(row.dataset.findAt));
+  else if (ev.target === ev.currentTarget) $('#find').close();
+});
+
+// ---- the shortcut list ----
+
+// Single letters can be turned off, for people who talk to their computer or press keys by accident
+// (WCAG 2.1.4). Ctrl+K stays on.
+const singleKeys = () => readStore('pleni.keys') !== 'off';
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || '');
+const MOD = MAC ? '⌘' : 'Ctrl';
+
+function keysHtml() {
+  const row = ([keys, what]) => `<div><dt>${keys.map((k) => `<kbd>${esc(k)}</kbd>`).join(' ')}</dt><dd>${esc(what)}</dd></div>`;
+  const part = (name, rows) => `<section><h3>${name}</h3><dl>${rows.map(row).join('')}</dl></section>`;
+  const on = singleKeys();
+  const mouse = [
+    [['Wheel'], 'Move a map that is bigger than its space'],
+    [[MOD, 'Wheel'], 'Zoom in and out'],
+    [['Drag'], 'Move the map'],
+    [['Double-click'], 'On empty space: fit the whole map again'],
+  ];
+  if (canControl()) mouse.push([['Drag a tile'], 'Drop it on another tile to say who it reports to']);
+  return (
+    part('Anywhere', [[[MOD, 'K'], 'Find a session, a page or an action'], [['N'], 'Go to the next one that needs you'], [['Esc'], 'Close what is open'], [['?'], 'Show this list']]) +
+    part('On the map', [[['U'], 'Open or close the updates beside the map'], [['F'], 'Full screen'], [['/'], 'Filter the map'], [['Tab'], 'Go from tile to tile'], [['+', '−', '0'], 'Zoom in, zoom out, fit (when the map is selected)']]) +
+    part('With the mouse, on the map', mouse) +
+    `<div class="keys-single"><button type="button" class="menu-item" data-keys-single aria-pressed="${on}" aria-describedby="keys-single-help">Single-key shortcuts</button>` +
+    `<p class="help" id="keys-single-help">These are N, U, F, / and ?. Turn them off if you talk to your computer, or press keys by accident.</p></div>`
+  );
+}
+
+function openKeys() {
+  const dlg = $('#keys-dialog');
+  if (dlg.open) return;
+  setHtml($('#keys-body'), keysHtml());
+  dlg.showModal();
+}
+
+$('#keys-dialog').addEventListener('click', (ev) => {
+  if (ev.target === ev.currentTarget || ev.target.closest('[data-keys-close]')) return $('#keys-dialog').close();
+  if (!ev.target.closest('[data-keys-single]')) return;
+  writeStore('pleni.keys', singleKeys() ? 'off' : null);
+  setHtml($('#keys-body'), keysHtml());
+  $('[data-keys-single]').focus();
+});
+
+for (const el of $$('[data-mod-k]')) el.textContent = MAC ? '⌘ K' : 'Ctrl K';
+
+// ---- menus that drop down from a button ----
+
+function closeMenus(but = null) {
+  for (const m of $$('details.menu[open]')) if (m !== but) m.open = false;
+}
+
+const typingIn = (el) => !!el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable);
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.defaultPrevented || ev.isComposing) return;
+  const key = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && key === 'k') {
+    if ($('#find').open) $('#find').close();
+    else openFind();
+    ev.preventDefault();
+    return;
+  }
+  if (ev.key === 'Escape') {
+    const menu = $('details.menu[open]');
+    if (!menu) return;
+    menu.open = false;
+    $('summary', menu).focus();
+    ev.preventDefault();
+    return;
+  }
+  if (ev.altKey || ev.ctrlKey || ev.metaKey || typingIn(ev.target) || $('dialog[open]') || !singleKeys() || !S.snap) return;
+  const map = S.view === 'map' && !popoutSession();
+  if (key === 'n') nextNeeds();
+  else if (key === '?') openKeys();
+  else if (key === 'u' && map) toggleMapStream();
+  else if (key === 'f' && map) toggleFull();
+  else return;
+  ev.preventDefault();
+});
 
 // ---------------------------------------------------------------------------------------------
 // settings
@@ -10084,6 +10828,8 @@ document.addEventListener('keydown', (ev) => {
 
 document.addEventListener('click', (ev) => {
   if (S.ghRepos.openFor >= 0 && !ev.target.closest('.pf-repo-box')) closeRepoPop();
+  // A choice that is on or off leaves its menu open, so its effect can be seen; the others close it.
+  closeMenus(ev.target.closest('.menu-item:not([aria-pressed])') ? null : ev.target.closest('details.menu'));
   for (const m of $$('details.gh-menu[open]')) {
     if (!ev.target.closest('details.gh-menu') || (ev.target.closest('.gh-menu-item') && m.contains(ev.target))) m.open = false;
   }
@@ -10160,6 +10906,9 @@ document.addEventListener('click', (ev) => {
   if (el.hasAttribute('data-close')) return popoutSession() ? closePopout() : closeDrawer();
   if (el.dataset.popout) return popOut(el.dataset.popout);
   if (el.hasAttribute('data-usage')) return openUsage(el);
+  if (el.hasAttribute('data-find')) return openFind();
+  if (el.hasAttribute('data-keys')) return openKeys();
+  if (el.hasAttribute('data-next-needs')) return nextNeeds();
   if (el.hasAttribute('data-copy-text')) return void copyChipText(el);
   if (el.hasAttribute('data-dispatch-open')) return canDispatchTask() ? openDispatch(el, el.dataset.dispatchOpen || '') : undefined;
   if (el.hasAttribute('data-task-open')) return canControl() ? openTaskModal(el.dataset.taskOpen, el.dataset.taskBox || '', el, el.dataset.taskOpenTab || 'status.md') : undefined;
@@ -10184,6 +10933,10 @@ document.addEventListener('click', (ev) => {
   }
   if (el.hasAttribute('data-stream-toggle')) return toggleMapStream();
   if (el.hasAttribute('data-stream-close')) return toggleMapStream(false);
+  if (el.hasAttribute('data-all-needs')) {
+    S.allNeeds = !S.allNeeds;
+    return paintLive();
+  }
   if (el.dataset.zoom) return zoomButton(el.dataset.zoom);
   if (el.dataset.mapMode) return setMapMode(el.dataset.mapMode);
   if (el.dataset.mapDensity) return setMapDensity(el.dataset.mapDensity);

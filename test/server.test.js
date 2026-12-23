@@ -549,6 +549,8 @@ test('the page files are served with the right types', async (t) => {
     ['/', 'text/html; charset=utf-8', 'index.html'],
     ['/app.js', 'text/javascript; charset=utf-8', 'app.js'],
     ['/qr.js', 'text/javascript; charset=utf-8', 'qr.js'],
+    ['/map-layout.js', 'text/javascript; charset=utf-8', 'map-layout.js'],
+    ['/find.js', 'text/javascript; charset=utf-8', 'find.js'],
     ['/styles.css', 'text/css; charset=utf-8', 'styles.css'],
     ['/brand/logo.svg', 'image/svg+xml', 'brand/logo.svg'],
     ['/brand/mark-2.png', 'image/png', 'brand/mark-2.png'],
