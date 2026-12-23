@@ -2238,7 +2238,7 @@ function sessionLines(n, compact, status, ix) {
     ? `<span class="tile-repo" title="${esc(repo.branch ? `${repo.full} (${repo.branch})` : repo.full)}"><span class="tile-repo-in" style="--n:${repo.short.length}">${svgIcon(ICONS.repo)}<span class="tile-repo-name">${esc(repo.short)}</span>${branch ? `<span class="tile-repo-branch">${esc(branch)}</span>` : ''}</span></span>`
     : '<span class="tile-repo none">No folder</span>';
   const sameRepo = helper && (!repo || (!!starterRepo && starterRepo.full === repo.full));
-  if (compact && sameRepo) repoHtml = '';
+  if (compact && (sameRepo || !repo)) repoHtml = '';
   const foot = `<span class="tile-foot${sameRepo ? ' either' : ''}">${compact ? state + conflict : ''}${repoHtml}${spawnerTileHtml(from)}</span>`;
   const model = [shortModel(n), tokens].filter(Boolean).join(', ');
   const html = compact
@@ -3101,6 +3101,7 @@ function pointAt(key) {
   const down = new Map();
   let g = null;
   let pointerAt = 0;
+  let mouseAt = ''; // where the mouse last moved over the tiles; '' while the Tab key does the pointing
   const pointerSeen = () => {
     pointerAt = Date.now();
   };
@@ -3387,19 +3388,34 @@ function pointAt(key) {
     const tile = ev.target.closest('.tile');
     if (!tile) return;
     showTile(tile.dataset.node);
-    if (tile.matches(':focus-visible')) pointAt(tile.dataset.node);
+    if (!tile.matches(':focus-visible')) return;
+    mouseAt = '';
+    pointAt(tile.dataset.node);
   });
   cv.addEventListener('focusout', () => {
     if (!restoringFocus && Date.now() - pointerAt >= 600) pointAt(null);
   });
-  // The mouse on a tile lights its chain of command. A finger has no such thing as resting.
+  // The mouse on a tile lights its chain of command. A finger has no such thing as resting. Only a
+  // mouse that moves counts: a tile that slides under a still one, or comes back into sight when a box
+  // closes, was not pointed at.
   const nodes = $('#map-nodes');
-  nodes.addEventListener('pointerover', (ev) => {
-    if (ev.pointerType === 'touch' || tileMove.on) return;
+  const spot = (ev) => `${ev.clientX} ${ev.clientY}`;
+  const tileUnder = (ev) => {
     const tile = ev.target.closest('.tile');
-    pointAt(tile ? tile.dataset.node : null);
+    return tile ? tile.dataset.node : null;
+  };
+  nodes.addEventListener('pointermove', (ev) => {
+    if (ev.pointerType === 'touch' || tileMove.on) return;
+    mouseAt = spot(ev);
+    pointAt(tileUnder(ev));
   });
-  nodes.addEventListener('pointerleave', () => pointAt(null));
+  // The tile it pointed at slid away.
+  nodes.addEventListener('pointerover', (ev) => {
+    if (mouseAt === spot(ev) && tileUnder(ev) !== S.pointKey) pointAt(null);
+  });
+  nodes.addEventListener('pointerleave', () => {
+    if (mouseAt) pointAt(null);
+  });
   nodes.addEventListener('animationend', (ev) => ev.target.classList.remove('enter'));
   // Two quick clicks on empty space fit the map again.
   cv.addEventListener('dblclick', (ev) => {
@@ -8656,6 +8672,7 @@ function closeMenus(but = null) {
 const typingIn = (el) => !!el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable);
 
 document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') hidePeek(); // besides what else Esc does
   if (ev.defaultPrevented || ev.isComposing) return;
   const key = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
   if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && key === 'k') {

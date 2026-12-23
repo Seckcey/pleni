@@ -2243,8 +2243,11 @@ export function browserCommand(url, platform)  // -> [command, args]
     more on the screen (`--grow`, set by `applyView`). Below 0.7 (`FAR_ZOOM`) a tile shows only its
     name, its status and its helper count, and below 0.42 (`TINY_ZOOM`) not even the status word. On a
     map drawn below 0.85, or with compact tiles, resting the mouse or the focus on a tile shows a
-    preview beside it with all that a detailed tile says. It is a picture only: it takes no clicks, and
-    screen readers skip it, since the tile's own name says the same.
+    preview beside it with all that a detailed tile says. Only a mouse that moves, or the Tab key,
+    brings it: a tile that slides under a still mouse does not. Esc hides it. It is a picture only: it
+    takes no clicks, and screen readers skip it, since the tile's own name says the same. The counts on
+    a small tile give way from the left: first how many are working, so an error or a session that
+    needs you stays in sight.
   - **On a phone** (720 pixels wide or less), the map is one column of tiles at full size, each stepped
     in under the one it reports to, that scrolls with the page. "Needs you" stands above it and the
     newest hand-offs below it.

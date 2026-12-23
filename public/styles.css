@@ -610,9 +610,11 @@ body:not(.board-on) .map-bar { display: none; }
 .tile.st-needs .tile-text { color: var(--ui-text-primary); }
 .tile-foot { display: flex; align-items: baseline; gap: var(--ui-space-4); min-width: 0; margin-top: auto; font-size: var(--fine); line-height: max(17px, 1.15em); color: var(--ui-text-muted); white-space: nowrap; overflow: hidden; }
 .tile.compact .tile-foot { margin-top: 0; }
+/* These boxes cut off what is too long, and their lines are tight: room below for the tails of g and y. */
+.tile :is(.tile-title, .tile-state, .tile-foot, .tile-counts, .tile-model, .tile-repo, .tile-repo-in, .tile-repo-name, .tile-repo-branch, .tile-from) { padding-bottom: 0.14em; margin-bottom: -0.14em; }
 /* A helper in its starter's folder: both show whole, or only who started it. The folder is then on
    the line above, out of sight. */
-.tile:not(.compact) .tile-foot.either { flex-wrap: wrap; align-content: flex-end; justify-content: space-between; height: max(17px, 1.15em); }
+.tile:not(.compact) .tile-foot.either { flex-wrap: wrap; align-content: flex-end; justify-content: space-between; height: calc(max(17px, 1.15em) + 0.14em); }
 .tile:not(.compact) .either > .tile-from { margin-left: 0; }
 .tile:not(.compact) .either > .tile-repo { flex-shrink: 0; max-width: 100%; }
 .tile-repo { min-width: 0; flex: 0 40 auto; overflow: hidden; }
@@ -626,7 +628,12 @@ body:not(.board-on) .map-bar { display: none; }
 .tile-from { flex: 0 1 auto; min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; color: var(--ui-text-secondary); }
 .tile-from:is(.off-chain, .unknown) { color: var(--ui-warn-text); }
 .tile-from.short { flex: none; }
-.tile-counts { display: flex; gap: var(--ui-space-4); min-width: 0; overflow: hidden; color: var(--ui-text-secondary); }
+/* What does not fit goes to a second line, out of sight: first how many are working, and errors last. */
+.tile-counts { display: flex; flex-flow: row-reverse wrap; justify-content: flex-end; align-content: flex-start; gap: 0 var(--ui-space-4); height: calc(max(17px, 1.15em) + 0.14em); min-width: 0; overflow: hidden; color: var(--ui-text-secondary); }
+.tile-counts > span { min-width: 0; padding-bottom: 0.14em; margin-bottom: -0.14em; overflow: hidden; text-overflow: ellipsis; }
+.tile-counts > .c-error { order: 1; }
+.tile-counts > .c-needs { order: 2; }
+.tile-counts > .c-working { order: 3; }
 .c-working { color: var(--ui-ok-text); }
 .c-needs { color: var(--ui-warn-text); }
 .c-error { color: var(--ui-error-text); }
