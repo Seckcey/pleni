@@ -1691,6 +1691,17 @@ body.map-full.docked .map-bar { right: var(--dock-w); }
   .peek { width: 440px; }
 }
 
+/* ---------- fingers: the same looks, with a larger place to press ---------- */
+
+@media (pointer: coarse) {
+  .tile-quiet::after { content: ""; position: absolute; inset: -5px -4px; }
+  .pass-who, .pass-text { font-size: 14px; }
+  .pass-who { line-height: 1.75; }
+  .gh-links { line-height: 1.9; }
+  :is(.pass-who, .drawer dd) .name, .live-more a, :is(.drawer dd, .gh-links) .ext { padding-block: 4px; margin-block: -4px; }
+  .dcrumb .crumb { padding: 0 4px; margin: 0 -4px; }
+}
+
 /* ---------- reduced motion: the moving lines keep their colours, without dots (app.js drops them) ---------- */
 
 @media (prefers-reduced-motion: reduce) {

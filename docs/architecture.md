@@ -2255,7 +2255,8 @@ export function browserCommand(url, platform)  // -> [command, args]
     needs you stays in sight.
   - **On a phone** (720 pixels wide or less), the map is one column of tiles at full size, each stepped
     in under the one it reports to, that scrolls with the page. "Needs you" stands above it and the
-    newest hand-offs below it.
+    newest hand-offs below it. On any touch screen (`pointer: coarse`), everything to press on the map
+    and in a side panel is at least 24 pixels wide and high.
   - **Colors:** each AI lab has its own (`--pl-claude` orange, `--pl-codex` emerald, `--pl-antigravity`
     blue, `--pl-grok` magenta, `--pl-grokbot` cyan), on the edge of its tool tile, its relay tile, its
     sessions and their helpers (`pf-<lab>` / `mk-<lab>`).

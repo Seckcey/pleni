@@ -44,7 +44,7 @@ stays easy to read with hundreds of sessions.
 - **Projects, Tasks, Pull requests and Settings** use the same calm style. In Settings, the groups and
   the find box stay in sight, and the Save row shows only when something changed.
 - **On a phone,** the map is one column of full-size tiles, List rows are cards, and the page links
-  scroll sideways.
+  scroll sideways. Small links and buttons are easier to press with a finger.
 - **The setup guide** goes away by itself once there is a project and a first task. You can hide it,
   or bring it back from the map's **View** menu.
 - **First run, sign-in and a lost connection** say what to do next. When Pleni cannot be reached, the
